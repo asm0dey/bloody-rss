@@ -126,7 +126,7 @@ priv fn log(due: reader.store.Due, message: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("feed ${due.id} ${due.url.split("?").get_cloned(0) ?? ""}: $message")
 }
 
-priv fn reason(e: reader.fetch.FetchFailure) -> str {
+pub fn reason(e: reader.fetch.FetchFailure) -> str {
     match e {
         .BadUrl => "This is not a web address."
         .Refused { .. } => "This address is on a private network."

@@ -228,3 +228,34 @@ test "found articles are the user's own" {
         assert found_count(1, .Everything, all)? == 5
     }
 }
+
+test "a new subscription starts with the newest twenty articles" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        for i in 100i64..130 { entry(i, 3, 1_000 + i)? }
+        sql.exec_script("DELETE FROM subscriptions WHERE user_id = 1 AND feed_id = 3; UPDATE feeds SET orphaned_at = 5, next_check = 9000, checked_at = 8000 WHERE id = 3")?
+        assert subscribe(1, "https://e.org/3", .Some(1), 9_000)? == 3
+        assert shown(1, .Feed { id: 3 }, .Unread)?.split(" ").len() == 20
+        assert shown(1, .Feed { id: 3 }, .Unread)?.ends_with(" 111 110")
+        assert numbers("SELECT count(*) AS n FROM feeds WHERE orphaned_at IS NOT NULL")? == "0"
+        // Again: only the folder changes.
+        set_read(1, [129, 128], true)?
+        assert subscribe(1, "https://e.org/3", .None, 9_000)? == 3
+        assert shown(1, .Feed { id: 3 }, .Unread)?.split(" ").len() == 18
+        assert numbers("SELECT count(*) AS n FROM subscriptions WHERE user_id = 1 AND feed_id = 3 AND folder_id IS NULL")? == "1"
+        let id = subscribe(2, "https://new.example/feed", .Some(1), 9_000)?
+        assert numbers("SELECT next_check AS n FROM feeds WHERE url = 'https://new.example/feed'")? == "0"
+        // Folder 1 belongs to user 1.
+        assert numbers("SELECT count(*) AS n FROM subscriptions WHERE feed_id = $id AND folder_id IS NULL")? == "1"
+        assert numbers(UNREAD_2)? == "4 5"
+    }
+}
+
+test "lookups belong to one user" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let id = ask(1, "e.org", 1_000)?
+        assert ask(1, "e.org", 1_000)? > id
+        assert lookup(2, id)? is .None
+        assert lookup(1, id)?.map({ move l => l.address.clone() }) == .Some("e.org")
+    }
+}

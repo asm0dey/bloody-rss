@@ -109,6 +109,29 @@ h2 { margin: 12px 0 8px; font-size: 29px; line-height: 1.12; text-wrap: balance 
 .text td, .text th { padding: 6px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top }
 .text hr { margin: 28px 0; border: 0; border-top: 1px solid var(--line) }
 
+/* Pages with one sheet: adding feeds, settings. */
+.sheet { max-width: 720px; margin: 0 auto; padding: 24px 20px 40px; min-height: 100vh; background: var(--sheet); display: flex; flex-direction: column; gap: 20px }
+.sheet h1 { font-size: 24px }
+.sheet strong, .sheet small { display: block; overflow-wrap: anywhere }
+.field label, legend { display: block; margin-bottom: 6px; padding: 0; font-weight: 600 }
+.field input, select { width: 100% }
+select { font: inherit; font-size: 16px; color: inherit; height: 48px; padding: 0 14px; border: 1px solid var(--field); border-radius: 10px; background: var(--sheet) }
+.pair { display: flex; flex-wrap: wrap; gap: 8px }
+.pair input { flex: 1 1 200px; min-width: 0 }
+.second, .main, .plain { min-height: 48px; padding: 0 20px; font-weight: 600; display: inline-grid; place-items: center; text-decoration: none; white-space: nowrap }
+.second { border-radius: 10px; background: var(--well) }
+.main { padding: 0 24px; border-radius: 24px; background: var(--accent); color: var(--on) }
+.main:focus-visible { outline-color: var(--ink); outline-offset: 2px }
+.plain { border-radius: 24px }
+.ends { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px }
+.problem { margin: 0; color: var(--warn) }
+.sheet p { margin: 0 }
+fieldset { min-width: 0; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 8px }
+.choice { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 2px solid var(--line); border-radius: 12px; cursor: pointer }
+.choice:has(:checked) { border-color: var(--accent) }
+input[type="checkbox"], input[type="radio"] { flex: 0 0 20px; width: 20px; height: 20px; margin: 0; padding: 0; accent-color: var(--accent) }
+form:has(option[value="new"]:not(:checked)) .new-folder { display: none }
+
 /* Tablet: the list and the article. The feeds take the article's place. */
 @media (min-width: 760px) {
   body { font-size: 15px }
@@ -129,6 +152,10 @@ h2 { margin: 12px 0 8px; font-size: 29px; line-height: 1.12; text-wrap: balance 
   .next { order: 0; margin-right: auto }
   article { padding: 32px max(24px, 50% - 296px) 48px }
   h2 { font-size: 36px }
+  .sheet { margin: 48px auto; min-height: 0; padding: 28px; border-radius: 16px; box-shadow: 0 1px 4px rgba(0, 0, 0, .16) }
+  .narrow { max-width: 560px }
+  .sheet, .sheet small { font-size: 16px }
+  .sheet small { font-size: 14px }
 }
 
 /* Desktop: all three. */

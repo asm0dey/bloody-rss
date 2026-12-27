@@ -91,12 +91,14 @@ pub fn run(settings: Settings) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, st
                 let failure = ""
                 scope {
                     let work = fork { keep(settings.work.program, "work", stop) }
+                    let find = fork { keep(settings.work.program, "find", stop) }
                     provide { reader.web.Web(settings, version) } {
                         let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
                         if ended is .None { failure = "the web server failed" }
                     }
                     stop.store(true, .Release)
                     std.tasks.Task.join_ok(move work)
+                    std.tasks.Task.join_ok(move find)
                 }
                 if !failure.is_empty() { std.sys.Stdio.eprintln("reader serve: $failure") }
             }

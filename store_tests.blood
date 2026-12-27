@@ -246,3 +246,24 @@ test "an article with a new key keeps its marks" {
         assert text("SELECT group_concat(user_id || entry_id, ' ') AS t FROM unread")? == "21"
     }
 }
+
+test "of a new feed only the newest twenty are unread" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        let items = std.Vec.from_fn(30, { i => item("k$i", "T", .Some(NOW - i.to_i64())) })
+        save(1, feed(items), "", "", 0, NOW)?
+        assert count("SELECT count(*) AS n FROM unread WHERE user_id = 1")? == 20
+        assert count("SELECT min(published) AS n FROM unread WHERE user_id = 1")? == NOW - 19
+        // Later, all new ones are.
+        save(1, feed(std.Vec.from_fn(30, { i => item("n$i", "T", .Some(NOW)) })), "", "", 0, NOW + 9)?
+        assert count("SELECT count(*) AS n FROM unread WHERE user_id = 1")? == 50
+    }
+}
+
+test "old lookups are deleted" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO lookups(user_id, address, created) VALUES(1, 'old', ${NOW - DAY - 1}), (1, 'new', ${NOW - DAY + 9})")?
+        clean_up(NOW)?
+        assert text("SELECT group_concat(address) AS t FROM lookups")? == "new"
+    }
+}

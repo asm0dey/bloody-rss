@@ -246,11 +246,16 @@ priv fn changes() -> Vec<(str, str)> {
     [("/read", "id=1&value=1"), ("/star", "id=1&value=1"), ("/read-all", "place=all&upto=9"), ("/refresh", "")]
 }
 
+/// Changes that lead to a page of their own.
+priv fn additions() -> Vec<(str, str, str)> {
+    [("/add", "address=e.org", "/add/1"), ("/subscribe", "url=https://e.org/2", "/feed/2")]
+}
+
 const ORIGIN: str = "Origin: https://news.example\r\n"
 
 /// Everything that a change can change.
 priv fn state() -> i64 needs { sql.Db } fails { sql.Error } {
-    count("SELECT (SELECT count(*) FROM unread) + 100 * (SELECT count(*) FROM starred) + 10000 * (SELECT count(*) FROM feeds WHERE next_check = 99999999999) AS n")?
+    count("SELECT (SELECT count(*) FROM unread) + 100 * (SELECT count(*) FROM starred) + 10000 * (SELECT count(*) FROM feeds WHERE next_check = 99999999999) + 1000000 * (SELECT count(*) FROM lookups) + 100000000 * (SELECT count(*) FROM subscriptions) AS n")?
 }
 
 test "only forms of this site change something" {
@@ -261,12 +266,15 @@ test "only forms of this site change something" {
                     set_up()?
                     sql.exec_script("UPDATE feeds SET next_check = 99999999999")?
                     let before = state()?
-                    for c in changes() {
+                    let all = changes()
+                    for a in additions() { all.push((a.0.clone(), a.1.clone())) }
+                    for c in all {
                         for origin in ["", "Origin: null\r\n", "Origin: https://evil.example\r\n", "Origin: http://news.example\r\n", "Origin: https://news.example.evil.example\r\n", "Origin: \r\n"] {
                             assert http.call(.Post, c.0, "${signed("ann")}$origin", c.1).status == 403
                         }
                         assert http.call(.Post, c.0, ORIGIN, c.1).status == 403
-                        assert http.call(.Get, c.0, "${signed("ann")}$ORIGIN").status == 405
+                        // GET /add is a page.
+                        if c.0 != "/add" { assert http.call(.Get, c.0, "${signed("ann")}$ORIGIN").status == 405 }
                         assert state()? == before
                     }
                     for c in changes() {
@@ -275,7 +283,12 @@ test "only forms of this site change something" {
                         assert r.header("Location") == .Some("/feed/1?show=all")
                         assert http.call(.Post, c.0, "${signed("ann")}${ORIGIN}X-Pane: feeds\r\n", c.1).status == 204
                     }
-                    assert state()? == 101
+                    assert state()? == 300_000_101
+                    for a in additions() {
+                        let r = http.call(.Post, a.0, "${signed("ann")}$ORIGIN", a.1)
+                        assert r.status == 303
+                        assert r.header("Location") == .Some(a.2.clone())
+                    }
                 }
             }
         }
@@ -307,7 +320,7 @@ test "broken forms change nothing" {
                     set_up()?
                     let before = state()?
                     for c in [("/read", ""), ("/read", "id=1"), ("/read", "value=1"), ("/read", "id=1&value=2"), ("/read", "id=x&value=1"), ("/read", "id=1&id=x&value=1"), ("/star", "id=1"), ("/star", "value=1"), ("/star", "id=%ff&value=1"),
-                        ("/read-all", "place=all"), ("/read-all", "upto=9"), ("/read-all", "place=feed/x&upto=9"), ("/read-all", "place=feed&upto=9"), ("/read-all", "place=nothing/1&upto=9"), ("/read-all", "place=all&upto=x"), ("/refresh", "feed=x")] {
+                        ("/read-all", "place=all"), ("/read-all", "upto=9"), ("/read-all", "place=feed/x&upto=9"), ("/read-all", "place=feed&upto=9"), ("/read-all", "place=nothing/1&upto=9"), ("/read-all", "place=all&upto=x"), ("/refresh", "feed=x"), ("/add", ""), ("/add", "address=+"), ("/subscribe", ""), ("/subscribe", "folder=1"), ("/subscribe", "url=file:///etc/passwd"), ("/subscribe", "url=https://e.org/9&url=x"), ("/subscribe", "url=https://e.org/9&folder=x"), ("/subscribe", "url=https://e.org/9&folder=new&new_folder=+")] {
                         assert http.call(.Post, c.0, "${signed("ann")}$ORIGIN", c.1).status == 400
                     }
                     assert state()? == before
@@ -394,6 +407,43 @@ test "search" {
                     let empty = body(http.call(.Get, "/all?q=", ann))
                     assert empty.contains("Type to search all items") && empty.contains("Second") == false && empty.contains("Box 159")
                     for typed in ["%22", "*", "NEAR(", "a+AND", "%00", "%ff", "a%00b"] { assert http.call(.Get, "/all?q=$typed", ann).status == 200 }
+                }
+            }
+        }
+    }
+}
+
+test "adding a feed" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    let form = "$ann$ORIGIN"
+                    assert body(http.call(.Get, "/add", ann)).contains("Website or feed address")
+                    assert http.call(.Post, "/add", form, "address=%3Cb%3E.example").header("Location") == .Some("/add/1")
+                    let wait = body(http.call(.Get, "/add/1", ann))
+                    assert wait.contains("http-equiv=\"refresh\"") && wait.contains("Looking for feeds") && wait.contains("value=\"&lt;b&gt;.example\"")
+                    assert http.call(.Get, "/add/1", signed("bo")).status == 404
+                    assert http.call(.Get, "/add/x", ann).status == 404
+                    sql.exec_script("UPDATE lookups SET created = created - 300")?
+                    let late = body(http.call(.Get, "/add/1", ann))
+                    assert late.contains("This took too long. Try again.") && !late.contains("http-equiv")
+                    sql.exec_script("UPDATE lookups SET state = 'done', why = 'No feed was found at this address.'")?
+                    assert body(http.call(.Get, "/add/1", ann)).contains("No feed was found at this address.")
+                    sql.exec_script("UPDATE lookups SET why = '', found = '[{\"url\":\"https://x.example/a\",\"title\":\"<i>\",\"articles\":1},{\"url\":\"https://x.example/b\",\"title\":\"\",\"articles\":7}]'")?
+                    let found = body(http.call(.Get, "/add/1", ann))
+                    assert found.contains("2 feeds found") && found.contains("&lt;i&gt;") && found.contains("1 article,") && found.contains("7 articles,")
+                    assert found.contains("<option value=\"1\">Life</option>") && !found.contains("http-equiv")
+                    let r = http.call(.Post, "/subscribe", form, "url=https://x.example/a&url=HTTPS://X.example/b&folder=new&new_folder=Life")
+                    assert r.header("Location") == .Some("/folder/1")
+                    assert count("SELECT count(*) AS n FROM subscriptions s JOIN feeds f ON f.id = s.feed_id WHERE s.folder_id = 1 AND f.url IN ('https://x.example/a', 'https://x.example/b')")? == 2
+                    let _ = http.call(.Post, "/subscribe", form, "url=https://x.example/a&folder=new&new_folder=Birds")
+                    assert count("SELECT count(*) AS n FROM subscriptions s JOIN folders d ON d.id = s.folder_id WHERE d.name = 'Birds'")? == 1
+                    // The folder of someone else.
+                    assert http.call(.Post, "/subscribe", "${signed("bo")}$ORIGIN", "url=https://x.example/a&folder=1").status == 303
+                    assert count("SELECT count(*) AS n FROM subscriptions WHERE user_id = 2 AND folder_id IS NOT NULL")? == 0
                 }
             }
         }

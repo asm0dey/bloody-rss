@@ -13,11 +13,18 @@ const FOLDER: u32 = 11
 const FEED: u32 = 12
 /// Added to the three above for an article in that list.
 const ARTICLE: u32 = 10
+const ADD: u32 = 25
+const LOOKUP: u32 = 26
 /// From here on, addresses that change something.
 const READ: u32 = 30
 const STAR: u32 = 31
 const READ_ALL: u32 = 32
 const REFRESH: u32 = 33
+const ASK: u32 = 34
+const SUBSCRIBE: u32 = 35
+
+/// Seconds after which nobody waits for the answer of `reader find` any more.
+const LOOKUP_LATE: i64 = 120
 
 pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -30,6 +37,10 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Get, "/all/article/{entry}", ALL + ARTICLE)?
         b.add(.Get, "/folder/{id}/article/{entry}", FOLDER + ARTICLE)?
         b.add(.Get, "/feed/{id}/article/{entry}", FEED + ARTICLE)?
+        b.add(.Get, "/add", ADD)?
+        b.add(.Get, "/add/{lookup}", LOOKUP)?
+        b.add(.Post, "/add", ASK)?
+        b.add(.Post, "/subscribe", SUBSCRIBE)?
         b.add(.Post, "/read", READ)?
         b.add(.Post, "/star", STAR)?
         b.add(.Post, "/read-all", READ_ALL)?
@@ -55,12 +66,18 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
 
 priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.search.Index, std.sys.Clock } fails { sql.Error } {
     if req.route_id == HOME { return go("/all") }
+    if req.route_id == ADD { return page(200, reader.page.add(user, version, reader.library.folders(user.id)?, .Empty)) }
+    if req.route_id == LOOKUP { return looked(req, user, version)? }
     if req.route_id < READ { return read(req, user, version)? }
     let form = match change(req, settings) {
         .Ok(form) => form
         .Err(answer) => return answer
     }
-    if !act(req.route_id, user, form)? { return sentence(400, "Reader did not understand this form. Go back and try again.") }
+    if req.route_id == ASK || req.route_id == SUBSCRIBE {
+        let next = if req.route_id == ASK { ask(user, form)? } else { subscribe(user, form)? }
+        return if next is .Some(path) { go(path) } else { unclear() }
+    }
+    if !act(req.route_id, user, form)? { return unclear() }
     if req.header("X-Pane") is .Some(_) { return http.Response.empty(204) }
     go(back(form))
 }
@@ -70,6 +87,47 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
 priv fn change(req: http.Request, settings: reader.serve.Settings) -> Result<Vec<(str, str)>, http.Response> {
     if req.header("Origin") != .Some(settings.url.clone()) { return .Err(sentence(403, "This form did not come from Reader.")) }
     .Ok(http.Form.parse(std.text.from_utf8_lossy(req.body_bytes())))
+}
+
+priv fn unclear() -> http.Response { sentence(400, "Reader did not understand this form. Go back and try again.") }
+
+/// The page for a lookup, or `None` if the form is not complete.
+priv fn ask(user: reader.account.User, form: [(str, str)]) -> Option<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let address = field(form, "address").trim()
+    if address.is_empty() || address.len() > 2_000 { return .None }
+    .Some("/add/${reader.library.ask(user.id, address, reader.work.now())?}")
+}
+
+priv fn looked(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let .Some(l) = reader.library.lookup(user.id, number(req.param(0)))? else { return missing(user, version, "There is no page at this address.") }
+    let found: Option<Vec<reader.find.Found>> = try std.json.decode(l.found)
+    let state: reader.page.Search = if l.state != "done" {
+        if reader.work.now() - l.created > LOOKUP_LATE { .Failed { address: l.address.clone(), why: "This took too long. Try again." } } else { .Open { address: l.address.clone() } }
+    } else if l.why.is_empty() { .Found { address: l.address.clone(), feeds: found ?? [] } } else { .Failed { address: l.address.clone(), why: l.why.clone() } }
+    page(200, reader.page.add(user, version, reader.library.folders(user.id)?, state))
+}
+
+/// The page with the new feeds, or `None` if the form is not complete.
+priv fn subscribe(user: reader.account.User, form: [(str, str)]) -> Option<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let urls: Vec<str> = []
+    for pair in form {
+        if pair.0 != "url" { continue }
+        let .Some(target) = reader.fetch.parse_target(pair.1) else { return .None }
+        urls.push(target.url.clone())
+    }
+    let chosen = field(form, "folder")
+    if urls.is_empty() || !chosen.is_empty() && chosen != "new" && number(.Some(chosen.clone())) == 0 { return .None }
+    let folder: Option<i64> = if chosen == "new" {
+        let name = field(form, "new_folder")
+        let known = reader.library.folder_named(user.id, name)?
+        if known is .None { known = reader.library.add_folder(user.id, name)? }
+        if known is .None { return .None }
+        known
+    } else if chosen.is_empty() { .None } else { .Some(number(.Some(chosen))) }
+    let feed: i64 = 0
+    for url in urls { feed = reader.library.subscribe(user.id, url, folder, reader.work.now())? }
+    if urls.len() == 1 { return .Some("/feed/$feed") }
+    .Some(if folder is .Some(id) { "/folder/$id" } else { "/all" })
 }
 
 /// False if the form is not complete.

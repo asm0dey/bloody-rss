@@ -15,12 +15,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         }
         return 0
     }
-    if args.len() == 1 && args[0] == "work" {
+    if args.len() == 1 && (args[0] == "work" || args[0] == "find") {
         let problem = match reader.work.settings() {
             .Err(why) => why
             .Ok(settings) => provide { std.tasks.PoolTasks } {
                 try {
-                    reader.work.forever(settings)?
+                    if args[0] == "work" { reader.work.forever(settings)? } else { reader.find.forever(settings)? }
                     "the program that started it has ended"
                 } catch {
                     std.sys.IoError { .. } => "the folder ${settings.data} cannot be used"
@@ -28,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
                 }
             }
         }
-        std.sys.Stdio.eprintln("reader work: $problem")
+        std.sys.Stdio.eprintln("reader ${args[0]}: $problem")
         return 1
     }
     if args.len() == 1 && args[0] == "serve" {

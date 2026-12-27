@@ -1,0 +1,124 @@
+/// `reader find`: looks for the feeds of an address that somebody typed. It is a process of its own, because the web
+/// server must not wait for other sites, and a strange page must not stop it.
+namespace reader.find
+
+const AT_ONCE: u64 = 4
+/// For one lookup. No new request starts after it.
+const LIMIT_NS: u64 = 60_000_000_000
+/// Of the feeds that a page names.
+const MOST: u64 = 10
+
+@derive(std.Json)
+pub struct Found { url: str, title: str, articles: u64 }
+
+@derive(sql.Row)
+pub struct Job { id: i64, address: str }
+
+struct Answer { id: i64, result: Result<Vec<Found>, str> }
+
+/// The feeds at an address, or a sentence for the user.
+pub fn look(address: str, settings: reader.work.Settings) -> Result<Vec<Found>, str> needs { reader.child.Runner, std.sys.Dns } {
+    let end = std.perf.now_ns() + LIMIT_NS
+    let typed = address.trim()
+    let tries: Vec<str> = if typed.contains("://") { [typed] } else { ["https://$typed", "http://$typed"] }
+    let why = ""
+    for url in tries {
+        if std.perf.now_ns() > end { break }
+        let r = match reader.fetch.fetch(url, "", "", settings.private_hosts) {
+            .Ok(r) => r
+            .Err(e) => {
+                // The first reason counts: it is about https, which most sites have.
+                if why.is_empty() { why = reader.work.reason(e) }
+                continue
+            }
+        }
+        if read(r, settings) is .Some(feed) { return .Ok([feed]) }
+        if r.status != 200 { continue }
+        let kind = r.header("content-type")
+        let page = reader.encoding.to_text(r.body, kind) ?? std.text.from_utf8_lossy(r.body)
+        let named = reader.discover.feed_links(page, r.final_url)
+        let found: Vec<Found> = []
+        for link in if named.is_empty() { reader.discover.common_paths(r.final_url) } else { named } {
+            if std.perf.now_ns() > end || found.len() >= MOST { break }
+            let .Ok(answer) = reader.fetch.fetch(link, "", "", settings.private_hosts) else { continue }
+            let .Some(feed) = read(answer, settings) else { continue }
+            if !found.any({ f => f.url == feed.url }) { found.push(feed.clone()) }
+            // The usual places of one site all lead to the same articles.
+            if named.is_empty() { break }
+        }
+        if !found.is_empty() { return .Ok(found) }
+        why = NOTHING
+    }
+    .Err(if why.is_empty() { NOTHING } else { why })
+}
+
+const NOTHING: str = "No feed was found at this address."
+
+priv fn read(r: reader.fetch.Response, settings: reader.work.Settings) -> Option<Found> needs { reader.child.Runner } {
+    if r.status != 200 { return .None }
+    match reader.parse.in_child(settings.program, r.body, r.header("content-type"), r.final_url) {
+        .Ok(feed) => .Some(Found { url: r.final_url.clone(), title: feed.title.clone(), articles: feed.items.len() })
+        .Err(_) => .None
+    }
+}
+
+/// Lookups to work on. The state counts how often one was begun.
+priv fn take(limit: u64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
+    let jobs = sql"SELECT id, address FROM lookups WHERE state IN ('new', 'again') ORDER BY id LIMIT ${limit.to_i64()}".query_as<Job>()?
+    for j in jobs { let _ = sql"UPDATE lookups SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE id = ${j.id}".exec()? }
+    jobs
+}
+
+priv fn finish(id: i64, result: Result<Vec<Found>, str>) needs { sql.Db } fails { sql.Error } {
+    let (found, why) = match result {
+        .Ok(found) => (std.json.encode(found), "")
+        .Err(why) => ("[]", why.clone())
+    }
+    let _ = sql"UPDATE lookups SET state = 'done', found = $found, why = $why WHERE id = $id".exec()?
+}
+
+/// After a stop. A page that was open at two stops probably caused them.
+priv fn resume() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("UPDATE lookups SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE lookups SET state = 'again' WHERE state = 'first'")?
+}
+
+/// Runs until the process is stopped or the server that started it is gone.
+pub fn forever(settings: reader.work.Settings) needs { std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(settings.data)?
+    provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live } {
+        let _ = sql.migrate(reader.store.migrations())?
+        resume()?
+        std.sys.Stdio.eprintln("reader find: started")
+        let parent = reader.child.parent()
+        let jobs: std.sync.Channel<Job> = std.sync.Channel.new(AT_ONCE)
+        let answers: std.sync.Channel<Answer> = std.sync.Channel.new(AT_ONCE)
+        scope {
+            let crew = fork {
+                let _ = std.tasks.for_n_bounded(AT_ONCE, AT_ONCE, { _ =>
+                    while true {
+                        let .Ok(job) = try jobs.recv() else { break }
+                        let _ = answers.send(Answer { id: job.id, result: look(job.address, settings) })
+                    }
+                })
+            }
+            let open: u64 = 0
+            // Only this thread uses the database.
+            while reader.child.parent() == parent {
+                try {
+                    for job in take(AT_ONCE - open)? {
+                        open += 1
+                        let _ = jobs.send(job.clone())
+                    }
+                } catch { e => std.sys.Stdio.eprintln("reader find: $e") }
+                let .Ok(answer) = answers.recv_timeout(500_000_000) else { continue }
+                open -= 1
+                try { finish(answer.id, answer.result)? } catch { e => std.sys.Stdio.eprintln("reader find: lookup ${answer.id}: $e") }
+            }
+            jobs.close()
+            answers.close()
+            std.tasks.Task.join_ok(move crew)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move answers)
+    }
+}

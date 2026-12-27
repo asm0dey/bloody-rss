@@ -179,3 +179,50 @@ pub fn refresh(user: i64, feed: Option<i64>, now: i64) -> u64 needs { sql.Db } f
     }
     sql"UPDATE feeds SET next_check = $now WHERE next_check > $now AND checked_at <= ${now - 300} AND id IN (${feeds_in(user, place)})".exec()?.to_u64()
 }
+
+/// What `reader find` found at an address. `found` is JSON.
+@derive(sql.Row)
+pub struct Lookup { id: i64, address: str, state: str, found: str, why: str, created: i64 }
+
+/// Asks `reader find` to look for feeds.
+pub fn ask(user: i64, address: str, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"INSERT INTO lookups(user_id, address, created) VALUES($user, $address, $now)")?
+        tx.query_one<Number>(sql"SELECT max(id) AS n FROM lookups")?.n
+    }?
+}
+
+pub fn lookup(user: i64, id: i64) -> Option<Lookup> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, address, state, found, why, created FROM lookups WHERE id = $id AND user_id = $user".query_opt<Lookup>()?
+}
+
+/// Returns the feed's id. For a feed that the user already follows only the folder changes.
+pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url) VALUES($url)")?
+        let feed = tx.query_one<Number>(sql"SELECT id AS n FROM feeds WHERE url = $url")?.n
+        let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL WHERE id = $feed")?
+        let added = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id) VALUES($user, $feed)")?
+        let _ = tx.exec(sql"UPDATE subscriptions SET folder_id = (SELECT id FROM folders WHERE id = ${folder ?? 0} AND user_id = $user) WHERE user_id = $user AND feed_id = $feed")?
+        if added > 0 {
+            let _ = tx.exec(sql"INSERT OR IGNORE INTO unread(user_id, entry_id, feed_id, published) SELECT $user, id, feed_id, published FROM entries WHERE feed_id = $feed ORDER BY published DESC, id DESC LIMIT ${reader.store.FIRST_UNREAD}")?
+            // Nobody followed it for a while.
+            let _ = tx.exec(sql"UPDATE feeds SET next_check = $now WHERE id = $feed AND next_check > $now AND checked_at <= ${now - 300}")?
+        }
+        feed
+    }?
+}
+
+/// `None` if the name is empty or taken.
+pub fn add_folder(user: i64, name: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let clean = folder_name(name)
+    if clean.is_empty() || folder_named(user, clean)? is .Some(_) { return .None }
+    let _ = sql"INSERT INTO folders(user_id, name) VALUES($user, $clean)".exec()?
+    folder_named(user, clean)?
+}
+
+pub fn folder_named(user: i64, name: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id AS n FROM folders WHERE user_id = $user AND name = ${folder_name(name)}".query_opt<Number>()?.map({ move f => f.n })
+}
+
+priv fn folder_name(name: str) -> str { reader.clean.shorten(std.text.join(name.split_whitespace(), " "), 200) }

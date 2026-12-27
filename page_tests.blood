@@ -111,3 +111,22 @@ test "a search says what it found" {
     assert none.contains("Check the spelling or try fewer words. Search looks at titles, authors and article text.")
     assert none.contains("href=\"/all?q=box%20%26%20co\"") && none.contains("Search all items")
 }
+
+test "the folders to choose from" {
+    let feeds: Vec<reader.find.Found> = [reader.find.Found { url: "https://e.org/", title: "E", articles: 1 }]
+    let page = add(user(), "v1", [reader.library.Folder { id: 1, name: "Life <b>" }], .Found { address: "e.org", feeds }).as_str().to_owned()
+    assert page.contains("<option value=\"1\">Life &lt;b&gt;</option>")
+}
+
+test "a feed that was never fetched says so, and its page looks again" {
+    let f = frame([shelf(1, "One", "")])
+    f.view.place = .Feed { id: 1 }
+    let page = whole(f, [], .None, (.None, .None)).as_str().to_owned()
+    assert page.contains("Reader is fetching this feed.") && page.contains("http-equiv=\"refresh\"")
+    assert !whole(f, [a_line("T")], .None, (.None, .None)).as_str().contains("http-equiv")
+    f.shelves[0].errors = 1
+    assert !whole(f, [], .None, (.None, .None)).as_str().contains("http-equiv")
+    f.shelves[0].errors = 0
+    f.shelves[0].updated_at = 5
+    assert !whole(f, [], .None, (.None, .None)).as_str().contains("http-equiv")
+}

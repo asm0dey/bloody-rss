@@ -22,6 +22,7 @@ pub struct Frame {
     version: str
 }
 
+const PLUS: str = "M12 5v14M5 12h14"
 const LEFT: str = "M19 12H5M11 6l-6 6 6 6"
 const RIGHT: str = "M5 12h14M13 6l6 6-6 6"
 const BACK: str = "M15 5l-7 7 7 7"
@@ -64,20 +65,30 @@ pub fn whole(f: Frame, lines: [reader.library.Line], article: Option<reader.libr
         .List => "list"
         .Article => "article"
     }
-    document(f.user.preferences.theme, f.version, title, html"<div class=\"panes on-$pane\"><nav id=\"feeds\" aria-label=\"Subscriptions\">${feeds_pane(f)}</nav>
+    let head = if lines.is_empty() && fetching(f) { again() } else { html"" }
+    document(f.user.preferences.theme, f.version, title, head, html"<div class=\"panes on-$pane\"><nav id=\"feeds\" aria-label=\"Subscriptions\">${feeds_pane(f)}</nav>
 <section id=\"list\" aria-label=\"Articles\">${list_pane(f, lines)}</section>
 <main id=\"article\">$sheet</main></div>")
 }
 
-/// A page with one sentence, for errors.
-pub fn message(theme: str, version: str, text: str) -> html.Html {
-    document(theme, version, "Reader", html"<main class=\"message\"><h1>Reader</h1><p>$text</p><p><a href=\"/all\">Back to articles</a></p></main>")
+/// Loads the page again after two seconds, also without the script.
+priv fn again() -> html.Html { html"<meta http-equiv=\"refresh\" content=\"2\">" }
+
+/// Whether the list is that of a new feed.
+priv fn fetching(f: Frame) -> bool {
+    if searching(f) || f.opened > 0 { return false }
+    f.shelves.any({ s => f.view.place is .Feed { id } && id == s.feed_id && s.updated_at == 0 && s.errors == 0 })
 }
 
-priv fn document(theme: str, version: str, title: str, content: html.Html) -> html.Html {
+/// A page with one sentence, for errors.
+pub fn message(theme: str, version: str, text: str) -> html.Html {
+    document(theme, version, "Reader", html"", html"<main class=\"message\"><h1>Reader</h1><p>$text</p><p><a href=\"/all\">Back to articles</a></p></main>")
+}
+
+priv fn document(theme: str, version: str, title: str, head: html.Html, content: html.Html) -> html.Html {
     html"<!DOCTYPE html>
 <html lang=\"en\" data-theme=\"$theme\">
-<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>$title</title>
+<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">$head<title>$title</title>
 <link rel=\"preload\" href=\"/static/figtree.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>
 <link rel=\"stylesheet\" href=\"/static/reader.css?v=$version\"><script src=\"/static/reader.js?v=$version\" defer></script></head>
 <body>$content</body></html>"
@@ -158,7 +169,7 @@ pub fn feeds_pane(f: Frame) -> html.Html {
         let bad = if s.errors > 0 { html"<span class=\"warn\" role=\"img\" aria-label=\"This feed has a problem\" title=\"This feed has a problem\">${icon(WARNING)}</span>" } else { html"" }
         rows.push(row(f, .Feed { id: s.feed_id }, s.feed, if folder == 0 { "place loose" } else { "place" }, bad))
     }
-    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div>${button(f, "/refresh", [], round_button("Refresh feeds", icon(REFRESH)))}</div><div class=\"places\">$rows</div>"
+    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div>${button(f, "/refresh", [], round_button("Refresh feeds", icon(REFRESH)))}${icon_link("Add subscription", "add", "/add", icon(PLUS))}</div><div class=\"places\">$rows</div>"
 }
 
 priv fn row(f: Frame, place: reader.library.Place, name: str, class: str, extra: html.Html) -> html.Html {
@@ -269,6 +280,8 @@ priv fn words_of(text: str) -> Vec<str> {
 priv fn empty(f: Frame) -> html.Html {
     let text = if searching(f) {
         "Check the spelling or try fewer words. Search looks at titles, authors and article text."
+    } else if fetching(f) {
+        "Reader is fetching this feed."
     } else if f.shelves.is_empty() {
         "You have no feeds yet."
     } else {
@@ -278,7 +291,8 @@ priv fn empty(f: Frame) -> html.Html {
             .All => "There are no articles yet."
         }
     }
-    html"<p class=\"hint\">$text</p>"
+    let add = if f.shelves.is_empty() && !searching(f) { html" <a href=\"/add\">Add subscription</a>" } else { html"" }
+    html"<p class=\"hint\">$text$add</p>"
 }
 
 /// Lines of the list, and a link to the next ones.
@@ -349,4 +363,58 @@ priv fn time(at: i64) -> html.Html {
     // Thu, 24 Dec 2026 08:10:00 GMT
     let long = http.format_date(t)
     html"<time datetime=\"${std.time.format_rfc3339(t)}\">${long[5..16]}, ${long[17..22]} UTC</time>"
+}
+
+/// How far the search for the feeds of an address is.
+pub enum Search {
+    Empty
+    Open { address: str }
+    Failed { address: str, why: str }
+    Found { address: str, feeds: Vec<reader.find.Found> }
+}
+
+pub fn add(user: reader.account.User, version: str, folders: Vec<reader.library.Folder>, state: Search) -> html.Html {
+    let head = if state is .Open { .. } { again() } else { html"" }
+    let (address, below) = match state {
+        .Empty => ("", cancel())
+        .Open { address } => (address.clone(), html"<p role=\"status\">Looking for feeds</p>${cancel()}")
+        .Failed { address, why } => (address.clone(), html"<p class=\"problem\" role=\"alert\">$why</p>${cancel()}")
+        .Found { address, feeds } => (address.clone(), choices(feeds, folders))
+    }
+    let focus = if state is .Empty { html.attr("autofocus", "") } else { html.attr("data-address", "") }
+    document(user.preferences.theme, version, "Add subscription", head, html"<main class=\"sheet narrow\"><h1>Add subscription</h1>
+<form method=\"post\" action=\"/add\"><div class=\"field\"><label for=\"site\">Website or feed address</label><div class=\"pair\"><input id=\"site\" name=\"address\" inputmode=\"url\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"2000\" required value=\"$address\" $focus><button class=\"second\">Find feeds</button></div></div></form>
+$below</main>")
+}
+
+priv fn cancel() -> html.Html { html"<div class=\"ends\"><a class=\"plain\" href=\"/all\">Cancel</a></div>" }
+
+priv fn choices(feeds: Vec<reader.find.Found>, folders: Vec<reader.library.Folder>) -> html.Html {
+    let rows: Vec<html.Html> = []
+    for x in feeds {
+        let first = if rows.is_empty() { html.attr("checked", "") } else { html.attr("data-feed", "") }
+        let count = if x.articles == 1 { "1 article" } else { "${x.articles} articles" }
+        rows.push(html"<label class=\"choice\"><input type=\"checkbox\" name=\"url\" value=\"${x.url}\" $first><span class=\"grow\"><strong>${if x.title.trim().is_empty() { x.url.clone() } else { x.title.clone() }}</strong><small>$count, ${x.url}</small></span></label>")
+    }
+    let title = if feeds.len() == 1 { "1 feed found" } else { "${feeds.len()} feeds found" }
+    html"<form method=\"post\" action=\"/subscribe\"><fieldset><legend>$title</legend>$rows</fieldset>
+<div class=\"field\"><label for=\"folder\">Folder</label><select id=\"folder\" name=\"folder\"><option value=\"\">No folder</option>${Options { folders: folders.clone(), chosen: 0 }}<option value=\"new\">New folder</option></select></div>
+<div class=\"field new-folder\"><label for=\"new-folder\">Name of the new folder</label><input id=\"new-folder\" name=\"new_folder\" maxlength=\"200\"></div>
+<div class=\"ends\"><a class=\"plain\" href=\"/all\">Cancel</a><button class=\"main\">Subscribe</button></div></form>"
+}
+
+/// Folders inside a `<select>`, where the template package takes no pieces of HTML.
+struct Options { folders: Vec<reader.library.Folder>, chosen: i64 }
+
+impl html.Render for Options {
+    fn render_into(v: Self, mut b: html.Interpolator) {
+        b.with_buffer { out =>
+            for d in v.folders {
+                out.element_with("option", { t =>
+                    t.attr("value", "${d.id}")
+                    if d.id == v.chosen { t.attr("selected", "") }
+                }) { o => o.text(d.name) }
+            }
+        }
+    }
 }

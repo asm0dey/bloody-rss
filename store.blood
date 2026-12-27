@@ -38,6 +38,9 @@ INSERT INTO revision(value) VALUES(0);
 CREATE TABLE worker(id INTEGER PRIMARY KEY, last_run INTEGER NOT NULL);
 "
 
+/// So many articles of a feed are unread at the start, because nobody wants to begin with hundreds.
+pub const FIRST_UNREAD: i64 = 20
+
 @derive(sql.Row)
 pub struct Due { id: i64, url: str, etag: str, last_modified: str, errors: i64, ttl_minutes: i64 }
 
@@ -83,9 +86,11 @@ pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str,
                 WITH j(key, html, text) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.item.html', value ->> '$$.item.text' FROM json_each($rows))
                 SELECT e.id, j.html, j.text FROM j JOIN entries e ON e.feed_id = $feed_id AND e.key = j.key WHERE e.revision = (SELECT value FROM revision)
                 ON CONFLICT(entry_id) DO UPDATE SET html = excluded.html, text = excluded.text")?
+            // Ids grow with time, so the newest articles of a new feed have the highest ones.
+            let old = tx.query_one<Number>(sql"SELECT CASE WHEN (SELECT body_at FROM feeds WHERE id = $feed_id) = 0 THEN max(${known.n}, (SELECT max(id) FROM entries) - $FIRST_UNREAD) ELSE ${known.n} END AS n")?
             let _ = tx.exec(sql"INSERT INTO unread(user_id, entry_id, feed_id, published)
                 SELECT s.user_id, e.id, e.feed_id, e.published FROM entries e JOIN subscriptions s ON s.feed_id = e.feed_id
-                WHERE e.feed_id = $feed_id AND e.id > ${known.n} AND e.published >= s.read_before")?
+                WHERE e.feed_id = $feed_id AND e.id > ${old.n} AND e.published >= s.read_before")?
         }
         if feed.partial {
             let _ = tx.exec(sql"UPDATE feeds SET title = coalesce(nullif(${feed.title}, ''), title), etag = '', last_modified = '', next_check = $next_check, checked_at = $now, updated_at = $now, errors = 0, last_error = '' WHERE id = $feed_id")?
@@ -120,6 +125,7 @@ pub fn clean_up(now: i64) needs { sql.Db } fails { sql.Error } {
     let read = now - 90 * DAY_SECONDS
     let unread = now - 180 * DAY_SECONDS
     sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"DELETE FROM lookups WHERE created <= ${now - DAY_SECONDS}")?
         let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL WHERE orphaned_at IS NOT NULL AND id IN (SELECT feed_id FROM subscriptions)")?
         let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = $now WHERE orphaned_at IS NULL AND id NOT IN (SELECT feed_id FROM subscriptions)")?
         let _ = tx.exec(sql"DELETE FROM feeds WHERE orphaned_at <= $month AND NOT EXISTS(SELECT 1 FROM entries e JOIN starred x ON x.entry_id = e.id WHERE e.feed_id = feeds.id)")?
