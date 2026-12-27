@@ -1,0 +1,35 @@
+/// Finds the feeds of a website.
+namespace reader.discover
+
+/// The feeds that a page names, as whole addresses in page order.
+pub fn feed_links(html: str, base: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let from = base.clone()
+    for token in reader.html.tokenize(html) {
+        let .Open { name, attrs, .. } = token else { continue }
+        let address = reader.clean.web_link(reader.html.value(attrs, "href"), from)
+        if address.is_empty() { continue }
+        if name == "base" { from = address } else if name == "link" && is_feed(attrs) && !found.contains(address) { found.push(address) }
+    }
+    found
+}
+
+/// Where feeds usually are, for a site that names none.
+pub fn common_paths(base: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for path in ["/feed", "/rss", "/atom.xml", "/feed.xml", "/rss.xml", "/index.xml"] {
+        let address = reader.clean.web_link(path, base)
+        if !address.is_empty() { found.push(address) }
+    }
+    found
+}
+
+priv fn is_feed(attrs: Vec<reader.html.Attr>) -> bool {
+    let rel = reader.html.value(attrs, "rel").ascii_lower_str().split_whitespace()
+    if !rel.contains("alternate") { return false }
+    let kind = reader.html.value(attrs, "type").ascii_lower_str().split(";").get_cloned(0) ?? ""
+    match kind.trim() {
+        "application/rss+xml" | "application/atom+xml" | "application/feed+json" => true
+        _ => false
+    }
+}

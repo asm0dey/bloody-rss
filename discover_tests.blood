@@ -1,0 +1,29 @@
+namespace reader.discover
+
+const BASE: str = "https://example.org/blog/post"
+
+priv fn one(head: str) -> str { std.text.join(feed_links(head, BASE), " ") }
+
+test "feeds named by a page are found in order" {
+    let page = "<head><link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed\"><LINK REL='Alternate nofollow' TYPE='application/atom+xml; charset=utf-8' HREF='atom.xml'><link rel=alternate type=application/feed+json href=https://e.org/f.json></head>"
+    assert one(page) == "https://example.org/feed https://example.org/blog/atom.xml https://e.org/f.json"
+}
+
+test "other links are not feeds" {
+    let wrong = ""
+    for link in ["rel=stylesheet type=application/rss+xml href=/a", "rel=alternate type=text/html href=/a", "rel=alternate hreflang=de href=/a", "rel=alternate type=application/rss+xml href=javascript:alert(1)", "rel=alternate type=application/rss+xml href=mailto:a@e.org", "rel=alternate type=application/rss+xml", "rel=alternate type=application/rss+xml href=''"] {
+        if one("<link $link>") != "" { wrong.push("[$link]") }
+    }
+    assert wrong == ""
+}
+
+test "the page's base address counts, and repeats are dropped" {
+    let feed = "<link rel=alternate type=application/rss+xml href=feed>"
+    assert one("<base href=/x/>$feed$feed") == "https://example.org/x/feed"
+    assert one("<base href='javascript:x'>$feed") == "https://example.org/blog/feed"
+}
+
+test "common places are tried at the site's root" {
+    assert std.text.join(common_paths(BASE), " ") == "https://example.org/feed https://example.org/rss https://example.org/atom.xml https://example.org/feed.xml https://example.org/rss.xml https://example.org/index.xml"
+    assert common_paths("nonsense").len() == 0
+}
