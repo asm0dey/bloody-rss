@@ -1,0 +1,89 @@
+/// Feed lists as OPML files, which almost every reader can read and write.
+namespace reader.opml
+
+pub const MAX_FEEDS: u64 = 5_000
+const MAX_DEPTH: u64 = 100
+
+/// `folder` is empty for a feed outside of folders.
+@derive(std.Json, Eq)
+pub struct Outline { url: str, title: str, folder: str }
+
+/// For `reader parse opml`. The feeds of a file, each once, or `None` if it is no OPML.
+pub fn read(body: [u8]) -> Option<Vec<Outline>> {
+    let .Some(text) = reader.encoding.to_text(body, "") else { return .None }
+    let s = xml.Scanner.with_options(xml.Options { max_token_bytes: reader.fetch.MAX_BODY, reject_duplicate_attrs: false })
+    s.push(std.bytes.of_str(reader.feed.plain_controls(text.trim())))
+    s.finish()
+    let feeds: Vec<Outline> = []
+    let known: Set<str> = Set.new()
+    // The folder inside each open element.
+    let open: Vec<str> = []
+    let is_opml = false
+    while true {
+        let .Ok(.Token { token }) = try s.next() else { break }
+        let b = s.buffer()
+        let starts = token.kind is .StartTag || token.kind is .EmptyTag
+        if starts {
+            let name = std.text.from_utf8_lossy(token.local(b)).ascii_lower_str()
+            if name == "opml" { is_opml = true } else if !is_opml { return .None }
+            let folder = open.get_cloned(open.len() - std.num.min(open.len(), 1)) ?? ""
+            if name == "outline" {
+                let (url, title) = values(token, b)
+                if url.is_empty() {
+                    if !title.is_empty() { folder = title }
+                } else {
+                    let address = fetchable(url)
+                    if known.insert(address.clone()) { feeds.push(Outline { url: address, title, folder: folder.clone() }) }
+                }
+            }
+            if token.kind is .StartTag {
+                if open.len() == MAX_DEPTH { break }
+                open.push(folder)
+            }
+        } else if token.kind is .EndTag { let _ = try open.pop() }
+    }
+    if is_opml { .Some(feeds) } else { .None }
+}
+
+/// The address and the name of an outline, whatever the letter case of its attributes.
+priv fn values(token: xml.Token, b: [u8]) -> (str, str) {
+    let url = ""
+    let title = ""
+    let text = ""
+    let attrs = token.attrs(b)
+    while attrs.next(b) is .Some(a) {
+        match std.text.from_utf8_lossy(a.local(b)).ascii_lower_str() {
+            "xmlurl" => url = a.value(b).trim().clone()
+            "title" => title = a.value(b).trim().clone()
+            "text" => text = a.value(b).trim().clone()
+            _ => {}
+        }
+    }
+    (url, if title.is_empty() { text } else { title })
+}
+
+/// In the form that Reader stores, also for `feed://` and `feed:https://`. Other addresses stay, so that they can be named.
+priv fn fetchable(url: str) -> str {
+    let plain = if url.starts_with("feed://") { "http://${url["feed://".len()..]}" } else if url.starts_with("feed:") { url["feed:".len()..].clone() } else { url.clone() }
+    if reader.fetch.parse_target(plain) is .Some(t) { t.url.clone() } else { url.clone() }
+}
+
+/// Feeds of one folder must stand together in `shelves`.
+pub fn write(shelves: [reader.library.Shelf]) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head><title>Reader</title></head>\n<body>\n"
+    let folder = ""
+    for s in shelves {
+        if s.folder != folder {
+            if !folder.is_empty() { out.push("</outline>\n") }
+            folder = s.folder.clone()
+            if !folder.is_empty() { out.push("<outline text=\"${plain(folder)}\" title=\"${plain(folder)}\">\n") }
+        }
+        out.push("<outline type=\"rss\" text=\"${plain(s.feed)}\" title=\"${plain(s.feed)}\" xmlUrl=\"${plain(s.url)}\" htmlUrl=\"${plain(s.link)}\"/>\n")
+    }
+    if !folder.is_empty() { out.push("</outline>\n") }
+    out.push("</body>\n</opml>\n")
+    out
+}
+
+/// XML allows no control characters at all.
+priv fn plain(s: str) -> str { html.escape_attr(reader.feed.plain_controls(s)) }

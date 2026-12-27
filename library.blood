@@ -276,6 +276,37 @@ pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64, title: str 
     }?
 }
 
+@derive(sql.Row, std.Json)
+struct Coming { id: i64, title: str, folder: str }
+
+/// `known` were followed already. `bad` names the ones with an address that Reader cannot use.
+pub struct Added { new: i64, known: i64, bad: Vec<str> }
+
+/// Subscribes to a list of feeds. Feeds that the user follows already keep their folders and names.
+pub fn subscribe_all(user: i64, feeds: [reader.opml.Outline], now: i64) -> Added needs { sql.Db } fails { sql.Error } {
+    let good: Vec<reader.opml.Outline> = []
+    let bad: Vec<str> = []
+    for f in feeds {
+        if reader.fetch.parse_target(f.url) is .None { bad.push(if f.title.is_empty() { f.url.clone() } else { f.title.clone() }) } else {
+            good.push(reader.opml.Outline { url: f.url.clone(), title: tidy(f.title), folder: tidy(f.folder) })
+        }
+    }
+    let list = std.json.encode(good)
+    let new = sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url, title) SELECT value ->> '$$.url', value ->> '$$.title' FROM json_each($list)")?
+        let coming = std.json.encode(tx.query_as<Coming>(sql"WITH j(url, title, folder) AS MATERIALIZED (SELECT value ->> '$$.url', value ->> '$$.title', value ->> '$$.folder' FROM json_each($list))
+            SELECT f.id, j.title, j.folder FROM j JOIN feeds f ON f.url = j.url WHERE f.id NOT IN (SELECT feed_id FROM subscriptions WHERE user_id = $user)")?)
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO folders(user_id, name) SELECT DISTINCT $user, value ->> '$$.folder' FROM json_each($coming) WHERE value ->> '$$.folder' <> ''")?
+        let new = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id, folder_id, title)
+            SELECT $user, value ->> '$$.id', (SELECT id FROM folders WHERE user_id = $user AND name = value ->> '$$.folder'), value ->> '$$.title' FROM json_each($coming)")?
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO unread(user_id, entry_id, feed_id, published) SELECT $user, id, feed_id, published
+            FROM (SELECT id, feed_id, published, row_number() OVER (PARTITION BY feed_id ORDER BY published DESC, id DESC) AS place FROM entries WHERE feed_id IN (SELECT value ->> '$$.id' FROM json_each($coming))) WHERE place <= ${reader.store.FIRST_UNREAD}")?
+        let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL, next_check = CASE WHEN next_check > $now AND checked_at <= ${now - 300} THEN $now ELSE next_check END WHERE id IN (SELECT value ->> '$$.id' FROM json_each($coming))")?
+        new
+    }?
+    Added { new, known: good.len().to_i64() - new, bad }
+}
+
 /// `None` if the name is empty or taken.
 pub fn add_folder(user: i64, name: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
     let clean = tidy(name)

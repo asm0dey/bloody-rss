@@ -30,7 +30,7 @@ pub fn parse(body: [u8], content_type: str, url: str) -> Feed fails { FeedError 
     if start.starts_with("{") { parse_json(start, url)? } else { parse_xml(start, url)? }
 }
 
-priv fn plain_controls(text: str) -> str {
+pub fn plain_controls(text: str) -> str {
     let out = std.bytes.Bytes.new()
     for b in std.bytes.of_str(text) { out.push_byte(if b < 32 && b != '\n' && b != '\t' { ' ' } else { b }) }
     std.text.from_utf8_lossy(out)

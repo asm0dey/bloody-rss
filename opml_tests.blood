@@ -1,0 +1,44 @@
+namespace reader.opml
+
+priv fn seen(body: str) -> str {
+    match read(std.bytes.of_str(body)) {
+        .None => "none"
+        .Some(list) => std.text.join(list.map({ o => "${o.folder}>${o.title}>${o.url}" }), " | ")
+    }
+}
+
+test "files of other readers" {
+    // Miniflux and Inoreader.
+    assert seen("<?xml version=\"1.0\" encoding=\"UTF-8\"?><opml version=\"2.0\"><head><title>x</title></head><body><outline text=\"News\"><outline title=\"A &amp; B\" text=\"A &amp; B\" xmlUrl=\"https://a.test/f?x=1&amp;y=2\" htmlUrl=\"https://a.test/\" type=\"rss\"></outline></outline><outline text=\"Новости\" xmlUrl=\"https://b.test/\"/></body></opml>")
+        == "News>A & B>https://a.test/f?x=1&y=2 | >Новости>https://b.test/"
+    // Feedly has both a title and a text for folders, NetNewsWire a version and an empty description.
+    assert seen("<opml version=\"1.0\"><body><outline text=\"Tech\" title=\"Tech\"><outline type=\"rss\" text=\"C\" xmlUrl=\"feed://c.test/rss\"/><outline text=\"Deep\"><outline title=\"D\" xmlUrl=\"feed:https://d.test/\" description=\"\" version=\"RSS\"/></outline><outline text=\"E\" xmlUrl=\"https://e.test/\"/></outline></body></opml>")
+        == "Tech>C>http://c.test/rss | Deep>D>https://d.test/ | Tech>E>https://e.test/"
+    // The first folder wins, in one common form of the address.
+    assert seen("<opml><body><outline text=\"One\"><outline text=\"F\" xmlUrl=\"https://F.test\"/></outline><outline text=\"Two\"><outline text=\"G\" xmlUrl=\"https://f.test/\"/></outline></body></opml>") == "One>F>https://f.test/"
+    // Other letter case, no name, and an address that nobody can fetch, which is reported later.
+    assert seen("<OPML><Body><Outline XMLURL=\"https://h.test/\"/><outline text=\"I\" xmlUrl=\"javascript:1\"/><outline text=\"J\" xmlUrl=\"\"/></Body></OPML>") == ">>https://h.test/ | >I>javascript:1"
+}
+
+test "files that hold no feeds" {
+    assert seen("<opml><body><outline text=\"Empty\"/></body></opml>") == ""
+    for other in ["", "hello", "<html><body><outline xmlUrl=\"https://a.test/\"/></body></html>", "<rss/>", "{}"] { assert seen(other) == "none" }
+    // One that breaks off still gives what it has.
+    assert seen("<opml><body><outline text=\"A\" xmlUrl=\"https://a.test/\"/><outline te") == ">A>https://a.test/"
+}
+
+test "what is written can be read" {
+    let shelf = reader.library.Shelf { feed_id: 1, feed: "", url: "", link: "", folder_id: 0, folder: "", unread: 0, errors: 0, last_error: "", next_check: 0, updated_at: 0, full: 0 }
+    let shelves: Vec<reader.library.Shelf> = []
+    for (folder, name, url) in [("", "Loose", "https://a.test/"), ("Tom's \"best\" <1> & 😀", "Cats' \"&amp;\" <b>\u{1}", "https://b.test/?a=1&b='2'"), ("Tom's \"best\" <1> & 😀", "Птицы", "https://c.test/"), ("Z", "D", "https://d.test/")] {
+        let s = shelf.clone()
+        s.folder = folder.clone()
+        s.feed = name.clone()
+        s.url = url.clone()
+        shelves.push(s)
+    }
+    let file = write(shelves)
+    assert seen(file) == ">Loose>https://a.test/ | Tom's \"best\" <1> & 😀>Cats' \"&amp;\" <b>>https://b.test/?a=1&b=%272%27 | Tom's \"best\" <1> & 😀>Птицы>https://c.test/ | Z>D>https://d.test/"
+    assert file.split("<outline text=\"Tom").len() == 2
+    assert seen(write([])) == ""
+}

@@ -10,7 +10,7 @@ pub const NOT_USABLE: u8 = 3
 @derive(std.Json)
 pub struct Page { html: str, text: str, minutes: u32 }
 
-pub fn is_kind(kind: str) -> bool { kind == "feed" || kind == "page" || kind == "feeds" || kind == "entries" }
+pub fn is_kind(kind: str) -> bool { kind == "feed" || kind == "page" || kind == "feeds" || kind == "entries" || kind == "opml" }
 
 /// The work of `reader parse KIND URL CONTENT_TYPE`: JSON, or a sentence for the user.
 pub fn command(args: [str], body: [u8]) -> Result<str, str> {
@@ -18,6 +18,10 @@ pub fn command(args: [str], body: [u8]) -> Result<str, str> {
         "page" => return page(body, args[2], args[1])
         "feeds" => return if reader.miniflux.read_feeds(body) is .Some(list) { .Ok(std.json.encode(list)) } else { .Err("These are not the feeds of a Miniflux.") }
         "entries" => return if reader.miniflux.read_entries(body, args[1]) is .Some(a) { .Ok(std.json.encode(a)) } else { .Err("These are not the articles of a Miniflux.") }
+        "opml" => {
+            let .Some(list) = reader.opml.read(body) else { return .Err("This is not an OPML file.") }
+            return if list.len() > reader.opml.MAX_FEEDS { .Err("This file has more than 5,000 feeds.") } else { .Ok(std.json.encode(list)) }
+        }
         _ => {}
     }
     match try reader.feed.parse(body, args[2], args[1]) {
