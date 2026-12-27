@@ -104,6 +104,7 @@ Rules:
   rest start read. **(call)**
 - Entries are deleted 90 days after they were last seen in the feed, unless any user starred them
   or they are unread for someone. Unread entries are deleted after 180 days. **(call)**
+  An entry that is still in the feed's latest version is never deleted, or it would come back as unread.
 - A feed with no subscribers stops being fetched and is deleted after 30 days, unless someone
   starred one of its entries. **(call)**
 - Bulk work (mark all as read, cleanup, unread counts) is one set-based statement, never a loop.
