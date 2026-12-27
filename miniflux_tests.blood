@@ -93,10 +93,12 @@ test "feeds, and what keeps some of them from coming" {
             assert false
             return
         }
-        assert list[0] == Feed { id: 1, url: "https://a.test/f", title: "A & B", folder: "News", checked_at: 1_798_354_800, failing: false, crawler: true, obstacle: "", login: .None }
-        assert list[1] == Feed { id: 2, url: "https://b.test/f", title: "Old", folder: "", checked_at: 0, failing: true, crawler: false, obstacle: "", login: .None }
+        assert list[0] == Feed { id: 1, url: "https://a.test/f", title: "A & B", folder: "News", checked_at: 1_798_354_800, failing: false, crawler: true, obstacle: "", login: .None, private: false }
+        assert list[1] == Feed { id: 2, url: "https://b.test/f", title: "Old", folder: "", checked_at: 0, failing: true, crawler: false, obstacle: "", login: .None, private: false }
         for i in [2u64, 13] { assert list[i].url == "https://c.test/f" && list[i].login == .Some(reader.secret.Login { user: "u", password: "p@ss" }) }
         for f in list[3..13] { assert f.login is .None }
+        // Nobody else may see their starred articles, although Reader cannot follow them.
+        for i in 0u64..18 { assert list[i].private == (i == 2 || i == 3 || i == 13 || i == 15 || i == 16) }
         assert !list[17].url.contains("pp")
         let rules = "uses custom filter rules"
         let proxy = "needs a proxy"

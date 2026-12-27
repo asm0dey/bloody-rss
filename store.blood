@@ -93,6 +93,9 @@ pub fn feed_row(mut tx: sql.Tx, user: i64, url: str, title: str, login: str) -> 
     tx.query_one<Number>(sql"SELECT id AS n FROM feeds WHERE url = $url AND owner = 0")?.n
 }
 
+/// Whether a feed still has the login that it was fetched with.
+pub fn is_current(due: Due) -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) AS n FROM feeds WHERE id = ${due.id} AND login = ${due.login}".query_one<Number>()?.n > 0 }
+
 /// Feeds to check now, the longest waiting first. A feed that nobody follows is never checked.
 pub fn due(now: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, url, etag, last_modified, errors, ttl_minutes, owner, login FROM feeds WHERE next_check <= $now AND EXISTS(SELECT 1 FROM subscriptions WHERE feed_id = feeds.id) ORDER BY next_check, id LIMIT $limit".query_as<Due>()?

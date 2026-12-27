@@ -41,7 +41,9 @@ pub fn is_open(state: str) -> bool { state == "checking" || state == "review" ||
 /// `None` while another import is open.
 pub fn begin(user: i64, source: reader.miniflux.Source, now: i64) -> Option<i64> needs { sql.Db, Desk } fails { sql.Error } {
     if sql"SELECT count(*) AS n FROM imports WHERE state NOT IN ('done', 'stopped', 'failed')".query_one<Number>()?.n > 0 { return .None }
-    let id = sql"INSERT INTO imports(user_id, address, created) VALUES($user, ${source.address.trim()}, $now) RETURNING id AS n".query_one<Number>()?.n
+    // A login in the address is refused later, and is not stored until then.
+    let address = if source.address.contains("@") { "" } else { source.address.trim().clone() }
+    let id = sql"INSERT INTO imports(user_id, address, created) VALUES($user, $address, $now) RETURNING id AS n".query_one<Number>()?.n
     Desk.hand(Wish { id, source: source.clone() })
     .Some(id)
 }
@@ -171,8 +173,12 @@ priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.min
     .Whole { newest: last }
 }
 
-/// With a password it is the user's own copy. A password that is there already stays: it may be newer than the one in Miniflux.
+/// A protected feed is the user's own copy, without a login if Reader cannot follow it. A password that is there already stays: it may be newer than the one in Miniflux.
 priv fn feed_id(user: i64, f: reader.miniflux.Feed, key: reader.secret.Key) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    if f.private && f.login is .None {
+        let _ = sql"INSERT OR IGNORE INTO feeds(url, title, owner) VALUES(${f.url}, ${f.title}, $user)".exec()?
+        return sql"SELECT id AS n FROM feeds WHERE url = ${f.url} AND owner = $user".query_one<Number>()?.n
+    }
     let sealed = ""
     if f.login is .Some(login) {
         let origin = reader.fetch.origin(f.url)

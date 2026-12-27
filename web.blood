@@ -252,7 +252,7 @@ priv fn import_page(req: http.Request, shell: reader.page.Shell, trouble: str, a
 }
 
 /// Subscribes to the feeds of an OPML file. The error is a sentence for the user.
-priv fn uploaded(req: http.Request, user: reader.account.User, settings: reader.serve.Settings) -> Result<reader.library.Added, str> needs { sql.Db, reader.child.Runner, std.sys.Clock } fails { sql.Error } {
+priv fn uploaded(req: http.Request, user: reader.account.User, settings: reader.serve.Settings) -> Result<reader.library.Added, str> needs { sql.Db, reader.child.Runner, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let file = reader.upload.file(req.header("Content-Type") ?? "", req.body_bytes()) ?? []
     if file.is_empty() { return .Err("Choose a file first.") }
     if file.len() > MAX_FILE { return .Err("This file is larger than 1 MB.") }
@@ -263,7 +263,41 @@ priv fn uploaded(req: http.Request, user: reader.account.User, settings: reader.
     let feeds: Option<Vec<reader.opml.Outline>> = try std.json.decode_bytes(json)
     let list = feeds ?? []
     if list.is_empty() { return .Err("This file has no feeds.") }
-    .Ok(reader.library.subscribe_all(user.id, list, reader.work.now())?)
+    let open: Vec<reader.opml.Outline> = []
+    let own: Vec<(reader.opml.Outline, reader.secret.Login)> = []
+    let bad: Vec<str> = []
+    for f in list {
+        match reader.fetch.typed(f.url) {
+            .Plain => open.push(f.clone())
+            .Login { address, login } => {
+                let url = if reader.fetch.parse_target(address) is .Some(t) { t.url.clone() } else { address.clone() }
+                own.push((reader.opml.Outline { url, title: f.title.clone(), folder: f.folder.clone() }, login.clone()))
+            }
+            .Bad => {
+                // What is before the last @ may be a password.
+                let parts = f.url.split("@")
+                bad.push(if f.title.is_empty() { parts[parts.len() - 1].clone() } else { f.title.clone() })
+            }
+        }
+    }
+    let added = reader.library.subscribe_all(user.id, open, reader.work.now())?
+    let shelves = reader.library.shelves(user.id)?
+    for (f, login) in own {
+        if shelves.any({ s => s.private == 1 && s.url == f.url }) {
+            added.known += 1
+            continue
+        }
+        let .Ok(secret) = sealed(user.id, login, f.url, settings.work.key)? else {
+            bad.push(if f.title.is_empty() { f.url.clone() } else { f.title.clone() })
+            continue
+        }
+        let _ = reader.library.add_folder(user.id, f.folder)?
+        let feed = reader.library.subscribe(user.id, f.url, reader.library.folder_named(user.id, f.folder)?, reader.work.now(), "", secret)?
+        reader.library.rename_feed(user.id, feed, f.title)?
+        added.new += 1
+    }
+    for b in bad { added.bad.push(b.clone()) }
+    .Ok(added)
 }
 
 priv fn unclear() -> http.Response { sentence(400, "Reader did not understand this form. Go back and try again.") }
@@ -316,8 +350,15 @@ priv fn looked(req: http.Request, user: reader.account.User, version: str, key: 
     let .Some(l) = reader.library.lookup(user.id, number(req.param(0)))? else { return missing(user, version, "There is no page at this address.") }
     let found: Option<Vec<reader.find.Found>> = try std.json.decode(l.found)
     let asks = l.asks.clone()
-    // The login is gone after the first feed of a lookup was followed.
-    if l.login.is_empty() && (found ?? []).find({ f => f.private }) is .Some(f) { asks = f.url.clone() }
+    // The login is gone after the first feed of a lookup was followed. `for` is the place of the one that is wanted now.
+    if l.login.is_empty() {
+        let wanted = number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "for"))
+        let all = found ?? []
+        for i in 0..all.len() {
+            let f = all[i].clone()
+            if f.private && (asks.is_empty() || i.to_i64() == wanted) { asks = f.url.clone() }
+        }
+    }
     let state: reader.page.Search = if l.state != "done" {
         if reader.work.now() - l.created > LOOKUP_LATE { .Failed { address: l.address.clone(), why: "This took too long. Try again." } } else { .Open { address: l.address.clone() } }
     } else if !asks.is_empty() {
@@ -340,14 +381,22 @@ priv fn subscribe(user: reader.account.User, form: [(str, str)]) -> Option<str> 
     }
     let from = number(.Some(field(form, "lookup")))
     let locked: Vec<str> = []
+    let wanted: u64 = 0
     let login = ""
     if from != 0 && reader.library.lookup(user.id, from)? is .Some(l) {
         let found: Option<Vec<reader.find.Found>> = try std.json.decode(l.found)
-        for f in found ?? [] { if f.private && urls.contains(f.url) { locked.push(f.url.clone()) } }
+        let all = found ?? []
+        for i in 0..all.len() {
+            let f = all[i].clone()
+            if f.private && urls.contains(f.url) {
+                locked.push(f.url.clone())
+                wanted = i
+            }
+        }
         login = l.login.clone()
     }
     // Its login is used up, so the page asks for it again.
-    if !locked.is_empty() && login.is_empty() { return .Some("/add/$from") }
+    if !locked.is_empty() && login.is_empty() { return .Some("/add/$from?for=$wanted") }
     let chosen = field(form, "folder")
     if urls.is_empty() || !chosen.is_empty() && chosen != "new" && number(.Some(chosen.clone())) == 0 { return .None }
     let folder: Option<i64> = if chosen == "new" {

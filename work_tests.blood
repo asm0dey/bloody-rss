@@ -315,3 +315,18 @@ test "a private feed is read with its login, and so are its pages" {
         assert count("SELECT count(*) AS n FROM entries WHERE feed_id <> $one")? == 0
     }
 }
+
+test "an answer to an old password says nothing about the new one" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let id = reader.library.subscribe(1, "https://club.test/f", .None, 100, "", "OLD")?
+        let due = reader.store.due(now(), 9)?[0].clone()
+        assert reader.library.set_login(1, id, "NEW", 200)?
+        for found in [Found.Bad { why: "The site refused the user name or password." }, .Same] {
+            store(Answer { due: due.clone(), found: found.clone(), cache_control: "", retry_after: "" })?
+            assert count("SELECT count(*) AS n FROM feeds WHERE next_check <= 200 AND errors = 0 AND last_error = '' AND checked_at = 0")? == 1
+        }
+        let again = reader.store.due(now(), 9)?[0].clone()
+        store(Answer { due: again, found: .Bad { why: "No." }, cache_control: "", retry_after: "" })?
+        assert text("SELECT last_error AS t FROM feeds")? == "No."
+    }
+}

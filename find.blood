@@ -3,8 +3,8 @@
 namespace reader.find
 
 const AT_ONCE: u64 = 4
-/// Saves at once, so that a Karakeep that hangs does not hold up everybody's lookups.
-const SAVES: i64 = 2
+/// Saves at once, so that Karakeeps that hang do not hold up everybody's lookups. One user has at most one.
+const SAVES: i64 = 3
 /// For one lookup. No new request starts after it.
 const LIMIT_NS: u64 = 60_000_000_000
 /// Of the feeds that a page names.
@@ -100,10 +100,17 @@ priv fn work_on(job: Job, settings: reader.work.Settings) -> Done needs { reader
 struct Number { n: i64 }
 
 /// What to work on. The state counts how often one was begun.
-priv fn take(limit: u64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
+priv fn take(limit: u64, now: i64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
+    // Their pages have said by now that these are not saved.
+    let late = now - reader.karakeep.SAVE_LATE
+    if sql"SELECT count(*) AS n FROM saved WHERE state <> 'done' AND asked < $late".query_one<Number>()?.n > 0 {
+        let _ = sql"UPDATE saved SET state = 'done', why = ${reader.karakeep.NOT_SAVED} WHERE state <> 'done' AND asked < $late".exec()?
+    }
     let running = sql"SELECT count(*) AS n FROM saved WHERE state IN ('first', 'second')".query_one<Number>()?.n
-    let jobs = sql"SELECT 'save' AS kind, s.entry_id AS id, e.link AS address, NULL AS own, s.user_id AS owner, coalesce(k.address, '') AS site, coalesce(k.key, '') AS login
-        FROM saved s JOIN entries e ON e.id = s.entry_id LEFT JOIN karakeep k ON k.user_id = s.user_id WHERE s.state IN ('new', 'again') ORDER BY s.asked
+    let jobs = sql"WITH w AS (SELECT user_id, entry_id, asked, row_number() OVER (PARTITION BY user_id ORDER BY asked, entry_id) AS place FROM saved
+          WHERE state IN ('new', 'again') AND user_id NOT IN (SELECT user_id FROM saved WHERE state IN ('first', 'second')))
+        SELECT 'save' AS kind, s.entry_id AS id, e.link AS address, NULL AS own, s.user_id AS owner, coalesce(k.address, '') AS site, coalesce(k.key, '') AS login
+        FROM w s JOIN entries e ON e.id = s.entry_id LEFT JOIN karakeep k ON k.user_id = s.user_id WHERE s.place = 1 ORDER BY s.asked, s.user_id
         LIMIT ${std.num.max(0, std.num.min(limit.to_i64(), SAVES - running))}".query_as<Job>()?
     for j in jobs { let _ = sql"UPDATE saved SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE user_id = ${j.owner} AND entry_id = ${j.id}".exec()? }
     let checks = sql"SELECT 'check' AS kind, user_id AS id, address, NULL AS own, user_id AS owner, address AS site, key AS login FROM karakeep WHERE state IN ('new', 'again') LIMIT ${(limit - jobs.len()).to_i64()}".query_as<Job>()?
@@ -173,7 +180,7 @@ pub fn forever(settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, 
             // Only this thread uses the database.
             while reader.child.parent() == parent {
                 try {
-                    for job in take(AT_ONCE - open)? {
+                    for job in take(AT_ONCE - open, reader.work.now())? {
                         open += 1
                         let _ = jobs.send(job.clone())
                     }

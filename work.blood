@@ -127,6 +127,8 @@ priv fn check(due: reader.store.Due, known: Option<Set<str>>, until: u64, settin
 }
 
 priv fn store(a: Answer) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    // Somebody entered another password in the meantime, so the feed is still due.
+    if !reader.store.is_current(a.due)? { return }
     let t = now()
     match a.found {
         .New { feed, etag, last_modified, full } => {

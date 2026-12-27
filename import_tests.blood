@@ -94,6 +94,11 @@ test "everything arrives, and a second time nothing changes" {
             }
             assert left(i.skipped) == [Left { title: "Wiki", url: "https://c.test/f", why: "needs a cookie" }]
             assert left(i.problems).is_empty()
+            // It needs a cookie, so its starred article is for nobody else.
+            assert text("SELECT owner || login AS t FROM feeds WHERE url = 'https://c.test/f'")? == "1"
+            let _ = reader.library.subscribe(2, "https://c.test/f", .None, 100)?
+            assert text("SELECT count(*) || '' AS t FROM unread WHERE user_id = 2")? == "0"
+            sql.exec_script("DELETE FROM subscriptions WHERE user_id = 2")?
             // A private copy of an address that the import brings is found, and not doubled.
             sql.exec_script("UPDATE feeds SET owner = 1, login = 'SEALED' WHERE id = 1")?
             let _ = bring_all()?
@@ -181,7 +186,10 @@ test "one import at a time, and only its own user leads it" {
         assert state(1)? == "stopping"
         abandon(1, "failed", "It crashed.")?
         assert state(1)? == "stopped"
-        assert begin(2, source(), 100)? is .Some(2)
+        assert begin(1, reader.miniflux.Source { address: "https://sam:pw@flux.test", key: KEY }, 100)? is .Some(2)
+        assert text("SELECT address AS t FROM imports WHERE id = 2")? == ""
+        abandon(2, "failed", "Bad.")?
+        assert begin(2, source(), 100)? is .Some(3)
         abandon(0, "stopped", "Reader was restarted.")?
         assert latest(2)?.0 is .Some(i) && i.state == "stopped" && i.why == "Reader was restarted." && i.address == "flux.test"
         // The key is nowhere.
@@ -220,7 +228,7 @@ test "a feed that fails in Miniflux and that Reader has: what was read there sta
             INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(1, 9, 'k1', '', 'k1', '', 5000, '', '', '', 1, '', 0, 0, 0), (2, 9, 'k2', '', 'k2', '', 6000, '', '', '', 1, '', 0, 0, 0), (3, 9, 'k3', '', 'k3', '', 7000, '', '', '', 1, '', 0, 0, 0)")?
         let batch: Vec<reader.miniflux.Entry> = [read_there("old", 100), read_there("k1", 5000), read_there("k2", 6000)]
         reader.store.bring(1, 9, batch, false, true, 9000)?
-        follow(1, reader.miniflux.Feed { id: 4, url: "https://d.test/f", title: "Bikes", folder: "", checked_at: 8000, failing: true, crawler: false, obstacle: "", login: .None }, newest(0, batch, 9000), key())?
+        follow(1, reader.miniflux.Feed { id: 4, url: "https://d.test/f", title: "Bikes", folder: "", checked_at: 8000, failing: true, crawler: false, obstacle: "", login: .None, private: false }, newest(0, batch, 9000), key())?
         // Miniflux never saw the third.
         assert text("SELECT group_concat(e.title, ' ') || ' ' || (SELECT read_before FROM subscriptions WHERE user_id = 1) AS t FROM unread u JOIN entries e ON e.id = u.entry_id WHERE u.user_id = 1")? == "k3 6001"
     }

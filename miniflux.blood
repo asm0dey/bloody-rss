@@ -16,8 +16,9 @@ const UNREADABLE: str = "Miniflux sends articles that Reader cannot read."
 pub struct Source { address: str, key: str }
 
 /// `obstacle` says why Reader cannot follow this feed, or is empty. A `failing` feed brought nothing at its last check.
+/// A `private` one had a login or a cookie, so its articles are for nobody else, also when Reader cannot follow it.
 @derive(Eq, std.Json)
-pub struct Feed { id: i64, url: str, title: str, folder: str, checked_at: i64, failing: bool, crawler: bool, obstacle: str, login: Option<reader.secret.Login> }
+pub struct Feed { id: i64, url: str, title: str, folder: str, checked_at: i64, failing: bool, crawler: bool, obstacle: str, login: Option<reader.secret.Login>, private: bool }
 
 /// `hash` is the SHA-256 of what identifies the article in its feed.
 @derive(std.Json)
@@ -138,7 +139,7 @@ pub fn read_feeds(body: [u8]) -> Option<Vec<Feed>> {
         let why = obstacle(v, url, login)
         list.push(Feed {
             id: number(v, "id"), url, title: reader.feed.plain(reader.feed.json_text(v, "title")), folder: folder.trim().clone(),
-            checked_at: reader.date.parse(reader.feed.json_text(v, "checked_at")) ?? 0, failing: number(v, "parsing_error_count") > 0, crawler: yes(v, "crawler"), login: if why.is_empty() { login } else { .None }, obstacle: why,
+            checked_at: reader.date.parse(reader.feed.json_text(v, "checked_at")) ?? 0, failing: number(v, "parsing_error_count") > 0, crawler: yes(v, "crawler"), private: login is .Some(_) || filled(v, "cookie"), login: if why.is_empty() { login } else { .None }, obstacle: why,
         })
     }
     .Some(list)

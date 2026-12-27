@@ -825,7 +825,7 @@ test "adding a feed with a password" {
                     assert count("SELECT count(*) AS n FROM lookups WHERE id = 3 AND login = ''")? == 1
                     // The login of this lookup is used up. A second try asks for it again instead of following a copy that cannot work.
                     let _ = http.call(.Post, "/feed/${count("SELECT id AS n FROM feeds WHERE url = '$CLUB'")?}/unsubscribe", form, "")
-                    assert http.call(.Post, "/subscribe", form, "lookup=3&url=$CLUB&folder=").header("Location") == .Some("/add/3")
+                    assert http.call(.Post, "/subscribe", form, "lookup=3&url=$CLUB&folder=").header("Location") == .Some("/add/3?for=0")
                     assert body(http.call(.Get, "/add/3", ann)).contains("Sign in to feed")
                     assert count("SELECT count(*) AS n FROM feeds WHERE url = '$CLUB' AND login <> ''")? == 0
                 }
@@ -993,6 +993,46 @@ test "saving an article" {
                     assert http.call(.Post, "/save", "${form}X-Pane: none\r\n", "id=1").status == 204
                     assert count("SELECT count(*) AS n FROM saved WHERE user_id = 1 AND entry_id = 1")? == 1
                     assert body(http.call(.Get, "/settings", signed("ann"))).contains("<kbd>b</kbd></dt><dd>Save to Karakeep</dd>")
+                }
+            }
+        }
+    }
+}
+
+test "two feeds with a password at one address" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    let form = "${signed("ann")}$ORIGIN"
+                    let _ = http.call(.Post, "/add", form, "address=https://club.test/&user=sam&password=pw")
+                    finds(1, "[{\"url\":\"https://club.test/feed\",\"title\":\"Club\",\"articles\":20,\"private\":true},{\"url\":\"https://club.test/two\",\"title\":\"Two\",\"articles\":1,\"private\":true}]")?
+                    assert http.call(.Post, "/subscribe", form, "lookup=1&url=https://club.test/feed&folder=").status == 303
+                    let to = http.call(.Post, "/subscribe", form, "lookup=1&url=https://club.test/two&folder=").header("Location") ?? ""
+                    let page = body(http.call(.Get, to, signed("ann")))
+                    assert page.contains("Sign in to feed") && page.contains("name=\"address\" value=\"https://club.test/two\"")
+                    for odd in ["/add/1?for=9", "/add/1?for=x"] { assert body(http.call(.Get, odd, signed("ann"))).contains("value=\"https://club.test/feed\"") }
+                }
+            }
+        }
+    }
+}
+
+test "a file of feeds with logins in their addresses" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    let form = "${signed("bo")}$ORIGIN$FORM"
+                    let file = "<opml><body><outline text=\"News\"><outline text=\"Our club\" xmlUrl=\"https://sam:hunt%402@club.test/feed\"/></outline><outline xmlUrl=\"https://c.test/\"/><outline xmlUrl=\"https://sa%3Am:hunt3@colon.test/f\"/><outline xmlUrl=\"https://sam:hunt4/x@odd.test:99999/f\"/></body></opml>"
+                    for said in ["2 feeds added", "You already follow 2 feeds of this file."] {
+                        let r = http.call(.Post, "/import/opml", form, form_with(file))
+                        assert r.status == 200 && body(r).contains(said) && !body(r).contains("hunt") && body(r).contains("colon.test/f") && body(r).contains("odd.test:99999/f")
+                        assert opened("SELECT login FROM feeds WHERE url = 'https://club.test/feed' AND owner = 1", 1)? == "sam hunt@2"
+                        assert count("SELECT count(*) AS n FROM feeds")? == 2
+                        assert count("SELECT count(*) AS n FROM subscriptions s JOIN folders f ON f.id = s.folder_id WHERE f.name = 'News' AND s.title = 'Our club'")? == 1
+                    }
                 }
             }
         }
