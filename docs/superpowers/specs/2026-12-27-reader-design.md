@@ -67,13 +67,14 @@ One binary with these subcommands:
 
 | Command | Job |
 |---|---|
-| `reader serve` | Web server. Starts and supervises the worker. |
+| `reader serve` | Web server. Starts and supervises `work` and `find`. |
 | `reader work` | Worker: picks due feeds, fetches, parses, sanitises, stores. |
+| `reader find` | Looks for feeds at the addresses that users type, so that they never wait for a refresh round. |
 | `reader parse` | Reads one fetched feed or article page on stdin, writes sanitised results as JSON on stdout. |
 
 `work` runs `reader parse` once per changed feed or article page, with a time limit. A trap there loses one refresh of
-one feed: `work` records the error on that feed and continues. If `work` itself exits, `serve`
-restarts it with a growing delay. `serve` and `work` share one SQLite file in WAL mode, opened as trusted.
+one feed: `work` records the error on that feed and continues. If `work` or `find` exits, `serve`
+restarts it with a growing delay. Blood's server answers one request at a time, so a request never contacts another site. `serve` and `work` share one SQLite file in WAL mode, opened as trusted.
 The search index is a second SQLite file that only `work` writes, because Blood merges the index in one step
 that held the write lock for seconds. After a crash `work` indexes whatever is missing.
 
@@ -85,15 +86,18 @@ Miniflux). Each reaches the outside world only through Blood services, so tests 
 
 - `users`: Authelia username, display name, preferences.
 - `app_passwords`: user, name, hash, last used. `sync_tokens`: hash, app password, expiry.
-- `feeds`: one row per feed address, shared by all users. Address, site link, title, icon, ETag,
-  Last-Modified, next check, error count, last error.
+- `feeds`: one row per feed address, shared by all users. Address, site link, title, ETag,
+  Last-Modified, next check, last check, last update, error count, last error.
 - `entries`: one row per article, shared. Feed, unique key within the feed, link, title, author,
   published time, snippet, first image, audio address, reading time.
 - `entry_body`: entry, sanitised HTML. Its own table, so that lists and searches do not read article text.
 - `folders`: per user. `subscriptions`: user, feed, folder, own title, read-before date, full-article switch.
 - `entry_full`: entry, sanitised full article, or why it could not be fetched. Shared by all users.
-- `entry_state`: user, entry, read, starred, read time. No row means not starred, and unread
-  unless the article was published before the subscription's read-before date.
+- `unread`: user, entry, feed, published. One row for each unread article; no row means read. A new article gets a
+  row for each subscriber, unless it was published before the subscription's read-before date. Working it out from
+  read marks took 300 ms for the counts at 100,000 articles; with this table they take 1.2 ms.
+- `starred`: user, entry, published.
+- `lookups`: an address that a user typed under "Add subscription", and the feeds found there. Deleted after a day.
 - `entry_search`, in its own file: full-text index over title and plain text.
 
 Rules:
@@ -181,8 +185,9 @@ The highest-risk part, with the most tests.
 
 ## Interface
 
-`docs/design/` holds the approved look: `Panes`, `PhoneList`, `PhoneArticle`, `AddFeed`. They are
-references for layout, colour and spacing. Feeds and articles in them are samples.
+`docs/design/` holds the approved look: `Panes`, `PhoneList`, `PhoneArticle`, `AddFeed`, `Search`, `PhoneSearch`,
+`FeedProblem`, `Settings`, `Feeds`, `Import`, `People`. All were approved by the owner on 2026-12-27. They are
+references for layout, colour, spacing and wording. Feeds and articles in them are samples.
 
 - **Desktop:** feeds, article list, article sheet. Each pane scrolls on its own.
 - **Phone, below 760px:** one pane at a time, and the browser's Back button moves between them. **(call)**
@@ -203,9 +208,10 @@ references for layout, colour and spacing. Feeds and articles in them are sample
   subscribing also work without the script. **(call)**
 - **Feed problems:** a failing feed shows a mark in the sidebar, the reason and a retry button.
 - **Accessibility:** WCAG AA contrast, visible focus, labels on icon buttons, reduced motion respected.
-- **Screens still to agree:** search, settings with app passwords, managing folders and
-  subscriptions, user list for admins, import progress, feed errors, and the "Full article" button. They get mockups for the owner's approval before
-  any interface code.
+- **Settings:** a link at the bottom of the feed pane. The theme choice lives there, not in the feed pane.
+- **Unsubscribing** takes a feed's articles out of the lists, but articles the user starred stay in Starred.
+- **Feed marks:** a coloured letter, as in the approved screens. The first version fetches no site icons. **(call)**
+- **Times** are sent in UTC and the script shows them in the reader's own time zone. **(call)**
 - **Font:** Figtree, served by the app, so no request goes to Google.
 - **Language:** English only. Articles keep their own language. **(call)**
 

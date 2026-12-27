@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Search on desktop</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&display=swap">
+<style>
+body{margin:0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:inherit}a:hover{color:inherit}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #bf3519;outline-offset:2px}
+</style>
+</helmet>
+<div style="min-height: 900px; display: flex; flex-wrap: wrap; background: {{ t.ground }}; color: {{ t.ink }}; font-family: Figtree, system-ui, sans-serif; font-size: 15px; line-height: 1.4">
+  <nav aria-label="Subscriptions" style="flex: 1 1 250px; box-sizing: border-box; padding: 14px 10px; display: flex; flex-direction: column; gap: 2px">
+    <div style="display: flex; align-items: center; padding: 0 0 14px 10px">
+      <div style="flex: 1"><div style="font-size: 18px; font-weight: 700">Reader</div><div style="font-size: 13px; color: {{ t.soft }}">Updated at 09:45</div></div>
+      <button  aria-label="Refresh feeds" title="Refresh feeds" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M20 11a8 8 0 0 0-14.500-4L3 9.500M3 4v5.500h5.500M4 13a8 8 0 0 0 14.500 4L21 14.500M21 20v-5.500h-5.500"></path></svg></button><button  aria-label="Add subscription" title="Add subscription" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M12 5v14M5 12h14"></path></svg></button>
+    </div>
+    <sc-for list="{{ nav }}" as="n" hint-placeholder-count="10">
+      <button onClick="{{ n.pick }}" aria-pressed="{{ n.on }}" style="min-height: 40px; border: 0; border-radius: 10px; text-align: left; padding: 0 12px 0 10px; display: flex; align-items: center; gap: 10px; background: {{ n.bg }}; font-weight: {{ n.weight }}; margin-top: {{ n.top }}">
+        <sc-if value="{{ n.letter }}" hint-placeholder-val="{{ true }}"><span aria-hidden="true" style="flex: 0 0 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: #ffffff; background: {{ n.tint }}">{{ n.letter }}</span></sc-if>
+        <span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ n.name }}</span>
+        <sc-if value="{{ n.bad }}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="This feed has a problem" title="This feed has a problem" style="display: grid; color: {{ t.warn }}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 18px"><path d="M12 4L2.800 19.500h18.400zM12 10v4.500M12 17v.200"></path></svg></span></sc-if>
+        <span style="font-size: 13px; font-weight: 400; color: {{ t.soft }}">{{ n.count }}</span>
+      </button>
+    </sc-for>
+    <a href="Settings.dc.html" style="margin-top: auto; min-height: 44px; border-radius: 10px; padding: 0 10px; display: flex; align-items: center; gap: 12px; text-decoration: none; color: {{ t.soft }}"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500a2.500 2.500 0 1 0 0 5a2.500 2.500 0 0 0 0-5M9 14.500a2.500 2.500 0 1 0 0 5a2.500 2.500 0 0 0 0-5"></path></svg>Settings</a>
+  </nav>
+  <section aria-label="Articles" style="flex: 2 1 350px; min-width: 0; box-sizing: border-box; padding: 14px 8px 12px; border-left: 1px solid {{ t.line }}; height: 900px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px">
+    <sc-if value="{{ searching }}" hint-placeholder-val="{{ true }}"><div role="search" style="display: flex; align-items: center; gap: 4px; flex: 0 0 auto; padding: 0 4px 4px 0">
+        <button onClick="{{ closeSearch }}" aria-label="Close search" title="Close search" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M15 5l-7 7 7 7"></path></svg></button>
+        <input type="search" aria-label="Search articles" value="{{ q }}" onChange="{{ type }}" style="box-sizing: border-box; height: 48px; border: 1px solid {{ t.field }}; border-radius: 10px; background: {{ t.sheet }}; color: {{ t.ink }}; padding: 0 14px; flex: 1; min-width: 0; border-radius: 24px; font-size: 16px">
+      </div>
+      <div aria-live="polite" style="flex: 0 0 auto; padding: 6px 12px 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 12px; color: {{ t.soft }}"><span>{{ found }}</span>
+        <sc-if value="{{ narrow }}" hint-placeholder-val="{{ true }}"><button onClick="{{ everywhere }}" style="min-height: 44px; border: 0; background: transparent; padding: 0; color: {{ t.accent }}; font-weight: 600; text-decoration: underline; text-underline-offset: 3px">Search all items</button></sc-if></div>
+      <sc-if value="{{ none }}" hint-placeholder-val="{{ false }}"><p style="padding: 16px 12px; margin: 0; color: {{ t.soft }}">Check the spelling or try fewer words. Search looks at titles, authors and article text.</p></sc-if></sc-if>
+    <sc-if value="{{ browsing }}" hint-placeholder-val="{{ false }}"><header style="display: flex; align-items: center; padding: 0 0 8px 12px"><div style="flex: 1"><h1 style="margin: 0; font-size: 18px; line-height: 1.4">{{ heading }}</h1><div style="font-size: 13px; color: {{ t.soft }}">{{ unread }} unread</div></div><button onClick="{{ openSearch }}" aria-label="Search" title="Search" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M16 16l4.500 4.500"></path></svg></button><button onClick="{{ markAll }}" aria-label="Mark all as read" title="Mark all as read" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M3 12.500l5 5L17 8M12 16.500l1.500 1.500L22 9"></path></svg></button></header>
+    <div role="group" aria-label="Show" style="display: flex; flex: 0 0 auto; gap: 4px; padding: 4px; border-radius: 26px; background: {{ t.well }}; margin: 0 4px 6px"><sc-for list="{{ tabs }}" as="b" hint-placeholder-count="3"><button onClick="{{ b.pick }}" aria-pressed="{{ b.on }}" style="flex: 1; min-height: 44px; border: 0; border-radius: 22px; font-weight: 600; background: {{ b.bg }}; color: {{ b.ink }}">{{ b.name }}</button></sc-for></div><sc-if value="{{ empty }}" hint-placeholder-val="{{ false }}"><p style="padding: 24px 12px; margin: 0; color: {{ t.soft }}">Nothing here. Switch to All to see older articles.</p></sc-if></sc-if>
+    <sc-for list="{{ items }}" as="i" hint-placeholder-count="5">
+      <button onClick="{{ i.pick }}" aria-pressed="{{ i.on }}" style="flex: 0 0 auto; border: 0; border-radius: 12px; text-align: left; padding: 11px 12px; background: {{ i.bg }}; display: flex; gap: 12px; align-items: center">
+        <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+          <span style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: {{ t.soft }}"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 4px; background: {{ i.dot }}"></span>{{ i.line }}</span>
+          <span style="font-size: 16px; line-height: 1.3; font-weight: {{ i.weight }}; color: {{ i.ink }}"><sc-for list="{{ i.t }}" as="p" hint-placeholder-count="1"><span style="background: {{ p.bg }}; border-radius: 3px">{{ p.s }}</span></sc-for></span>
+          <sc-if value="{{ searching }}" hint-placeholder-val="{{ true }}"><span style="font-size: 14px; color: {{ t.soft }}"><sc-for list="{{ i.sn }}" as="p" hint-placeholder-count="1"><span style="background: {{ p.bg }}; border-radius: 3px">{{ p.s }}</span></sc-for></span></sc-if>
+          <sc-if value="{{ browsing }}" hint-placeholder-val="{{ false }}"><span style="font-size: 13px; color: {{ t.soft }}">{{ i.mins }}</span></sc-if>
+        </span>
+        <sc-if value="{{ i.pic }}" hint-placeholder-val="{{ true }}"><svg aria-hidden="true" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice" style="flex: 0 0 76px; width: 76px; height: 76px; border-radius: 10px; background: {{ i.sky }}"><circle cx="{{ i.cx }}" cy="{{ i.cy }}" r="{{ i.r }}" fill="{{ i.sun }}"></circle><path d="{{ i.back }}" fill="{{ i.mid }}"></path><path d="{{ i.front }}" fill="{{ i.tint }}"></path></svg></sc-if>
+      </button>
+    </sc-for>
+  </section>
+  <main style="flex: 5 1 500px; min-width: 0; box-sizing: border-box; padding: 10px">
+    <div style="background: {{ t.sheet }}; border-radius: 16px; min-height: 880px; box-shadow: 0 1px 4px rgba(0,0,0,.16); overflow: hidden">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; padding: 8px 12px; border-bottom: 1px solid {{ t.line }}">
+        <button onClick="{{ prev }}" aria-label="Previous article" title="Previous article" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M19 12H5M11 6l-6 6 6 6"></path></svg></button><button onClick="{{ next }}" aria-label="Next article" title="Next article" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px; margin-right: auto"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M5 12h14M13 6l6 6-6 6"></path></svg></button>
+        <button onClick="{{ cur.toggleRead }}" style="min-height: 44px; border: 0; border-radius: 22px; padding: 0 12px; background: transparent">{{ readLabel }}</button>
+        <button aria-label="Add star" title="Add star" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4 6.4 20.4l1.1-6.3L3 9.7l6.2-.9z"></path></svg></button><button  aria-label="Open original" title="Open original" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg></button>
+      </div>
+      <article style="max-width: 640px; margin: 0 auto; padding: 32px 24px 48px">
+        <div style="display: flex; align-items: center; gap: 10px; color: {{ t.soft }}"><span aria-hidden="true" style="flex: 0 0 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: #ffffff; background: {{ cur.tint }}">{{ cur.letter }}</span>{{ cur.by }}</div>
+        <h2 style="font-size: 36px; line-height: 1.12; margin: 12px 0 8px; text-wrap: balance">{{ cur.title }}</h2>
+        <div style="color: {{ t.soft }}">{{ cur.when }}</div>
+        <svg aria-hidden="true" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice" style="display: block; width: 100%; height: 260px; border-radius: 12px; margin: 24px 0; background: {{ cur.sky }}"><circle cx="{{ cur.cx }}" cy="{{ cur.cy }}" r="{{ cur.r }}" fill="{{ cur.sun }}"></circle><path d="{{ cur.back }}" fill="{{ cur.mid }}"></path><path d="{{ cur.front }}" fill="{{ cur.tint }}"></path></svg><p style="font-size: 18px; line-height: 1.65; margin: 0 0 18px">{{ cur.snippet }} The short version fits in a paragraph, but the interesting part is where the usual advice stops working.</p><p style="font-size: 18px; line-height: 1.65; margin: 0 0 0px">I kept notes for a month and changed one thing at a time. Most of what I expected turned out to be true, and the exceptions were worth the trouble.</p>
+      </article>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":1360,"height":900}}'>
+const F = [['Tech', ['Kernel Notes', 'Heap & Stack', 'Small Servers']], ['Design', ['Type & Paper', 'Grid Letter']], ['Life', ['Slow Kitchen', 'Harbour Birds']]];
+const A = [
+['Kernel Notes','What a scheduler tick really costs','I measured it on three machines and got three different stories.','09:42','Ines Calder',0],
+['Type & Paper','The return of the ink trap','Notches cut for cheap newsprint now show up on phone screens.','09:15','Tomas Reil',0],
+['Small Servers','Running a household on one 8-watt box','Mail, photos, backups and a feed reader, with room to spare.','08:50','Ada Whitlock',1],
+['Heap & Stack','Escape analysis, explained with moving boxes','If the box never leaves the room, you never call the movers.','08:31','Jonas Pell',0],
+['Slow Kitchen','Beans want salt early','The old rule about tough skins does not survive a side-by-side test.','08:02','Mara Quist',0],
+['Harbour Birds','First goldeneyes of the winter','Eleven on the north basin before sunrise, diving in turns.','07:40','Piet Oland',1],
+['Grid Letter','Eight columns are enough','Twelve became a habit. Count what you actually align to.','07:12','Lena Ruiz',0],
+['Kernel Notes','Reading a flame graph from the bottom','Start with the widest plateau, not the tallest tower.','Yesterday','Ines Calder',0],
+['Heap & Stack','A queue is a promise about time','Unbounded queues only move the failure to a worse moment.','Yesterday','Jonas Pell',0],
+['Small Servers','Backups you have actually restored','A drill for the first Sunday of each month.','Yesterday','Ada Whitlock',0],
+['Slow Kitchen','Bread on a weeknight','Mix at breakfast, shape at six, eat at eight.','Yesterday','Mara Quist',0],
+['Type & Paper','Margins for thumbs','Paperbacks solved the phone reading problem a century ago.','Fri','Tomas Reil',0]];
+const L = { ground: '#e6e9ec', sheet: '#ffffff', well: '#d5dade', line: '#cdd3d8', ink: '#1b1f23', soft: '#505960', sel: '#ffffff', accent: '#bf3519', on: '#ffffff', read: '#505960', field: '#77828b', mark: '#ffe2a8', warn: '#8a4b00', warnbg: '#fbeed9' };
+const D = { ground: '#101214', sheet: '#1c1f22', well: '#25292d', line: '#31363b', ink: '#eef0f1', soft: '#a7afb5', sel: '#262a2e', accent: '#ff8a68', on: '#1b1210', read: '#a7afb5', field: '#7d878e', mark: '#5c4410', warn: '#ffc46b', warnbg: '#33291a' };
+const FEED = { 'Kernel Notes': '#28589c', 'Heap & Stack': '#6a4a9c', 'Small Servers': '#35606b', 'Type & Paper': '#a63a24', 'Grid Letter': '#7a5a00', 'Slow Kitchen': '#8a4b1f', 'Harbour Birds': '#1f6473' };
+const ART = [
+{ cx: 120, cy: 28, r: 13, back: 'M0 64L40 34L72 60L104 40L160 70V100H0Z', front: 'M0 82L50 62L98 84L160 66V100H0Z' },
+{ cx: 46, cy: 40, r: 20, back: 'M0 70H160V100H0Z', front: 'M84 100V30H104V100ZM112 100V46H134V100Z' },
+{ cx: 80, cy: 58, r: 26, back: 'M0 60H160V100H0Z', front: 'M0 78Q20 70 40 78T80 78T120 78T160 78V100H0Z' }];
+A.push(['Harbour Birds','A nest box that worked','Blue tits moved in a week after we turned the box to face north.','12 Nov','Piet Oland',0],
+['Slow Kitchen','The salt box by the stove','A wooden box keeps salt dry and always within reach.','3 Oct','Mara Quist',0]);
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { sel: 'Tech', tab: 'All', q: 'box', search: true, open: 2, read: { 2: 1, 5: 1, 9: 1, 12: 1 } }; }
+  renderVals() {
+    const s = this.state, set = (o) => this.setState(o), t = this.props.dark ? D : L;
+    const inSel = (a, sel) => sel === 'All items' || a[0] === sel || (F.find((f) => f[0] === sel) || [0, []])[1].includes(a[0]);
+    const words = s.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const hit = (a) => words.length > 0 && words.every((w) => (' ' + (a[1] + ' ' + a[2] + ' ' + a[4]).toLowerCase()).split(/[^a-z0-9]+/).some((x) => x.startsWith(w)));
+    const parts = (text) => { if (!s.search || !words.length) return [{ s: text, bg: 'transparent' }]; return text.split(new RegExp('\\b(' + words.map((w) => w.replace(/[^a-z0-9]/g, '')).filter(Boolean).join('|') + ')', 'i')).filter(Boolean).map((x) => ({ s: x, bg: words.includes(x.toLowerCase()) ? t.mark : 'transparent' })); };
+    const deco = (a, i) => ({ feed: a[0], title: a[1], snippet: a[2], time: a[3], author: a[4], line: a[0] + ', ' + a[3], by: a[0] + ', ' + a[4], letter: a[0][0], tint: FEED[a[0]], isRead: !!s.read[i], i, when: a[3] + ', ' + (2 + (i * 5) % 9) + ' min read', mins: (2 + (i * 5) % 9) + ' min read', pic: i % 4 !== 3,
+      sky: ['#c9dcea', '#f0d9c4', '#d3e3dd'][i % 3], sun: ['#fff6dc', '#e58a5b', '#f4b860'][i % 3], mid: ['#7f9db5', '#cfa98a', '#86a8a4'][i % 3], ...ART[i % 3],
+      t: parts(a[1]), sn: parts(a[2]), toggleRead: () => set({ read: { ...s.read, [i]: s.read[i] ? 0 : 1 } }), pick: () => set({ open: i, read: { ...s.read, [i]: 1 } }) });
+    const all = A.map(deco);
+    const list = all.filter((x) => inSel(A[x.i], s.sel) && (s.search ? hit(A[x.i]) : s.tab === 'All' || (s.tab === 'Unread' && (!x.isRead || x.i === s.open))));
+    const items = list.map((x) => ({ ...x, on: s.open === x.i, bg: s.open === x.i ? t.sel : 'transparent', weight: x.isRead ? 400 : 700, ink: x.isRead ? t.read : t.ink, dot: x.isRead ? 'transparent' : t.accent }));
+    const cnt = (sel) => A.filter((a, i) => !s.read[i] && inSel(a, sel)).length || '';
+    const row = (name, feed, top) => ({ name, count: cnt(name), bad: name === '-' && !s.fixed, letter: feed ? name[0] : '', tint: FEED[name] || '', top: top || '0px', on: s.sel === name, bg: s.sel === name ? t.sel : 'transparent', weight: feed ? 400 : 600, pick: () => set({ sel: name }) });
+    const nav = [row('All items')]; F.forEach(([g, fs]) => { nav.push(row(g, 0, '10px')); fs.forEach((f) => nav.push(row(f, 1))); });
+    const at = list.findIndex((x) => x.i === s.open), cur = all[s.open], n = items.length;
+    const tabs = ['Starred', 'Unread', 'All'].map((name) => ({ name, on: s.tab === name, bg: s.tab === name ? t.accent : 'transparent', ink: s.tab === name ? t.on : t.ink, pick: () => set({ tab: name }) }));
+    const where = s.sel === 'All items' ? 'all items' : s.sel;
+    return { t, nav, items, tabs, cur, q: s.q, searching: s.search, browsing: !s.search, none: s.search && words.length > 0 && !n, empty: !s.search && !n, narrow: s.search && s.sel !== 'All items',
+      found: !words.length ? 'Type to search ' + where : n ? n + (n === 1 ? ' article in ' : ' articles in ') + where : 'No articles in ' + where + ' match \u201c' + s.q.trim() + '\u201d',
+      type: (e) => set({ q: e.target.value }), everywhere: () => set({ sel: 'All items' }), openSearch: () => set({ search: true }), closeSearch: () => set({ search: false }),
+      heading: s.sel, unread: cnt(s.sel) || 0, readLabel: cur.isRead ? 'Keep unread' : 'Mark as read', markAll: () => set({ read: Object.fromEntries(A.map((a, i) => [i, inSel(a, s.sel) ? 1 : s.read[i]])) }),
+      prev: () => at > 0 && list[at - 1].pick(), next: () => at < n - 1 && list[at + 1].pick() };
+  }
+}
+</script>
+</body>
+</html>

@@ -72,3 +72,15 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
 - **One processor core:** 65 local feeds in 1.6 s. A database locked at start ends the worker with a message. A full disk was not tried.
 - **After the review:** Blood's SQLite refuses a text of 5 MB, so article text is cut at 1 MB. A feed that still cannot be stored gets its
   own error and waits like any other failure. The reviewer saw 364 MB of memory with three large feeds.
+
+## Website trials, 2026-12-27, Blood 0.0.25
+
+Throwaway programs, not kept. Release builds on the owner's computer.
+
+- **Lists at 100,000 articles, 300 feeds, 3 users.** Worked out from read marks: unread counts 300 ms, one feed 54 ms, all articles
+  105 ms. With a table that holds only unread articles, one user having 40,000 of them: counts 1.2 to 5.9 ms, unread list
+  1 to 9 ms, one feed 0.2 to 0.4 ms, all articles 10 to 20 ms. The page of ids must be a `WITH ... AS MATERIALIZED` step.
+- **Pages:** a page through `http.App` with a SQLite database works, `html"..."` escapes text and attributes, `http.serve_file` refuses
+  `..` in both spellings. A catch-all route is written `/static/*path`. Two equal routes or a wrong pattern stop the start.
+- **Supervision:** a forked task starts children, sees them end, restarts them with a growing delay. After SIGTERM the server
+  ended in 0.2 s and left no child behind.

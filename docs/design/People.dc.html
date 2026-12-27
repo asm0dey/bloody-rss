@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings: people</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&display=swap">
+<style>
+body{margin:0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:inherit}a:hover{color:inherit}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #bf3519;outline-offset:2px}
+</style>
+</helmet>
+<div style="min-height: 900px; display: flex; flex-wrap: wrap; background: {{ t.ground }}; color: {{ t.ink }}; font-family: Figtree, system-ui, sans-serif; font-size: 15px; line-height: 1.4; font-size: 16px">
+  <nav aria-label="Settings" style="flex: 1 1 250px; box-sizing: border-box; padding: 14px 10px; display: flex; flex-direction: column; gap: 2px">
+    <a href="Panes.dc.html" style="min-height: 44px; border-radius: 10px; padding: 0 12px 0 4px; display: flex; align-items: center; gap: 6px; text-decoration: none; color: {{ t.soft }}"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M15 5l-7 7 7 7"></path></svg>Back to articles</a>
+    <div style="font-size: 18px; font-weight: 700; padding: 12px 12px 10px">Settings</div>
+    <a href="Settings.dc.html"  style="min-height: 44px; border-radius: 10px; padding: 0 12px; display: flex; align-items: center; text-decoration: none; ">Reading and apps</a><a href="Feeds.dc.html"  style="min-height: 44px; border-radius: 10px; padding: 0 12px; display: flex; align-items: center; text-decoration: none; ">Feeds and folders</a><a href="Import.dc.html"  style="min-height: 44px; border-radius: 10px; padding: 0 12px; display: flex; align-items: center; text-decoration: none; ">Import and export</a><a href="People.dc.html" aria-current="page" style="min-height: 44px; border-radius: 10px; padding: 0 12px; display: flex; align-items: center; text-decoration: none; background: {{ t.sel }}; font-weight: 600">People</a>
+    <div style="margin-top: auto; padding: 12px; font-size: 15px"><div style="color: {{ t.soft }}">Signed in as Sam Okoro</div><button style="min-height: 44px; border: 0; background: transparent; padding: 0; font-weight: 600">Sign out</button></div>
+  </nav>
+  <main style="flex: 999 1 600px; min-width: 0; box-sizing: border-box; padding: 10px">
+    <div style="background: {{ t.sheet }}; border-radius: 16px; min-height: 880px; box-sizing: border-box; padding: 32px clamp(16px, 4vw, 48px) 48px; box-shadow: 0 1px 4px rgba(0,0,0,.16)">
+      <div style="max-width: 920px; display: flex; flex-direction: column; gap: 28px">
+        <header style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px"><div><h1 style="margin: 0; font-size: 28px; line-height: 1.2">People</h1><p style="margin: 6px 0 0; color: {{ t.soft }}">Authelia decides who can sign in. An account appears here on the first visit. Only admins see this page.</p></div></header>
+        <div style="overflow-x: auto; position: relative"><table style="width: 100%; min-width: 620px; border-collapse: separate; border-spacing: 0"><thead><tr><th scope="col" style="padding: 0 12px 10px 0; text-align: left; font-size: 14px; font-weight: 600; color: {{ t.soft }}; width: 34%">Name</th><th scope="col" style="padding: 0 12px 10px 0; text-align: left; font-size: 14px; font-weight: 600; color: {{ t.soft }}; width: 20%">Last visit</th><th scope="col" style="padding: 0 12px 10px 0; text-align: left; font-size: 14px; font-weight: 600; color: {{ t.soft }}; width: 12%">Feeds</th><th scope="col" style="padding: 0 12px 10px 0; text-align: left; font-size: 14px; font-weight: 600; color: {{ t.soft }}; width: 16%">App passwords</th><th scope="col" style="padding: 0 12px 10px 0; text-align: left; font-size: 14px; font-weight: 600; color: {{ t.soft }}; width: 18%"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">Actions</span></th></tr></thead><tbody>
+          <sc-for list="{{ people }}" as="p" hint-placeholder-count="4"><tr><th scope="row" style="padding: 10px 12px 10px 0; border-top: 1px solid {{ t.line }}; text-align: left; vertical-align: middle; font-weight: 400"><div style="font-weight: 600">{{ p.name }}</div><div style="font-size: 15px; color: {{ t.soft }}">{{ p.user }}</div></th><td style="padding: 10px 12px 10px 0; border-top: 1px solid {{ t.line }}; text-align: left; vertical-align: middle">{{ p.seen }}</td><td style="padding: 10px 12px 10px 0; border-top: 1px solid {{ t.line }}; text-align: left; vertical-align: middle; font-variant-numeric: tabular-nums">{{ p.feeds }}</td><td style="padding: 10px 12px 10px 0; border-top: 1px solid {{ t.line }}; text-align: left; vertical-align: middle; font-variant-numeric: tabular-nums">{{ p.apps }}</td><td style="padding: 10px 12px 10px 0; border-top: 1px solid {{ t.line }}; text-align: left; vertical-align: middle; height: 48px"><sc-if value="{{ p.other }}" hint-placeholder-val="{{ true }}"><button onClick="{{ p.ask }}" aria-label="{{ p.label }}" style="min-height: 44px; border: 1px solid {{ t.field }}; border-radius: 22px; padding: 0 16px; background: transparent">Remove</button></sc-if></td></tr></sc-for></tbody></table></div>
+        <sc-if value="{{ asking }}" hint-placeholder-val="{{ true }}"><section aria-label="Remove account" style="background: {{ t.warnbg }}; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 12px"><div style="font-weight: 600; font-size: 18px">Remove {{ who.name }}?</div><div style="max-width: 640px">This deletes their subscriptions, stars and {{ who.passwords }}, so their phone app stops syncing. You cannot undo it. To keep them out, also remove them in Authelia. Otherwise their next visit creates an empty account.</div><div style="display: flex; flex-wrap: wrap; gap: 8px"><button onClick="{{ remove }}" style="min-height: 44px; border: 0; border-radius: 22px; padding: 0 18px; font-weight: 600; background: {{ t.accent }}; color: {{ t.on }}">Remove account</button><button onClick="{{ cancel }}" style="min-height: 44px; border: 0; border-radius: 22px; padding: 0 12px; background: transparent">Keep account</button></div></section></sc-if>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":1360,"height":900}}'>
+const L = { ground: '#e6e9ec', sheet: '#ffffff', well: '#d5dade', line: '#cdd3d8', ink: '#1b1f23', soft: '#505960', sel: '#ffffff', accent: '#bf3519', on: '#ffffff', read: '#505960', field: '#77828b', mark: '#ffe2a8', warn: '#8a4b00', warnbg: '#fbeed9' };
+const D = { ground: '#101214', sheet: '#1c1f22', well: '#25292d', line: '#31363b', ink: '#eef0f1', soft: '#a7afb5', sel: '#262a2e', accent: '#ff8a68', on: '#1b1210', read: '#a7afb5', field: '#7d878e', mark: '#5c4410', warn: '#ffc46b', warnbg: '#33291a' };
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { asking: 'marek', people: [['Sam Okoro', 'sam', 'Now', 65, 2], ['Ida Lund', 'ida', 'Today', 24, 1], ['Marek Vance', 'marek', '19 December', 41, 2], ['Noor Haddad', 'noor', '2 August', 8, 0]] }; }
+  renderVals() {
+    const s = this.state, set = (o) => this.setState(o), t = this.props.dark ? D : L;
+    const who = s.people.find((p) => p[1] === s.asking) || ['', '', '', 0, 0];
+    return { t, asking: !!who[0], who: { name: who[0], passwords: who[4] === 1 ? 'app password' : who[4] ? who[4] + ' app passwords' : 'settings' }, cancel: () => set({ asking: '' }), remove: () => set({ asking: '', people: s.people.filter((p) => p[1] !== s.asking) }),
+      people: s.people.map(([name, user, seen, feeds, apps]) => ({ name, user: user === 'sam' ? 'sam, admin, you' : user, seen, feeds, apps, other: user !== 'sam', label: 'Remove ' + name, ask: () => set({ asking: user }) })) };
+  }
+}
+</script>
+</body>
+</html>
