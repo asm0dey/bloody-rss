@@ -1,0 +1,35 @@
+# Runs all of Reader: the website, phone sync and the updates of feeds. For a server: docs/going-live.md.
+#
+# Start:    cp .env.example .env, fill it in, then: docker compose up -d --wait
+# Upgrade:  docker compose exec reader /app/reader backup
+#           change the version below, then: docker compose up -d --wait
+#
+# The version is exact, so that nothing changes by itself.
+name: reader
+services:
+  reader:
+    image: ${READER_IMAGE:-ghcr.io/asm0dey/bloody-rss:0.1.0}
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    # Only for the proxy on the same computer. It signs people in.
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    # A named volume gets its owner from the image. A folder of the server would belong to root, and Reader could not write to it.
+    volumes:
+      - reader-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Twice the most it took: 594 MB for eight feeds of 9 MB at once. Usually it is a small part of that.
+    mem_limit: 1200m
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+volumes:
+  reader-data:

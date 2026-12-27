@@ -1,7 +1,7 @@
 """Serves the folder build/browser/feeds on port 8099. Everything that starts with /club needs the user name "sam" and the password "pw".
 /keep is a stand-in for Karakeep that knows the key "keepkey". GET /keep/mode/MODE makes it well, ill (answers 500) or slow (does not
 answer), and GET /keep/links lists what was sent to it."""
-import base64, functools, http.server, json, time
+import base64, functools, http.server, json, os, time
 
 LOGIN = "Basic " + base64.b64encode(b"sam:pw").decode()
 keep = {"mode": "well", "links": []}
@@ -51,4 +51,4 @@ class Feeds(http.server.SimpleHTTPRequestHandler):
 
 
 http.server.ThreadingHTTPServer.daemon_threads = True
-http.server.ThreadingHTTPServer(("127.0.0.1", 8099), functools.partial(Feeds, directory="build/browser/feeds")).serve_forever()
+http.server.ThreadingHTTPServer((os.environ.get("FEEDS_ADDRESS", "127.0.0.1"), 8099), functools.partial(Feeds, directory="build/browser/feeds")).serve_forever()

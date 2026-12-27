@@ -90,6 +90,10 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.Open("${settings.work.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
                 let _ = sql.migrate(reader.store.migrations())?
+                if reader.store.is_newer()? {
+                    std.sys.Stdio.eprintln("reader serve: a newer version of Reader changed the database. Use that version, or a backup from before it.")
+                    return false
+                }
                 reader.import.abandon(0, "stopped", RESTARTED)?
                 let listener = http.listen_on(settings.address, settings.port)?
                 defer { std.sys.Net.close(move listener) ?? () }

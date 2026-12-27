@@ -407,3 +407,11 @@ test "articles without a date do not all turn unread after an import" {
         assert count("SELECT count(*) AS n FROM unread WHERE user_id = 1")? == 20
     }
 }
+
+test "a database of a newer version is noticed" {
+    provide { std.sys.Clock.Live, sql.sqlite.MemoryWith(sql.sqlite.MemoryOptions { migrations: migrations() }) } {
+        assert !is_newer()?
+        sql.exec_script("INSERT INTO schema_migrations(version, name, checksum) VALUES(999, 'later', '')")?
+        assert is_newer()?
+    }
+}

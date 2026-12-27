@@ -78,7 +78,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.
                 try {
                     let ended_well = if args[0] == "serve" { reader.serve.run(settings)? } else { reader.serve.sync(settings)? }
                     if ended_well { return 0 }
-                    "the web server failed"
+                    "the web server could not run"
                 } catch {
                     std.sys.IoError { .. } => "the port or a folder cannot be used"
                     e => "$e"

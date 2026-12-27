@@ -14,3 +14,7 @@ run = "mkdir -p build && blood build reader.main --release -o build/reader"
 depends = ["build"]
 run = "build/reader serve"
 env = { READER_DEV_USER = "dev", READER_URL = "http://localhost:8080", READER_DATA = "build/dev", READER_SECRET_KEY = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" }
+
+[tasks.image]
+depends = ["build"]
+run = "docker build -t reader:dev ."

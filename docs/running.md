@@ -6,6 +6,21 @@ all four, with exit code 0. Any other end has exit code 1.
 
 On your own computer `mise run dev` is enough: everybody is the user `dev`, without a sign-in.
 
+## In a container
+
+`compose.yaml` runs all of it in one container, feed updates included, from an image of 33 MB: the hardened Alpaquita base of BellSoft without a shell, curl, and Reader.
+It runs as user 10001 without capabilities, and only its volume can be written to. The website is on `127.0.0.1:8080` and phone sync on `127.0.0.1:8081` of the server.
+
+- **Start:** `cp .env.example .env`, `chmod 600 .env`, fill it in, then `docker compose up -d --wait`.
+- **Upgrade:** `docker compose exec reader /app/reader backup`, change the version in `compose.yaml`, then `docker compose up -d --wait`. A new version changes the database by itself.
+- **Go back to the version before:** change the version back. If Reader does not start and the log says that a newer version changed the database, go back to the
+  backup too (see "Backups"). What was read since then is lost.
+- **What a version number says:** the first number goes up when you must change something on the server, the second when there is something new, the third for fixes only.
+- **Unhealthy** in `docker compose ps` means that the website, the database or the feed updates do not work. `docker compose logs reader` says more. Docker restarts Reader when it
+  ends, not when it is unhealthy: `docker compose restart reader`.
+
+`mise run image` builds the image `reader:dev` here, and `bash trials/container.sh` tries it.
+
 ## Settings
 
 All settings are environment variables. A wrong one stops the start with a message.
@@ -132,6 +147,15 @@ To go back to a copy:
 2. Delete `reader.db-wal`, `reader.db-shm`, `search.db`, `search.db-wal` and `search.db-shm` in the data folder.
 3. Copy the backup over `reader.db`.
 4. Start Reader. The search index is built again from the articles, which can take a few minutes.
+
+In the container, which has no shell, for the backup of 27 December:
+
+```sh
+docker compose stop
+docker run --rm -v reader_reader-data:/data --user 10001 alpine sh -c \
+  'cd /data && rm -f reader.db-* search.db* && cp backups/reader-2026-12-27.db reader.db'
+docker compose up -d --wait
+```
 
 ## Is it well?
 

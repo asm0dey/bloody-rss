@@ -179,3 +179,12 @@ Release build on the owner's computer, 27 December 2026.
 
 - **Accessibility:** axe finds no violation of WCAG A or AA in seven states of the new forms and buttons, light and dark, at 360, 390, 800 and 1360 px; no sideways scrolling.
 - Not tried: the owner's own Karakeep, and a site with a real subscription.
+
+## Part 6: going live, measured
+
+Release build on the owner's computer, 27 December 2026.
+
+- **Backups** (`trials/backup.sh`): 20 of 20 copies made while two programs wrote without a pause were whole, checked with the real `sqlite3`, and Reader started from one. A copy
+  of a database of 430 MB took 0.9 s.
+- **The container** (`trials/container.sh`): 33 MB. Healthy after 3 s, feed updates back 1 s after they were killed, nothing lost after `kill -9`, stopped in under a second.
+- **Memory** with 100,000 articles, eight feeds of 9 to 10 MB fetched at once, pages and a backup meanwhile: at most 594 MB. The limit in `compose.yaml` is twice that.

@@ -316,6 +316,13 @@ pub fn clean_up(now: i64) needs { sql.Db } fails { sql.Error } {
     }?
 }
 
+/// Whether a later version of Reader changed the database. `sql.migrate` does not mind, but this version could spoil it.
+pub fn is_newer() -> bool needs { sql.Db } fails { sql.Error } {
+    let known: i64 = 0
+    for m in migrations() { known = std.num.max<i64>(known, m.version) }
+    sql"SELECT max(version) AS n FROM schema_migrations".query_one<Number>()?.n > known
+}
+
 /// Tells `/healthz` that the worker is alive.
 pub fn heartbeat(now: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO worker(id, last_run) VALUES(1, $now) ON CONFLICT(id) DO UPDATE SET last_run = excluded.last_run".exec()?

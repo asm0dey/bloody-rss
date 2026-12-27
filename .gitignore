@@ -6,3 +6,4 @@ trials/private/
 *.db-shm
 .superpowers/
 .playwright-mcp/
+.env
