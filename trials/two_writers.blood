@@ -1,0 +1,55 @@
+/// Experiment 1: two processes writing one database file.
+namespace reader.trials.two_writers
+
+@derive(sql.Row)
+struct Seen { id: i64, body: str, read: i64 }
+
+fn init() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE item(id INTEGER PRIMARY KEY, writer TEXT NOT NULL, n INTEGER NOT NULL, body TEXT NOT NULL, UNIQUE(writer, n)); CREATE TABLE mark(item_id INTEGER PRIMARY KEY REFERENCES item(id), read INTEGER NOT NULL)")?
+}
+
+fn write(name: str, count: i64) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let body = ""
+    while body.len() < 2_000 { body.push("0123456789") }
+    for n in 0..count {
+        sql.tx_write { mut tx: sql.Tx =>
+            let id = tx.scalar<i64>(sql"INSERT INTO item(writer, n, body) VALUES($name, $n, $body) RETURNING id")?
+            let _ = tx.exec(sql"INSERT INTO mark(item_id, read) VALUES($id, 0)")?
+        }?
+        std.sys.Stdio.write_out("$name $n\n")?
+    }
+}
+
+fn read(seconds: u64) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let times: Vec<u64> = []
+    let end = std.perf.now_ns() + seconds * 1_000_000_000
+    while std.perf.now_ns() < end {
+        let from = std.perf.now_ns()
+        let _ = sql"SELECT i.id, i.body, m.read FROM item i JOIN mark m ON m.item_id = i.id ORDER BY i.id DESC LIMIT 50".query_as<Seen>()?
+        times.push(std.perf.now_ns() - from)
+    }
+    times.sort()
+    let p95 = times[times.len() * 95 / 100] / 1_000
+    let worst = times[times.len() - 1] / 1_000
+    std.sys.Stdio.write_out("reads ${times.len()} p95_us $p95 max_us $worst\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let a = std.os.args()
+    try {
+        provide { sql.sqlite.Open(a[1], readers: 4, busy_ms: 5_000) } {
+            match a[0] {
+                "init" => init()?,
+                "write" => write(a[2], std.num.parse_i64(a[3])?)?,
+                _ => read(std.num.parse_u64(a[2])?)?,
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.Overflow { .. } => 1
+        e => {
+            std.sys.Stdio.eprintln("$e")
+            1
+        }
+    }
+}
