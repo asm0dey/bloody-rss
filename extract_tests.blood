@@ -71,7 +71,7 @@ test "letters are counted, not bytes" {
 
 test "very deep nesting is handled" {
     let deep = ""
-    for _ in 0..200_000 { deep.push("<div><b>") }
+    for _ in 0..50_000 { deep.push("<div><b>") }
     assert main_content(page(deep, "</i>")) is .Some(_)
 }
 
@@ -138,4 +138,17 @@ test "formulas inside objects stay, sponsor, widget and date lines go" {
     let out = found(page("<article><p class=post-dateline>26 December</p><div class=sponsored-label>Sponsored by X</div><p>Here <object>x=1</object> holds in every case that we know.</p>", "<div class=textwidget>No ads</div></article>"))
     assert out.contains("x=1")
     for bad in ["26 December", "Sponsored", "No ads"] { assert !out.contains(bad) }
+}
+
+test "an icon or a picture does not break a paragraph" {
+    for thing in ["<svg><path d=x></path></svg>", "<picture><source srcset=x><img src=y></picture>", "<math><mi>x</mi></math>", "<button>Copy</button>", "<script>x()</script>"] {
+        let out = found(page("<article><p>See <a href=l>link$thing</a> more <b>text</b>.</p>", "</article>"))
+        assert out.contains(" more <b>text</b>.</p>")
+    }
+}
+
+test "list items and cells without closing tags stay side by side" {
+    let out = found(page("<article><ul><li><p>One<li><p>Two</ul><table><tr><td><p>A<td><p>B<tr><td>C</table>", "</article>"))
+    assert out.contains("<ul><li><p>One</p></li><li><p>Two</p></li></ul>")
+    assert out.contains("<tr><td><p>A</p></td><td><p>B</p></td></tr><tr><td>C</td></tr>")
 }

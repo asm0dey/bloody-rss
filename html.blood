@@ -5,6 +5,9 @@ namespace reader.html
 /// No real tag has more; a limit keeps the search for repeated attributes cheap.
 const MAX_ATTRS: u64 = 100
 
+/// Tags, texts and attributes read from one page. Each costs hundreds of bytes, so 10 MB of tiny tags would need 1 GB.
+const MAX_PARTS: u64 = 200_000
+
 pub struct Attr { name: str, value: str }
 
 pub enum Token {
@@ -14,12 +17,14 @@ pub enum Token {
 }
 
 /// Names are lowercase and entities are decoded. Comments, doctypes and a tag cut off by the end are dropped.
+/// Stops early in a page with more than `MAX_PARTS` parts.
 pub fn tokenize(input: str) -> Vec<Token> {
     let tokens: Vec<Token> = []
     let text = ""
     let b = std.bytes.of_str(input)
     let at: u64 = 0
-    while at < b.len() {
+    let parts: u64 = 0
+    while at < b.len() && parts < MAX_PARTS {
         let open = find(b, '<', at)
         let next = if open + 1 < b.len() { b[open + 1] } else { ' ' }
         let closing = next == '/' && open + 2 < b.len()
@@ -40,6 +45,7 @@ pub fn tokenize(input: str) -> Vec<Token> {
         let attrs: Vec<Attr> = []
         let self_closing = false
         if !read_attrs(b, mut at, mut attrs, mut self_closing) { break }
+        parts += attrs.len() + if text.is_empty() { 1 } else { 2 }
         flush(mut tokens, mut text)
         if closing {
             tokens.push(.Close { name })

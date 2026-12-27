@@ -3,7 +3,6 @@
 namespace reader.fetch
 
 pub const MAX_BODY: u64 = 10_485_760
-const MAX_HEADERS: u64 = 1_048_576
 const MAX_REDIRECTS: u64 = 5
 const CURL_TIMED_OUT: u8 = 28
 const CURL_TOO_LARGE: u8 = 63
@@ -64,7 +63,7 @@ pub fn parse_target(url: str) -> Option<Target> {
 pub fn curl_args(target: Target, address: str, etag: str, last_modified: str) -> Vec<str> {
     // `-q` must come first: it stops curl from reading a settings file.
     let args: Vec<str> = []
-    for a in ["-q", "--silent", "--show-error", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-redirs", "0", "--max-time", "30", "--max-filesize", "$MAX_BODY", "--compressed", "--include", "--suppress-connect-headers", "--user-agent", "Reader/0.1"] {
+    for a in ["-q", "--silent", "--show-error", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-redirs", "0", "--max-time", "30", "--max-filesize", "$MAX_BODY", "--compressed", "--dump-header", "/dev/stderr", "--suppress-connect-headers", "--user-agent", "Reader/0.1"] {
         args.push(a.clone())
     }
     let place = if address.contains(":") { "[$address]" } else { address.clone() }
@@ -100,13 +99,12 @@ pub fn fetch(url: str, etag: str, last_modified: str, private_hosts: [str]) -> R
             .Err(e) => return .Err(e)
         }
         let args = curl_args(target, address, etag, last_modified)
-        let outcome = reader.child.Runner.run("curl", args, [], 35_000, MAX_BODY + MAX_HEADERS)
+        let outcome = reader.child.Runner.run("curl", args, [], 35_000, MAX_BODY)
         if failure(outcome) is .Some(e) { return .Err(e.clone()) }
-        let .Done { stdout: raw, .. } = outcome else { return .Err(.TimedOut) }
-        let .Some(response) = parse_response(raw, target.url) else {
+        let .Done { stdout: page, stderr: head } = outcome else { return .Err(.TimedOut) }
+        let .Some(response) = parse_response(head, page, target.url) else {
             return .Err(.Network { why: "the server's answer made no sense" })
         }
-        if response.body.len() > MAX_BODY { return .Err(.TooLarge) }
         let place = response.header("location")
         let moved = match response.status {
             301 | 302 | 303 | 307 | 308 => !place.is_empty()
@@ -124,7 +122,13 @@ priv fn failure(outcome: reader.child.Outcome) -> Option<FetchFailure> {
         .Done { .. } => .None
         .Failed { code: CURL_TIMED_OUT, .. } | .TimedOut => .Some(.TimedOut)
         .Failed { code: CURL_TOO_LARGE, .. } | .TooLarge => .Some(.TooLarge)
-        .Failed { stderr, .. } => .Some(.Network { why: stderr.trim().lines().get_cloned(0) ?? "curl failed" })
+        .Failed { stderr, .. } => {
+            // Headers may come before the message.
+            for line in stderr.lines() {
+                if line.starts_with("curl: ") { return .Some(.Network { why: line.trim().clone() }) }
+            }
+            .Some(.Network { why: "curl failed" })
+        }
         .Killed => .Some(.Network { why: "curl was stopped" })
         .NotStarted { why } => .Some(.Network { why: why.clone() })
     }
@@ -156,37 +160,29 @@ priv fn checked_address(host: str, private_hosts: [str]) -> Result<str, FetchFai
     .Ok(found[0].clone())
 }
 
-/// Splits curl's `--include` output, skipping interim 1xx answers.
-priv fn parse_response(raw: Vec<u8>, url: str) -> Option<Response> {
-    let at: u64 = 0
-    while true {
-        let head: Vec<str> = []
-        while true {
-            let end = at
-            while end < raw.len() && raw[end] != '\n' { end += 1 }
-            if end >= raw.len() { return .None }
-            let line = std.text.from_utf8_lossy(raw.view_of()[at..end]).trim()
-            at = end + 1
-            if line.is_empty() { break }
-            head.push(line)
+/// Reads the headers that curl wrote. Skips interim 1xx answers and stops at the final answer's blank line, because
+/// trailers may follow it.
+priv fn parse_response(head: str, body: Vec<u8>, url: str) -> Option<Response> {
+    let status: u64 = 0
+    let headers: Vec<(str, str)> = []
+    for raw in head.lines() {
+        let line = raw.trim()
+        if line.is_empty() {
+            if status >= 200 { return .Some(Response { status: status.to_u16(), headers, body: body.clone(), final_url: url.clone() }) }
+            status = 0
+            headers = []
+        } else if status == 0 {
+            let words = line.split(" ")
+            if !line.starts_with("HTTP/") || words.len() < 2 { return .None }
+            let parsed: Option<u64> = try std.num.parse_u64(words[1])
+            let .Some(code) = parsed else { return .None }
+            if code < 100 || code > 599 { return .None }
+            status = code
+        } else if (try line.find(":")) is .Ok(colon) {
+            let name: str = line[..colon].clone()
+            let rest: str = line[colon + 1..].clone()
+            headers.push((name, rest.trim().clone()))
         }
-        if head.is_empty() || !head[0].starts_with("HTTP/") { return .None }
-        let words = head[0].split(" ")
-        if words.len() < 2 { return .None }
-        let parsed: Option<u64> = try std.num.parse_u64(words[1])
-        let .Some(status) = parsed else { return .None }
-        if status < 100 || status > 599 { return .None }
-        if status < 200 { continue }
-        let headers: Vec<(str, str)> = []
-        for i in 1..head.len() {
-            if (try head[i].find(":")) is .Ok(colon) {
-                let name: str = head[i][..colon].clone()
-                let rest: str = head[i][colon + 1..].clone()
-                let value: str = rest.trim().clone()
-                headers.push((name, value))
-            }
-        }
-        return .Some(Response { status: status.to_u16(), headers, body: raw.slice(at, raw.len()), final_url: url.clone() })
     }
     .None
 }

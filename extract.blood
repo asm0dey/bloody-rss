@@ -57,10 +57,19 @@ priv fn is_inline(name: str) -> bool {
     }
 }
 
+/// The HTML standard's list, plus the list and table parts that end whatever holds the paragraph.
+priv fn closes_paragraph(name: str) -> bool {
+    match name {
+        "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog" | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hgroup" | "hr" | "main" | "menu" | "nav" | "ol" | "p" | "pre" | "search" | "section" | "summary" | "table" | "ul" => true
+        "li" | "dt" | "dd" | "td" | "th" | "tr" | "tbody" => true
+        _ => false
+    }
+}
+
 /// Whether opening `new` ends an open `old`, as in `<li>one<li>two`.
 priv fn ends(new: str, old: str) -> bool {
     match old {
-        "p" => !is_inline(new) && !is_void(new) || new == "hr"
+        "p" => closes_paragraph(new)
         "li" => new == "li"
         "a" => new == "a"
         "dt" | "dd" => new == "dt" || new == "dd"
@@ -88,7 +97,6 @@ priv fn build(html: str) -> Vec<Node> {
                 while open != 0 {
                     if ends(name, nodes[open].name) {
                         at = nodes[open].parent
-                        if name != "tr" && name != "tbody" { break }
                     } else if !is_inline(nodes[open].name) { break }
                     open = nodes[open].parent
                 }

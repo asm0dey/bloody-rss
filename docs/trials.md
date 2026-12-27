@@ -39,3 +39,13 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
   measure a fix. First idea for part 2: never drop an element that holds most of the page's paragraphs.
 - Pages in KOI8-R and Windows-1251 exist and Blood decodes neither, so part 2 needs its own small tables.
 - `blood-lint.json` allows `unwired_export` because nothing calls `fetch` and `extract` yet. Remove it once part 2 does.
+- The owner's server runs a Blood release build: `build/reader` printed its usage line there.
+
+## Found by the review of this part
+
+- curl's `--include` puts HTTP trailers after the body, which corrupts a feed. Headers now go to stderr instead.
+- A 10 MB page of tiny tags took 1 GB of memory. The tokenizer now stops after 200,000 parts: 91 MB at most.
+- **The backup method is not proven.** Holding the write lock may not stop another connection from moving the
+  write-ahead log into the main file during the copy. Test it before relying on it.
+- The tokenizer is not a sanitiser's only defence: browsers treat some elements (`xmp`, `noembed`, `svg` contents)
+  differently. The sanitiser must rebuild and escape everything it lets through, from a list of allowed names.

@@ -252,6 +252,7 @@ default. **(call)**
 - `/healthz` reports the server, the database and the age of the last worker run.
 - Backup: a daily consistent copy of the database, 7 kept, in the data volume. Blood's SQLite has no online backup,
   so the copy is made while holding the write lock, then opened and checked. The search index is rebuilt, not backed up. **(call)**
+  Not proven yet: whether that lock also stops Blood's SQLite from checkpointing during the copy must be tested first.
 - Logs go to stderr and never contain passwords, tokens or API keys.
 - `mise` tasks for check, test, build and run, and a `renovate.json` that also covers the Blood pins, as in `wp`.
 

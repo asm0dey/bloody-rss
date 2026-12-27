@@ -27,7 +27,7 @@ fn args_for(address: str, etag: str, modified: str) -> str {
     std.text.join(curl_args(t, address, etag, modified), "|")
 }
 
-const COMMON: str = "-q|--silent|--show-error|--globoff|--noproxy|*|--proto|=http,https|--max-redirs|0|--max-time|30|--max-filesize|10485760|--compressed|--include|--suppress-connect-headers|--user-agent|Reader/0.1"
+const COMMON: str = "-q|--silent|--show-error|--globoff|--noproxy|*|--proto|=http,https|--max-redirs|0|--max-time|30|--max-filesize|10485760|--compressed|--dump-header|/dev/stderr|--suppress-connect-headers|--user-agent|Reader/0.1"
 
 test "curl gets the pinned address and nothing it could misread" {
     assert args_for("93.184.215.14", "\"a\"", "") == "$COMMON|--connect-to|::93.184.215.14:443|--header|If-None-Match: \"a\"|--url|https://example.com/feed"
@@ -53,7 +53,8 @@ layer FakeCurl: reader.child.Runner {
         let url = args[args.len() - 1]
         let answer = match url {
             "http://good.test/feed" => "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Type: text/xml\r\n\r\n<rss/>"
-            "http://hints.test/" => "HTTP/2 103 \r\nlink: x\r\n\r\nHTTP/2 200 \r\n\r\nbody\r\n\r\nmore"
+            "http://hints.test/" => return .Done { stdout: std.bytes.of_str("body\r\n\r\nmore"), stderr: "HTTP/2 103 \r\nlink: x\r\n\r\nHTTP/2 200 \r\n\r\n" }
+            "http://trailers.test/" => return .Done { stdout: std.bytes.of_str("<rss></rss>"), stderr: "HTTP/1.1 200 OK\r\nTrailer: X-Sum\r\n\r\nX-Sum: abc\r\n\r\n" }
             "http://same.test/" => "HTTP/1.1 304 Not Modified\r\n\r\n"
             "http://moved.test/a/b" => "HTTP/1.1 301 Moved\r\nLocation: ../c?d=1\r\n\r\nold"
             "http://moved.test/c?d=1" => "HTTP/1.1 200 OK\r\n\r\nnew"
@@ -63,19 +64,21 @@ layer FakeCurl: reader.child.Runner {
             "http://inside.test/admin" => "HTTP/1.1 200 OK\r\n\r\nsecret"
             "http://slow.test/" => return .Failed { code: 28, stderr: "timed out" }
             "http://big.test/" => return .Failed { code: 63, stderr: "too big" }
-            "http://down.test/" => return .Failed { code: 7, stderr: "refused\nMore details here" }
+            "http://down.test/" => return .Failed { code: 7, stderr: "HTTP/1.1 200 OK\r\n\r\ncurl: (7) refused\nMore details here" }
             "http://garbage.test/" => "nonsense"
             _ => {
                 assert url == "known"
                 ""
             }
         }
-        .Done { stdout: std.bytes.of_str(answer), stderr: "" }
+        let found: Option<u64> = try answer.find("\r\n\r\n")
+        let .Some(cut) = found else { return .Done { stdout: std.bytes.of_str(answer), stderr: "" } }
+        .Done { stdout: std.bytes.of_str(answer[cut + 4..]), stderr: answer[..cut + 4].clone() }
     }
 }
 
 fn names() needs { std.sys.DnsTable } {
-    for host in ["good", "hints", "same", "moved", "sneaky", "scheme", "loop", "slow", "big", "down", "garbage"] {
+    for host in ["good", "trailers", "hints", "same", "moved", "sneaky", "scheme", "loop", "slow", "big", "down", "garbage"] {
         std.sys.DnsTable.set("$host.test", ["93.184.215.14"])
     }
     std.sys.DnsTable.set("inside.test", ["127.0.0.1"])
@@ -108,6 +111,7 @@ test "pages are fetched and redirects followed" {
         names()
         assert body(fetch("http://good.test/feed", "", "", [])) == "200 http://good.test/feed <rss/>"
         assert body(fetch("http://hints.test/", "", "", [])) == "200 http://hints.test/ body\r\n\r\nmore"
+        assert body(fetch("http://trailers.test/", "", "", [])) == "200 http://trailers.test/ <rss></rss>"
         assert body(fetch("http://same.test/", "\"v1\"", "", [])) == "304 http://same.test/ "
         assert body(fetch("http://moved.test/a/b", "", "", [])) == "200 http://moved.test/c?d=1 new"
     }
@@ -147,7 +151,7 @@ test "curl's failures are told apart" {
         names()
         assert fetch("http://slow.test/", "", "", []) is .Err(.TimedOut)
         assert fetch("http://big.test/", "", "", []) is .Err(.TooLarge)
-        assert fetch("http://down.test/", "", "", []) is .Err(.Network { why: "refused" })
+        assert fetch("http://down.test/", "", "", []) is .Err(.Network { why: "curl: (7) refused" })
         assert fetch("http://garbage.test/", "", "", []) is .Err(.Network { .. })
     }
 }

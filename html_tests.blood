@@ -87,3 +87,17 @@ test "any input is tokenized without a trap" (seed: u64, mut t: std.Tape) {
         for b in std.bytes.of_str(name) { assert !(b >= 'A' && b <= 'Z') && b != ' ' && b != '<' }
     }
 }
+
+test "a page of nothing but tags is cut off before it fills memory" {
+    for piece in ["<b>", "<b a>", "<b a b c d e f g h>", "</b>", "<b>x"] {
+        let s = ""
+        while s.len() < 3_000_000 { s.push(piece) }
+        let size: u64 = 0
+        for token in tokenize(s) {
+            size += 1
+            if token is .Open { attrs, .. } { size += attrs.len() }
+        }
+        assert size >= 200_000
+        assert size < 200_200
+    }
+}
