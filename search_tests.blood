@@ -1,0 +1,97 @@
+namespace reader.search
+
+const NOW: i64 = 1_800_000_000
+
+@derive(sql.Row, Copy)
+struct Count { n: i64 }
+
+priv fn index_file() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: migrations() } }
+
+priv fn main_file() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
+
+priv fn article(id: i64, title: str, text: str, revision: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES($id, 1, $id, '', $title, '', 0, '', '', '', 1, '', 0, 0, $revision)".exec()?
+    let _ = sql"INSERT INTO entry_body(entry_id, html, text) VALUES($id, '', $text)".exec()?
+}
+
+test "new, changed and deleted articles" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                assert catch_up()? == 0
+                article(1, "Новости Космоса", "Ракета", 1)?
+                article(2, "Müller", "rocket science", 1)?
+                assert catch_up()? == 2
+                assert Index.ids("космоса")? == [1]
+                assert Index.ids("muller rocket")? == [2]
+                assert catch_up()? == 0
+                sql.exec_script("UPDATE entries SET title = 'Schmidt', revision = 2 WHERE id = 2")?
+                assert catch_up()? == 1
+                assert Index.ids("müller")?.is_empty()
+                assert Index.ids("schmidt")? == [2]
+                sql.exec_script("DELETE FROM entries WHERE id = 1; DELETE FROM entry_body WHERE entry_id = 1; INSERT INTO deleted_entries(id, revision) VALUES(1, 3)")?
+                assert catch_up()? == 0
+                assert Index.ids("космоса")?.is_empty()
+                assert sql.query_one<Count>("SELECT count(*) AS n FROM deleted_entries", [])?.n == 0
+            }
+        }
+    }
+}
+
+test "a stop between the two files is harmless" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                article(1, "one", "", 1)?
+                article(2, "two", "", 1)?
+                let _ = catch_up()?
+                // The index has removed 2, but the main file still lists it.
+                Index.remove([2])?
+                sql.exec_script("DELETE FROM entries WHERE id = 2; INSERT INTO deleted_entries(id, revision) VALUES(2, 2)")?
+                let _ = catch_up()?
+                assert Index.ids("one")? == [1]
+                assert Index.ids("two")?.is_empty()
+            }
+        }
+    }
+}
+
+test "an empty index is rebuilt, also when many articles share a revision" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(main_file()) } {
+        for i in 1..451 { article(i.to_i64(), "same $i", "", 7)? }
+        article(500, "last", "", 8)?
+        sql.exec_script("UPDATE revision SET value = 8")?
+        for round in 0..2 {
+            let found = rebuild()?
+            assert found == 450
+        }
+    }
+}
+
+priv fn rebuild() -> u64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    // The batches cross from the main file to a new index by value.
+    let batches: Vec<Vec<Doc>> = []
+    let done = Done { revision: 0, entry_id: 0 }
+    loop {
+        let docs = after(done)?
+        if docs.is_empty() { break }
+        done = last_of(docs)
+        batches.push(docs)
+    }
+    provide { sql.sqlite.MemoryWith(index_file()) } {
+        provide { Index.Live } {
+            for docs in batches { Index.put(docs)? }
+            Index.ids("same")?.len()
+        }
+    }
+}
+
+test "anything can be typed" {
+    assert query("c++ \"quoted") == "\"c++\" \"\"\"quoted\""
+    assert query("  ") == ""
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { Index.Live } {
+            for typed in ["c++ \"quoted", "AND", "*", "привет", "", "title:", "NEAR(", "-x", "^", "'"] { assert Index.ids(typed)?.is_empty() }
+        }
+    }
+}

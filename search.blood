@@ -1,0 +1,83 @@
+/// Full-text search. The index is its own file, so that its long merges never hold the write lock of the main database.
+namespace reader.search
+
+const BATCH: i64 = 200
+
+pub fn migrations() -> Vec<sql.Migration> { [sql.Migration { version: 1, name: "first", up: FIRST }] }
+
+const FIRST: str = "
+CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
+CREATE TABLE done(revision INTEGER NOT NULL, entry_id INTEGER NOT NULL);
+INSERT INTO done(revision, entry_id) VALUES(0, 0);
+"
+
+/// The last article that is in the index. Articles are taken in this order.
+@derive(sql.Row, Copy)
+pub struct Done { revision: i64, entry_id: i64 }
+
+@derive(sql.Row)
+pub struct Doc { id: i64, revision: i64, title: str, body: str }
+
+@derive(sql.Row, Copy)
+struct Id { id: i64 }
+
+pub service Index {
+    /// Articles with all the typed words.
+    fn ids(typed: str) -> Vec<i64> fails { sql.Error };
+    fn done() -> Done fails { sql.Error };
+    /// Adds or replaces articles, and remembers the last one.
+    fn put(docs: Vec<Doc>) fails { sql.Error };
+    fn remove(ids: Vec<i64>) fails { sql.Error };
+}
+
+pub layer Index.Live: Index needs { sql.Db } {
+    fn ids(typed: str) -> Vec<i64> fails { sql.Error } {
+        let q = query(typed)
+        if q.is_empty() { return [] }
+        sql"SELECT rowid AS id FROM entry_search WHERE entry_search MATCH $q".query_as<Id>()?.map({ i => i.id })
+    }
+    fn done() -> Done fails { sql.Error } { sql"SELECT revision, entry_id FROM done".query_one<Done>()? }
+    fn put(docs: Vec<Doc>) fails { sql.Error } {
+        if docs.is_empty() { return }
+        let last = last_of(docs)
+        sql.tx_write { mut tx: sql.Tx =>
+            for d in docs {
+                let _ = tx.exec(sql"DELETE FROM entry_search WHERE rowid = ${d.id}")?
+                let _ = tx.exec(sql"INSERT INTO entry_search(rowid, title, body) VALUES(${d.id}, ${d.title}, ${d.body})")?
+            }
+            let _ = tx.exec(sql"UPDATE done SET revision = ${last.revision}, entry_id = ${last.entry_id}")?
+        }?
+    }
+    fn remove(ids: Vec<i64>) fails { sql.Error } {
+        sql.tx_write { mut tx: sql.Tx =>
+            for id in ids { let _ = tx.exec(sql"DELETE FROM entry_search WHERE rowid = $id")? }
+        }?
+    }
+}
+
+/// Every typed word becomes a quoted string, so nothing in it is query syntax.
+pub fn query(typed: str) -> str {
+    std.text.join(typed.split_whitespace().map({ w => "\"${w.replace("\"", "\"\"")}\"" }), " ")
+}
+
+priv fn last_of(docs: Vec<Doc>) -> Done { Done { revision: docs[docs.len() - 1].revision, entry_id: docs[docs.len() - 1].id } }
+
+/// The next articles to index, from the main database.
+priv fn after(done: Done) -> Vec<Doc> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.revision, e.title, b.text AS body FROM entries e JOIN entry_body b ON b.entry_id = e.id
+        WHERE e.revision >= ${done.revision} AND (e.revision > ${done.revision} OR e.id > ${done.entry_id}) ORDER BY e.revision, e.id LIMIT $BATCH".query_as<Doc>()?
+}
+
+/// Brings the index up to date by one batch, and returns its size. Call it until it returns 0.
+/// `sql.Db` is the main database.
+pub fn catch_up() -> u64 needs { sql.Db, Index } fails { sql.Error } {
+    let docs = after(Index.done()?)?
+    Index.put(docs)?
+    let gone = sql"SELECT id FROM deleted_entries ORDER BY id LIMIT 1000".query_as<Id>()?.map({ i => i.id })
+    if !gone.is_empty() {
+        Index.remove(gone)?
+        // Only now, so that a stop in between repeats the removal.
+        let _ = sql"DELETE FROM deleted_entries WHERE id IN (SELECT value FROM json_each(${std.json.encode(gone)}))".exec()?
+    }
+    docs.len()
+}

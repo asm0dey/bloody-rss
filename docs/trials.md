@@ -61,3 +61,4 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
   to do 66 ms, cleanup that deletes 9,000 articles 0.5 s. The normal SQLite finds no fault in the file.
   Blood's SQLite uses the index only when `json_each` is first put in a `MATERIALIZED` table; a plain join was 100 times slower.
   It has no `EXPLAIN` and no temporary tables, and `UPDATE ... WHERE id IN (...)` reads the whole table.
+- **Indexing:** 20,000 articles of 2.5 kB in 15 s (0.75 ms each); the slowest batch of 200 took 0.8 s, without blocking the main database.
