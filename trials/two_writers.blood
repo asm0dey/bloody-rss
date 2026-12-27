@@ -37,7 +37,7 @@ fn read(seconds: u64) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let a = std.os.args()
     try {
-        provide { sql.sqlite.Open(a[1], readers: 4, busy_ms: 5_000) } {
+        provide { sql.sqlite.Open(a[1], readers: 4, busy_ms: 5_000, trusted: true) } {
             match a[0] {
                 "init" => init()?,
                 "write" => write(a[2], std.num.parse_i64(a[3])?)?,

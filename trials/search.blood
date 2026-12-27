@@ -1,0 +1,233 @@
+/// Experiment 2: full-text search over 100,000 articles.
+/// The search index lives in its own file, so its long merges never hold the main write lock.
+namespace reader.trials.search
+
+const ARTICLES: u64 = 100_000
+const MAIN: str = "CREATE TABLE entry(id INTEGER PRIMARY KEY, feed_id INTEGER NOT NULL, published INTEGER NOT NULL, title TEXT NOT NULL); CREATE TABLE entry_body(entry_id INTEGER PRIMARY KEY REFERENCES entry(id), body TEXT NOT NULL); CREATE TABLE mark(entry_id INTEGER PRIMARY KEY, read INTEGER NOT NULL)"
+const SEARCH: str = "CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2')"
+
+@derive(sql.Row)
+struct Hit { id: i64, title: str }
+
+@derive(sql.Row)
+struct Found { id: i64 }
+
+struct Article { id: i64, title: str, body: str }
+
+service Index {
+    fn create() fails { sql.Error };
+    fn ids(typed: str) -> Vec<Found> fails { sql.Error };
+    fn put(rows: Vec<Article>) fails { sql.Error };
+    fn remove(id: i64) fails { sql.Error };
+}
+
+layer Index.Live: Index needs { sql.Db } {
+    fn create() fails { sql.Error } { sql.exec_script(SEARCH)? }
+    fn ids(typed: str) -> Vec<Found> fails { sql.Error } {
+        let q = quote(typed)
+        if q.is_empty() { return [] }
+        sql"SELECT rowid AS id FROM entry_search WHERE entry_search MATCH $q".query_as<Found>()?
+    }
+    fn put(rows: Vec<Article>) fails { sql.Error } {
+        sql.tx_write { mut tx: sql.Tx =>
+            for r in rows {
+                let _ = tx.exec(sql"INSERT INTO entry_search(rowid, title, body) VALUES(${r.id}, ${r.title}, ${r.body})")?
+            }
+        }?
+    }
+    fn remove(id: i64) fails { sql.Error } {
+        let _ = sql"DELETE FROM entry_search WHERE rowid = $id".exec()?
+    }
+}
+
+struct Dice { state: u64 }
+
+fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state ^ (d.state << 13)
+    d.state = d.state ^ (d.state >> 7)
+    d.state = d.state ^ (d.state << 17)
+    d.state % n
+}
+
+/// Low numbers far more often than high ones, like words in real text.
+fn Dice.word(mut d: Dice, words: Vec<str>) -> str {
+    let r = d.below(1_000)
+    let i = r * r * r * words.len() / 1_000_000_000
+    words[i].clone()
+}
+
+fn Dice.text(mut d: Dice, words: Vec<str>, bytes: u64) -> str {
+    let s = ""
+    while s.len() < bytes {
+        s.push(d.word(words))
+        s.push(" ")
+    }
+    s
+}
+
+fn vocabulary(dir: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let all: Vec<Vec<str>> = []
+    for l in ["en", "ru", "de"] {
+        all.push(std.sys.Fs.read_text("$dir/$l.txt")?.trim().split("\n"))
+    }
+    all
+}
+
+/// Every typed word becomes a quoted FTS5 string, so nothing in it is query syntax.
+fn quote(typed: str) -> str {
+    let out = ""
+    for w in typed.split(" ") {
+        if !w.is_empty() { out.push("\"${w.replace("\"", "\"\"")}\" ") }
+    }
+    out
+}
+
+fn add(rows: Vec<Article>) needs { sql.Db, Index } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        for r in rows {
+            let _ = tx.exec(sql"INSERT INTO entry(id, feed_id, published, title) VALUES(${r.id}, ${r.id % 300}, ${r.id * 60}, ${r.title})")?
+            let _ = tx.exec(sql"INSERT INTO entry_body(entry_id, body) VALUES(${r.id}, ${r.body})")?
+        }
+    }?
+    Index.put(rows)?
+}
+
+fn fill(words: Vec<Vec<str>>) needs { sql.Db, Index, std.sys.Stdio } fails { sql.Error } {
+    sql.exec_script(MAIN)?
+    Index.create()?
+    let d = Dice { state: 88_172_645_463_325_252 }
+    let from = std.perf.now_ns()
+    let id: u64 = 1
+    while id <= ARTICLES {
+        let rows: Vec<Article> = []
+        for _ in 0..1_000 {
+            let l = d.below(3)
+            let title = d.text(words[l], 50)
+            let body = d.text(words[l], if l == 1 { 3_600 } else { 2_000 })
+            rows.push(Article { id: id.to_i64(), title, body })
+            id += 1
+        }
+        add(rows)?
+    }
+    let known: Vec<Article> = []
+    known.push(Article { id: 200_001, title: "Новости Космоса", body: "Ракета" })
+    known.push(Article { id: 200_002, title: "Müller in Zürich", body: "Straße" })
+    known.push(Article { id: 200_003, title: "C++ and \"quotes\"", body: "plain" })
+    add(known)?
+    std.sys.Stdio.eprintln("filled in ${(std.perf.now_ns() - from) / 1_000_000} ms")
+}
+
+/// Only the user's feeds, newest publication first.
+fn find(typed: str) -> Vec<Hit> needs { sql.Db, Index } fails { sql.Error } {
+    let ids = "["
+    for f in Index.ids(typed)? {
+        if ids.len() > 1 { ids.push(",") }
+        std.text.push_i64(mut ids, f.id)
+    }
+    ids.push("]")
+    sql"SELECT id, title FROM entry WHERE id IN (SELECT value FROM json_each($ids)) AND (feed_id < 200 OR id > 200000) ORDER BY published DESC LIMIT 50".query_as<Hit>()?
+}
+
+fn finds(typed: str, id: i64) -> bool needs { sql.Db, Index } fails { sql.Error } {
+    for h in find(typed)? {
+        if h.id == id { return true }
+    }
+    false
+}
+
+fn report(name: str, mut times: Vec<u64>) needs { std.sys.Stdio } {
+    times.sort()
+    let n = times.len()
+    std.sys.Stdio.eprintln("$name n=$n p50_us=${times[n / 2] / 1_000} p95_us=${times[n * 95 / 100] / 1_000} max_us=${times[n - 1] / 1_000}")
+}
+
+fn query(words: Vec<Vec<str>>) needs { sql.Db, Index, std.sys.Stdio } fails { sql.Error } {
+    for t in [("новости", 200_001i64), ("КОСМОСА", 200_001), ("müller", 200_002), ("zurich", 200_002), ("\"quotes\"", 200_003), ("C++", 200_003)] {
+        std.sys.Stdio.eprintln("find ${t.0}: ${finds(t.0, t.1)?}")
+    }
+    for odd in ["\"", "AND OR", "a*", "title:", "(", "-x", "NEAR(", "^", "'", ""] {
+        let _ = find(odd)?
+    }
+    std.sys.Stdio.eprintln("odd input: no error")
+    for w in ["the", "you and", "почему", "nicht"] {
+        std.sys.Stdio.eprintln("count $w: ${Index.ids(w)?.len()}")
+    }
+    let d = Dice { state: 99_194_853_094_755_497 }
+    let times: Vec<u64> = []
+    let index: Vec<u64> = []
+    for i in 0..200 {
+        let l = d.below(3)
+        let typed = d.word(words[l])
+        if i % 2 == 0 { typed.push(" ${d.word(words[l])}") }
+        let from = std.perf.now_ns()
+        let _ = Index.ids(typed)?
+        index.push(std.perf.now_ns() - from)
+        let from2 = std.perf.now_ns()
+        let _ = find(typed)?
+        times.push(std.perf.now_ns() - from2)
+    }
+    report("index part", mut index)
+    report("my feeds by date", mut times)
+}
+
+fn change(words: Vec<Vec<str>>) needs { sql.Db, Index, std.sys.Stdio } fails { sql.Error } {
+    let d = Dice { state: 11 }
+    let times: Vec<u64> = []
+    for i in 0..3_000 {
+        let rows: Vec<Article> = []
+        rows.push(Article { id: (400_000 + i).to_i64(), title: d.text(words[0], 50), body: d.text(words[0], 2_000) })
+        let from = std.perf.now_ns()
+        add(rows)?
+        times.push(std.perf.now_ns() - from)
+    }
+    report("index one", mut times)
+    Index.remove(200_001)?
+    let _ = sql"UPDATE entry SET title = 'Погода' WHERE id = 200001".exec()?
+    let rows: Vec<Article> = []
+    rows.push(Article { id: 200_001, title: "Погода", body: "Ракета" })
+    Index.put(rows)?
+    std.sys.Stdio.eprintln("after update: old ${finds("новости", 200_001)?} new ${finds("погода", 200_001)?}")
+    Index.remove(200_001)?
+    std.sys.Stdio.eprintln("after delete: ${finds("погода", 200_001)?}")
+}
+
+/// Marks articles read in the main database while `change` runs in another process.
+fn mark(seconds: u64) needs { sql.Db, std.sys.Stdio, std.sys.Clock } fails { sql.Error } {
+    let times: Vec<u64> = []
+    let end = std.perf.now_ns() + seconds * 1_000_000_000
+    let id: i64 = 1
+    while std.perf.now_ns() < end {
+        let from = std.perf.now_ns()
+        let _ = sql"INSERT INTO mark(entry_id, read) VALUES($id, 1)".exec()?
+        times.push(std.perf.now_ns() - from)
+        id += 1
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    report("mark read", mut times)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let a = std.os.args()
+    try {
+        let words = vocabulary(a[2])?
+        provide { sql.sqlite.Open("${a[1]}.search", readers: 4, trusted: true) } {
+            provide { Index.Live } {
+                provide { sql.sqlite.Open(a[1], readers: 4, trusted: true) } {
+                    match a[0] {
+                        "fill" => fill(words)?,
+                        "query" => query(words)?,
+                        "mark" => mark(12)?,
+                        _ => change(words)?,
+                    }
+                }
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => 1
+        e => {
+            std.sys.Stdio.eprintln("$e")
+            1
+        }
+    }
+}
