@@ -1,0 +1,44 @@
+namespace reader.parse
+
+layer Fake: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        match args[2] {
+            "ok" => .Done { stdout: std.bytes.of_str("{\"title\":\"T\",\"link\":\"\",\"ttl_minutes\":5,\"items\":[]}"), stderr: "" }
+            "args" => .Failed { code: 3, stderr: "$program ${std.text.join(args.to_vec(), " ")} ${input.len} $limit_ms $max_output\nmore" }
+            "trap" => .Failed { code: 134, stderr: "blood failure: index out of bounds" }
+            "slow" => .TimedOut
+            "big" => .TooLarge
+            "killed" => .Killed
+            "gone" => .NotStarted { why: "no such file" }
+            _ => .Done { stdout: std.bytes.of_str("{\"title\":"), stderr: "" }
+        }
+    }
+}
+
+priv fn answer(kind: str) -> str needs { reader.child.Runner } {
+    match in_child("reader", [1, 2], "text/xml", kind) {
+        .Ok(feed) => "ok ${feed.title} ${feed.ttl_minutes}"
+        .Err(why) => why
+    }
+}
+
+test "the child's answer becomes a feed or a sentence" {
+    provide { Fake } {
+        assert answer("ok") == "ok T 5"
+        assert answer("args") == "reader parse feed args text/xml 2 10000 52428800"
+        assert answer("trap") == "This feed could not be read."
+        assert answer("slow") == "Reading this feed took too long."
+        assert answer("big") == "This feed is too large."
+        assert answer("killed") == "Reading this feed was interrupted."
+        assert answer("gone") == "The feed parser could not be started."
+        assert answer("bad json") == "The feed parser gave a broken answer."
+    }
+}
+
+test "the command reads a feed or says why not" {
+    let good = "<rss><channel><title>T</title></channel></rss>"
+    assert command(["feed", "https://e.org/", "text/xml"], std.bytes.of_str(good)) == .Ok("{\"title\":\"T\",\"link\":\"\",\"ttl_minutes\":0,\"items\":[]}")
+    assert command(["feed", "https://e.org/", ""], std.bytes.of_str("<html>")) == .Err("This address is not a feed.")
+    assert command(["feed", "https://e.org/", ""], std.bytes.of_str("<?xml version=\"1.0\" encoding=\"big5\"?><rss/>")) == .Err("This feed uses an unknown text encoding.")
+    assert command(["feed", "https://e.org/", ""], std.bytes.of_str("<rss><channel><item><title>a<")) == .Err("This feed is broken XML.")
+}

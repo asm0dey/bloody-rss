@@ -2,7 +2,19 @@ namespace reader
 
 pub fn usage() -> str { "usage: reader serve | work | parse\n" }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 4 && args[0] == "parse" && args[1] == "feed" {
+        let body = std.sys.Stdio.read_all_bytes(reader.fetch.MAX_BODY)?
+        match reader.parse.command(args[1..], body) {
+            .Ok(json) => std.sys.Stdio.write_out(std.bytes.of_str(json))?
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why)
+                return reader.parse.NOT_USABLE
+            }
+        }
+        return 0
+    }
     std.sys.Stdio.eprintln(usage().trim())
     2
 }

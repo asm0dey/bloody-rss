@@ -1,0 +1,35 @@
+/// Reads feeds in a child process, so that a crash on strange input costs one refresh of one feed and nothing else.
+namespace reader.parse
+
+const LIMIT_MS: u64 = 10_000
+const MAX_OUTPUT: u64 = 52_428_800
+/// Exit code of `reader parse` for a feed that cannot be used. Its reason is the first line on stderr.
+pub const NOT_USABLE: u8 = 3
+
+/// The work of `reader parse feed URL CONTENT_TYPE`: JSON, or a sentence for the user.
+pub fn command(args: [str], body: [u8]) -> Result<str, str> {
+    match try reader.feed.parse(body, args[2], args[1]) {
+        .Ok(feed) => .Ok(std.json.encode(feed))
+        .Err(.NotAFeed) => .Err("This address is not a feed.")
+        .Err(.UnknownEncoding) => .Err("This feed uses an unknown text encoding.")
+        .Err(.Malformed { .. }) => .Err("This feed is broken XML.")
+    }
+}
+
+/// Runs `program parse feed`. The error is a sentence for the user.
+pub fn in_child(program: str, body: [u8], content_type: str, url: str) -> Result<reader.feed.Feed, str> needs { reader.child.Runner } {
+    match reader.child.Runner.run(program, ["parse", "feed", url.clone(), content_type.clone()], body, LIMIT_MS, MAX_OUTPUT) {
+        .Done { stdout, .. } => {
+            let feed: Option<reader.feed.Feed> = try std.json.decode_bytes(stdout)
+            match feed {
+                .Some(f) => .Ok(f)
+                .None => .Err("The feed parser gave a broken answer.")
+            }
+        }
+        .Failed { code, stderr } => .Err(if code == NOT_USABLE { stderr.lines().get_cloned(0) ?? "" } else { "This feed could not be read." })
+        .TimedOut => .Err("Reading this feed took too long.")
+        .TooLarge => .Err("This feed is too large.")
+        .Killed => .Err("Reading this feed was interrupted.")
+        .NotStarted { .. } => .Err("The feed parser could not be started.")
+    }
+}
