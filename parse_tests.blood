@@ -51,8 +51,16 @@ test "a web page becomes a clean article" {
     assert page.html.contains("The first sentence") && page.html.contains("then it ends.")
     assert !page.html.contains("script") && !page.html.contains("Copyright") && !page.html.contains("Blog")
     assert page.html.contains("https://e.org/a/pond")
+    // The title already stands above it.
+    assert !page.html.contains("Ducks")
     assert page.text.contains("The last sentence") && !page.text.contains("<")
     assert page.minutes == 1
+}
+
+test "only a heading at the start is the title" {
+    assert untitled("<div><h1>A</h1><p>b</p></div>") == "<div><p>b</p></div>"
+    assert untitled("<h1>A</h1><h1>B</h1>") == "<h1>B</h1>"
+    for same in ["<div><p>b</p><h1>A</h1></div>", "<p>b</p>", "<h1>A", ""] { assert untitled(same) == same }
 }
 
 test "a page without an article says so" {

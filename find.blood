@@ -12,9 +12,12 @@ const MOST: u64 = 10
 pub struct Found { url: str, title: str, articles: u64 }
 
 @derive(sql.Row)
-pub struct Job { id: i64, address: str }
+pub struct Job { id: i64, address: str, own: Option<str> }
 
-struct Answer { id: i64, result: Result<Vec<Found>, str> }
+/// With `own`, the feed's text of an article, a job is about the page of that article. Without, it is a lookup.
+struct Answer { id: i64, result: Done }
+
+enum Done { Feeds { found: Result<Vec<Found>, str> }, Article { page: Result<reader.parse.Page, str> } }
 
 /// The feeds at an address, or a sentence for the user.
 pub fn look(address: str, settings: reader.work.Settings) -> Result<Vec<Found>, str> needs { reader.child.Runner, std.sys.Dns } {
@@ -62,10 +65,16 @@ priv fn read(r: reader.fetch.Response, settings: reader.work.Settings) -> Option
     }
 }
 
-/// Lookups to work on. The state counts how often one was begun.
+/// Lookups and articles to work on. The state counts how often one was begun.
 priv fn take(limit: u64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
-    let jobs = sql"SELECT id, address FROM lookups WHERE state IN ('new', 'again') ORDER BY id LIMIT ${limit.to_i64()}".query_as<Job>()?
+    let jobs = sql"SELECT id, address, NULL AS own FROM lookups WHERE state IN ('new', 'again') ORDER BY id LIMIT ${limit.to_i64()}".query_as<Job>()?
     for j in jobs { let _ = sql"UPDATE lookups SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE id = ${j.id}".exec()? }
+    let articles = sql"SELECT x.entry_id AS id, e.link AS address, b.text AS own FROM entry_full x JOIN entries e ON e.id = x.entry_id JOIN entry_body b ON b.entry_id = e.id
+        WHERE x.state IN ('new', 'again') ORDER BY x.asked LIMIT ${(limit - jobs.len()).to_i64()}".query_as<Job>()?
+    for a in articles {
+        let _ = sql"UPDATE entry_full SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE entry_id = ${a.id}".exec()?
+        jobs.push(a.clone())
+    }
     jobs
 }
 
@@ -77,9 +86,18 @@ priv fn finish(id: i64, result: Result<Vec<Found>, str>) needs { sql.Db } fails 
     let _ = sql"UPDATE lookups SET state = 'done', found = $found, why = $why WHERE id = $id".exec()?
 }
 
+priv fn finish_page(id: i64, result: Result<reader.parse.Page, str>) needs { sql.Db } fails { sql.Error } {
+    let (html, minutes, why) = match result {
+        .Ok(p) => (p.html.clone(), p.minutes.to_i64(), "")
+        .Err(why) => ("", 0i64, why.clone())
+    }
+    let _ = sql"UPDATE entry_full SET state = 'done', html = $html, minutes = $minutes, why = $why WHERE entry_id = $id".exec()?
+}
+
 /// After a stop. A page that was open at two stops probably caused them.
 priv fn resume() needs { sql.Db } fails { sql.Error } {
-    sql.exec_script("UPDATE lookups SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE lookups SET state = 'again' WHERE state = 'first'")?
+    sql.exec_script("UPDATE lookups SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE lookups SET state = 'again' WHERE state = 'first';
+        UPDATE entry_full SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE entry_full SET state = 'again' WHERE state = 'first'")?
 }
 
 /// Runs until the process is stopped or the server that started it is gone.
@@ -97,7 +115,7 @@ pub fn forever(settings: reader.work.Settings) needs { std.sys.Fs, std.sys.Proce
                 let _ = std.tasks.for_n_bounded(AT_ONCE, AT_ONCE, { _ =>
                     while true {
                         let .Ok(job) = try jobs.recv() else { break }
-                        let _ = answers.send(Answer { id: job.id, result: look(job.address, settings) })
+                        let _ = answers.send(Answer { id: job.id, result: if job.own is .Some(text) { .Article { page: reader.work.full_article(job.address, text, settings) } } else { .Feeds { found: look(job.address, settings) } } })
                     }
                 })
             }
@@ -112,7 +130,12 @@ pub fn forever(settings: reader.work.Settings) needs { std.sys.Fs, std.sys.Proce
                 } catch { e => std.sys.Stdio.eprintln("reader find: $e") }
                 let .Ok(answer) = answers.recv_timeout(500_000_000) else { continue }
                 open -= 1
-                try { finish(answer.id, answer.result)? } catch { e => std.sys.Stdio.eprintln("reader find: lookup ${answer.id}: $e") }
+                try {
+                    match answer.result {
+                        .Feeds { found } => finish(answer.id, found)?
+                        .Article { page } => finish_page(answer.id, page)?
+                    }
+                } catch { e => std.sys.Stdio.eprintln("reader find: ${answer.id}: $e") }
             }
             jobs.close()
             answers.close()

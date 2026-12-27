@@ -36,6 +36,8 @@ const PREFERENCES: u32 = 42
 const REMOVE: u32 = 43
 const NEW_APP: u32 = 44
 const REVOKE: u32 = 45
+const FEED_FULL: u32 = 46
+const FULL: u32 = 47
 
 /// What became of a form.
 @derive(Copy)
@@ -71,6 +73,8 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Post, "/feed/{id}/rename", FEED_NAME)?
         b.add(.Post, "/feed/{id}/move", FEED_MOVE)?
         b.add(.Post, "/feed/{id}/unsubscribe", FEED_LEAVE)?
+        b.add(.Post, "/feed/{id}/full", FEED_FULL)?
+        b.add(.Post, "/full", FULL)?
         b.add(.Post, "/folder/new", FOLDER_NEW)?
         b.add(.Post, "/folder/{id}/rename", FOLDER_NAME)?
         b.add(.Post, "/folder/{id}/delete", FOLDER_DROP)?
@@ -235,7 +239,7 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             if upto == 0 { return .Unclear }
             reader.library.read_all(user.id, place, upto)?
         }
-        FEED_NAME | FEED_MOVE | FEED_LEAVE | FOLDER_NAME | FOLDER_DROP | REVOKE if id == 0 => return .Unclear
+        FEED_NAME | FEED_MOVE | FEED_LEAVE | FEED_FULL | FOLDER_NAME | FOLDER_DROP | REVOKE if id == 0 => return .Unclear
         // An empty field means something here: the feed's own name, and no folder.
         FEED_NAME if http.Form.get_cloned(form, "name") is .None => return .Unclear
         FEED_MOVE if http.Form.get_cloned(form, "folder") is .None => return .Unclear
@@ -247,6 +251,11 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             if folder == 0 && !chosen.is_empty() { return .Unclear }
             reader.library.move_feed(user.id, id, if folder == 0 { .None } else { .Some(folder) })?
         }
+        FEED_FULL => {
+            let .Some(on) = on else { return .Unclear }
+            reader.library.set_full(user.id, id, on)?
+        }
+        FULL => if !reader.library.ask_full(user.id, number(.Some(field(form, "id"))), reader.work.now())? { return .Gone }
         FEED_LEAVE => reader.library.unsubscribe(user.id, id)?
         REMOVE => {
             // Otherwise the next click would make an empty account.
@@ -319,7 +328,7 @@ priv fn read(req: http.Request, user: reader.account.User, version: str) -> http
     let matches = if searching && part != "article" && part != "more" { reader.library.found_count(user.id, place, ids)? } else { 0 }
     let f = reader.page.Frame {
         user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?,
-        view, pane, opened: id, newest: reader.library.newest()?, typed, matches, now: reader.work.now(), version: version.clone()
+        view, pane, opened: id, newest: reader.library.newest()?, typed, matches, text: http.Form.get_cloned(query, "text") ?? "", now: reader.work.now(), version: version.clone()
     }
     if part == "feeds" { return page(200, reader.page.feeds_pane(f)) }
     let beside: (Option<i64>, Option<i64>) = if !opened { (.None, .None) } else if searching { reader.library.found_beside(user.id, place, ids, id)? } else { reader.library.beside(user.id, view, id)? }

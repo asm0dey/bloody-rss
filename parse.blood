@@ -30,7 +30,14 @@ priv fn page(body: [u8], content_type: str, url: str) -> Result<str, str> {
     let .Some(found) = reader.extract.main_content(text) else { return .Err(NO_ARTICLE) }
     let c = reader.feed.cut(reader.clean.clean(found, url), url)
     if c.text.trim().is_empty() { return .Err(NO_ARTICLE) }
-    .Ok(std.json.encode(Page { html: c.html.clone(), text: c.text.clone(), minutes: reader.feed.minutes(c.text) }))
+    .Ok(std.json.encode(Page { html: untitled(c.html), text: c.text.clone(), minutes: reader.feed.minutes(c.text) }))
+}
+
+/// Without a heading at the very start, because Reader shows the title itself.
+priv fn untitled(html: str) -> str {
+    let .Ok(start) = try html.split_once("<h1>") else { return html.clone() }
+    let .Ok(rest) = try start.after.split_once("</h1>") else { return html.clone() }
+    if start.before.replace("<div>", "").trim().is_empty() { "${start.before}${rest.after}" } else { html.clone() }
 }
 
 /// Runs `program parse feed`. The error is a sentence for the user.

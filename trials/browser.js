@@ -207,6 +207,32 @@ async (first) => {
     check('feeds cover the list', await page.isVisible('#feeds') && !await page.isVisible('#list'))
   })
 
+  await part('full article', async () => {
+    await page.goto(B + '/feed/1/article/' + await page.evaluate(async () => {
+      const text = await (await fetch('/feed/1?show=all')).text()
+      return text.match(/id="a(\d+)"/)[1]
+    }) + '?show=all')
+    check('the feed has only a part', !(await page.textContent('article .text')).includes('whole story'))
+    await page.click('#article button:text-is("Full article")')
+    await page.waitForSelector('#article [data-wait]')
+    await page.waitForSelector('#article a:has-text("own text")', { timeout: 15000 })
+    const text = await page.textContent('article .text')
+    check('the whole article comes, without its title again', text.includes('whole story') && !text.includes('Imprint') && !text.includes('birds 0'))
+    await page.click('#article a:has-text("own text")')
+    await page.waitForSelector('#article a:text-is("Full article")')
+    check('and the feed\'s text again', !(await page.textContent('article .text')).includes('whole story'))
+    await page.goto(B + '/all?q=%22birds+3%22&show=all')
+    await lines.first().click()
+    await page.click('#article button:text-is("Full article")')
+    await page.waitForSelector('#article .problem', { timeout: 15000 })
+    check('a page that is gone says so', (await page.textContent('#article .problem')).includes('does not exist (404)'))
+    await page.goto(B + '/settings/feeds')
+    await page.locator('#feed1 .switch').click()
+    await page.waitForSelector('#feed1 .switch[aria-checked=true]')
+    await page.locator('#feed1 .switch').click()
+    await page.waitForSelector('#feed1 .switch[aria-checked=false]')
+  })
+
   await part('app passwords', async () => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: B })
     await page.goto(B + '/settings')

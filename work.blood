@@ -5,6 +5,10 @@ const AT_ONCE: u64 = 8
 /// From one host in one round, so that a slow host cannot hold up all others.
 const PER_HOST: u64 = 5
 const PER_ROUND: i64 = 200
+/// Full articles of one feed in one round. The others have a button.
+const PAGES: u64 = 20
+/// For the pages of all feeds of one host in one round.
+const PAGES_NS: u64 = 60_000_000_000
 
 pub struct Settings { data: str, private_hosts: Vec<str>, program: str }
 
@@ -12,7 +16,7 @@ pub struct Settings { data: str, private_hosts: Vec<str>, program: str }
 pub struct Round { checked: u64, broken: bool }
 
 enum Found {
-    New { feed: reader.feed.Feed, etag: str, last_modified: str }
+    New { feed: reader.feed.Feed, etag: str, last_modified: str, full: Vec<reader.store.Full> }
     Same
     Bad { why: str }
 }
@@ -38,14 +42,19 @@ pub fn private_hosts(list: str) -> Result<Vec<str>, str> {
 pub fn round(settings: Settings) -> Round needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
     let groups = by_host(reader.store.due(now(), PER_ROUND)?)
     let checked: u64 = 0
-    for g in groups { checked += g.len() }
+    let known: Map<i64, Set<str>> = Map.new()
+    for g in groups {
+        checked += g.len()
+        for due in g { if reader.store.wants_full(due.id)? is .Some(keys) { known.insert(due.id, keys.clone()) } }
+    }
     let broken = false
     // Only this thread uses the database. The workers wait when it cannot keep up.
     let answers: std.sync.Channel<Answer> = std.sync.Channel.new(1)
     scope {
         let crawl = fork {
             let _ = std.tasks.for_n_bounded(groups.len(), AT_ONCE, { i =>
-                for due in groups[i] { let _ = answers.send(check(due, settings)) }
+                let until = std.perf.now_ns() + PAGES_NS
+                for due in groups[i] { let _ = answers.send(check(due, known.get_cloned(due.id), until, settings)) }
             })
         }
         for _ in 0..checked {
@@ -84,8 +93,8 @@ priv fn by_host(feeds: Vec<reader.store.Due>) -> Vec<Vec<reader.store.Due>> {
     groups
 }
 
-/// Fetches and reads one feed. Touches no database.
-priv fn check(due: reader.store.Due, settings: Settings) -> Answer needs { reader.child.Runner, std.sys.Dns } {
+/// Fetches and reads one feed, and the pages of its new articles if `known` has the old ones. Touches no database.
+priv fn check(due: reader.store.Due, known: Option<Set<str>>, until: u64, settings: Settings) -> Answer needs { reader.child.Runner, std.sys.Dns } {
     let r = match reader.fetch.fetch(due.url, due.etag, due.last_modified, settings.private_hosts) {
         .Ok(r) => r
         .Err(e) => return Answer { due: due.clone(), found: .Bad { why: reason(e) }, cache_control: "", retry_after: "" }
@@ -93,7 +102,10 @@ priv fn check(due: reader.store.Due, settings: Settings) -> Answer needs { reade
     let found: Found = match r.status {
         304 => .Same
         ok if ok >= 200 && ok < 300 => match reader.parse.in_child(settings.program, r.body, r.header("content-type"), r.final_url) {
-            .Ok(feed) => .New { feed, etag: r.header("etag"), last_modified: r.header("last-modified") }
+            .Ok(feed) => {
+                let full = if known is .Some(keys) { pages(feed.items, keys, until, settings) } else { [] }
+                .New { feed, etag: r.header("etag"), last_modified: r.header("last-modified"), full }
+            }
             .Err(why) => .Bad { why }
         }
         s => .Bad { why: refusal(s, "feed") }
@@ -104,9 +116,9 @@ priv fn check(due: reader.store.Due, settings: Settings) -> Answer needs { reade
 priv fn store(a: Answer) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
     let t = now()
     match a.found {
-        .New { feed, etag, last_modified } => {
+        .New { feed, etag, last_modified, full } => {
             try {
-                reader.store.save(a.due.id, feed, etag, last_modified, reader.schedule.next_check(t, 0, feed.ttl_minutes.to_i64(), a.cache_control, a.retry_after), t)?
+                reader.store.save(a.due.id, feed, etag, last_modified, reader.schedule.next_check(t, 0, feed.ttl_minutes.to_i64(), a.cache_control, a.retry_after), t, full)?
             } catch { e => {
                 // The cause can be this feed, so it waits like any other failure.
                 log(a.due, "not stored: $e")
@@ -119,6 +131,17 @@ priv fn store(a: Answer) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { 
             reader.store.failed(a.due.id, why, reader.schedule.next_check(t, a.due.errors + 1, a.due.ttl_minutes, a.cache_control, a.retry_after), t)?
         }
     }
+}
+
+/// The full articles of new items, until the time is over.
+priv fn pages(items: [reader.feed.Item], known: Set<str>, until: u64, settings: Settings) -> Vec<reader.store.Full> needs { reader.child.Runner, std.sys.Dns } {
+    let full: Vec<reader.store.Full> = []
+    for i in items {
+        if full.len() == PAGES || std.perf.now_ns() >= until { break }
+        if i.link.is_empty() || known.contains(i.key) || known.contains(i.other_key) { continue }
+        full.push(reader.store.Full { key: i.key.clone(), page: full_article(i.link, i.text, settings) })
+    }
+    full
 }
 
 /// The whole article behind a link, or a sentence for the user. `feed_text` is what the feed gave.

@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/.." || exit 1
 command rm -rf build/browser && mkdir -p build/browser/feeds
 python3 -I - <<'P'
-import datetime, email.utils
+import datetime, email.utils, os
 start = datetime.datetime(2026, 12, 24, 8, 10, tzinfo=datetime.timezone.utc)
 for name, count in (("birds", 120), ("boats", 60), ("bikes", 5)):
     items = "".join(
@@ -14,6 +14,11 @@ for name, count in (("birds", 120), ("boats", 60), ("bikes", 5)):
         f"<description>{('Text about ' + name + '. ') * 120}</description></item>" for i in range(count))
     open(f"build/browser/feeds/{name}.xml", "w").write(
         f'<?xml version="1.0"?><rss version="2.0"><channel><title>{name.title()}</title>{items}</channel></rss>')
+for i in range(120):
+    if i == 3: continue  # A page that is gone.
+    os.makedirs(f"build/browser/feeds/birds/{i}")
+    text = "".join(f"<p>{'The whole story about birds, with every detail that the feed leaves out. ' * 6}</p>" for _ in range(9))
+    open(f"build/browser/feeds/birds/{i}/index.html", "w").write(f"<!doctype html><title>birds {i}</title><nav><a href=/>Home</a></nav><article><h1>birds {i}</h1>{text}</article><footer>Imprint</footer>")
 open("build/browser/feeds/index.html", "w").write(
     '<!doctype html><title>Bikes</title><link rel="alternate" type="application/rss+xml" href="/bikes.xml">')
 P

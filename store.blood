@@ -55,14 +55,25 @@ struct Renamed { id: i64, key: str }
 @derive(std.Json)
 struct Stored { hash: str, item: reader.feed.Item }
 
+/// The page behind the article with this key, or why there is none.
+pub struct Full { key: str, page: Result<reader.parse.Page, str> }
+
+/// The keys of the stored articles of a feed, if somebody wants its full articles.
+pub fn wants_full(feed_id: i64) -> Option<Set<str>> needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) AS n FROM subscriptions WHERE feed_id = $feed_id AND full_articles = 1".query_one<Number>()?.n == 0 { return .None }
+    let known: Set<str> = Set.new()
+    for r in sql"SELECT id, key FROM entries WHERE feed_id = $feed_id".query_as<Renamed>()? { known.insert(r.key.clone()) }
+    .Some(known)
+}
+
 /// Feeds to check now, the longest waiting first. A feed that nobody follows is never checked.
 pub fn due(now: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
     sql"SELECT id, url, etag, last_modified, errors, ttl_minutes FROM feeds WHERE next_check <= $now AND EXISTS(SELECT 1 FROM subscriptions WHERE feed_id = feeds.id) ORDER BY next_check, id LIMIT $limit".query_as<Due>()?
 }
 
 /// Stores a fetched feed. A changed article keeps its id, its date and its read marks. After a partial feed the next
-/// request asks for the whole feed again, and no article counts as gone.
-pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str, next_check: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+/// request asks for the whole feed again, and no article counts as gone. `full` appears together with its articles.
+pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str, next_check: i64, now: i64, full: Vec<Full> = []) needs { sql.Db } fails { sql.Error } {
     let rows = std.json.encode(feed.items.map({ i => Stored { hash: fingerprint(i), item: i.clone() } }))
     sql.tx_write { mut tx: sql.Tx =>
         let renamed = tx.query_as<Renamed>(sql"WITH j(key, other, link) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.item.other_key', value ->> '$$.item.link' FROM json_each($rows))
@@ -88,6 +99,13 @@ pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str,
                 WITH j(key, html, text) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.item.html', value ->> '$$.item.text' FROM json_each($rows))
                 SELECT e.id, j.html, j.text FROM j JOIN entries e ON e.feed_id = $feed_id AND e.key = j.key WHERE e.revision = (SELECT value FROM revision)
                 ON CONFLICT(entry_id) DO UPDATE SET html = excluded.html, text = excluded.text")?
+            for f in full {
+                let (html, minutes, why) = match f.page {
+                    .Ok(p) => (p.html.clone(), p.minutes.to_i64(), "")
+                    .Err(why) => ("", 0i64, why.clone())
+                }
+                let _ = tx.exec(sql"INSERT OR IGNORE INTO entry_full(entry_id, state, html, minutes, why, asked) SELECT id, 'done', $html, $minutes, $why, $now FROM entries WHERE feed_id = $feed_id AND key = ${f.key}")?
+            }
             // Ids grow with time, so the newest articles of a new feed have the highest ones.
             let old = tx.query_one<Number>(sql"SELECT CASE WHEN (SELECT body_at FROM feeds WHERE id = $feed_id) = 0 THEN max(${known.n}, (SELECT max(id) FROM entries) - $FIRST_UNREAD) ELSE ${known.n} END AS n")?
             let _ = tx.exec(sql"INSERT INTO unread(user_id, entry_id, feed_id, published)

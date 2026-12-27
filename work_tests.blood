@@ -199,3 +199,63 @@ test "a full article, or why there is none" {
         assert why("http://127.0.0.1/", "") == "This address is on a private network."
     }
 }
+
+/// A feed whose articles are named by its address, `http://many.test/new-3` for three. Pages work unless they say otherwise.
+layer Articles: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        if program == "curl" {
+            let url = args[args.len() - 1]
+            if url.contains("slow") { return .TimedOut }
+            return .Done { stdout: std.bytes.of_str(url), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
+        }
+        let url = std.text.from_utf8_lossy(input)
+        if args[1] == "page" { return .Done { stdout: std.bytes.of_str(std.json.encode(reader.parse.Page { html: "<p>all of $url</p>", text: "all of the article", minutes: 9 })), stderr: "" } }
+        let parts = url.split("-")
+        let n = (try std.num.parse_u64(parts[1])).ok() ?? 0
+        let items: Vec<reader.feed.Item> = std.Vec.from_fn(n, { i =>
+            let link = if i == 1 { "http://slow.test/$i" } else if i == 2 { "" } else { "http://page.test/$i" }
+            reader.feed.Item { key: "k$i", other_key: "", link, title: "Article", author: "", published: .None, html: "short", text: "short", snippet: "", image: "", audio: "", minutes: 1 }
+        })
+        .Done { stdout: std.bytes.of_str(std.json.encode(reader.feed.Feed { title: "T", link: "", ttl_minutes: 0, partial: false, items })), stderr: "" }
+    }
+}
+
+test "full articles come together with the feed" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), Articles } {
+        for name in ["many", "page", "slow"] { std.sys.DnsTable.set("$name.test", ["93.184.215.14"]) }
+        follow(1, "http://many.test/new-4")?
+        assert round(here())? == Round { checked: 1, broken: false }
+        assert count("SELECT count(*) AS n FROM entries")? == 4
+        // Nobody wants them yet.
+        assert count("SELECT count(*) AS n FROM entry_full")? == 0
+        sql.exec_script("INSERT INTO subscriptions(user_id, feed_id, full_articles) VALUES(2, 1, 1); UPDATE feeds SET next_check = 0, url = 'http://many.test/new-6'")?
+        let _ = round(here())?
+        // Only the two new ones.
+        assert text("SELECT group_concat(e.key || x.state || x.html || x.minutes, ' ') AS t FROM entry_full x JOIN entries e ON e.id = x.entry_id ORDER BY e.key")?.contains("k4done<p>all of http://page.test/4</p>9")
+        assert count("SELECT count(*) AS n FROM entry_full")? == 2
+        // An article without a link has no page. A page that fails leaves the feed's text, and the feed is well.
+        sql.exec_script("DELETE FROM entries; DELETE FROM entry_full; UPDATE feeds SET next_check = 0, url = 'http://many.test/new-3'")?
+        let _ = round(here())?
+        assert count("SELECT count(*) AS n FROM entries")? == 3
+        assert text("SELECT group_concat(state || html || why, ' ') AS t FROM (SELECT * FROM entry_full ORDER BY why)")? == "done<p>all of http://page.test/0</p> doneThe site took too long to answer."
+        assert count("SELECT errors AS n FROM feeds")? == 0
+        // A feed with very many new articles does not hold up the others.
+        sql.exec_script("DELETE FROM entries; DELETE FROM entry_full; UPDATE feeds SET next_check = 0, url = 'http://many.test/new-40'")?
+        let _ = round(here())?
+        assert count("SELECT count(*) AS n FROM entries")? == 40
+        assert count("SELECT count(*) AS n FROM entry_full")? == 20
+    }
+}
+
+test "no page is asked for when the time is over" {
+    provide { std.sys.Dns.Memory, Articles } {
+        std.sys.DnsTable.set("page.test", ["93.184.215.14"])
+        let items = [reader.feed.Item { key: "k", other_key: "old", link: "http://page.test/", title: "", author: "", published: .None, html: "", text: "", snippet: "", image: "", audio: "", minutes: 1 }]
+        assert pages(items, Set.new(), std.perf.now_ns() + 9_000_000_000, here()).len() == 1
+        assert pages(items, Set.new(), 0, here()).is_empty()
+        // The same article under its former key.
+        let known: Set<str> = Set.new()
+        known.insert("old")
+        assert pages(items, known, std.perf.now_ns() + 9_000_000_000, here()).is_empty()
+    }
+}

@@ -117,10 +117,28 @@
     if (old) one('.places', place).scrollTop = old
     if (focused) one('[aria-current]', place)?.focus({ preventScroll: true })
   }
-  let shown = new URL(location), going = new AbortController(), again, scrolled = 0
+  let shown = new URL(location), going = new AbortController(), again, page, scrolled = 0
   const wait = () => {
     clearTimeout(again)
     if (one('#list [data-again]')) again = setTimeout(() => reload().catch(failed), 2000)
+  }
+  // The full article, as soon as it is there. The visitor may be reading, so nothing moves.
+  const watch = () => {
+    clearTimeout(page)
+    if (!one('#article [data-wait]')) return
+    page = setTimeout(async () => {
+      const at = shown
+      try {
+        const sheet = await pane('article', at)
+        if (at !== shown || !one('#article [data-wait]')) return
+        const top = one('article').scrollTop
+        fill('article', sheet)
+        reach()
+        one('article').scrollTop = top
+        if (!one('#article [data-wait]')) tell(one('#article .problem') ? one('#article .problem').firstChild.textContent : 'This is the full article.')
+      } catch (e) { failed(e) }
+      watch()
+    }, 2000)
   }
   // The list and the feeds as they are now. The article stays.
   const reload = async () => {
@@ -162,6 +180,7 @@
     if (id) {
       fill('article', sheet)
       reach()
+      watch()
       const line = document.getElementById('a' + id)
       line?.setAttribute('aria-current', 'true')
       line?.scrollIntoView({ block: 'nearest' })
@@ -219,6 +238,7 @@
     if (url.origin !== location.origin || !/^\/(all|(folder|feed)\/\d+)(\/article\/\d+)?$/.test(url.pathname)) return
     e.preventDefault()
     if (link.matches('.more')) more().catch(failed)
+    else if (link.matches('.other')) show(url).catch(failed)
     else if (article(url)) open(url).catch(failed)
     // Back to the list, or to the feeds, keeps the list where it was.
     else show(url, { fresh: !link.matches('.up, .menu') }).catch(failed)
@@ -243,6 +263,8 @@
         if (one(`#article article[data-id="${id}"]`)) star(!on)
         failed(e)
       })
+    } else if (action === '/full') {
+      send(action, fields).then(() => show(new URL(fields.get('back'), location))).catch(failed)
     } else if (fields.get('feed') || action === '/read-all') {
       send(action, fields).then(reload).catch(failed)
     } else {
@@ -280,6 +302,7 @@
   })
 
   ready()
+  watch()
   one('.line[aria-current]')?.scrollIntoView({ block: 'nearest' })
   // Loading the page again, or coming back to it, is not opening the article.
   if (article(shown) && performance.getEntriesByType('navigation')[0]?.type === 'navigate') setRead([article(shown)], true)

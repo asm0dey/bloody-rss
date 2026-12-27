@@ -21,13 +21,13 @@ pub struct Line { id: i64, feed_id: i64, feed: str, title: str, snippet: str, im
 
 /// One subscription. Without a folder, `folder_id` is 0.
 @derive(sql.Row)
-pub struct Shelf { feed_id: i64, feed: str, url: str, link: str, folder_id: i64, folder: str, unread: i64, errors: i64, last_error: str, next_check: i64, updated_at: i64 }
+pub struct Shelf { feed_id: i64, feed: str, url: str, link: str, folder_id: i64, folder: str, unread: i64, errors: i64, last_error: str, next_check: i64, updated_at: i64, full: i64 }
 
 @derive(sql.Row)
 pub struct Folder { id: i64, name: str }
 
 @derive(sql.Row)
-pub struct Article { id: i64, feed_id: i64, feed: str, title: str, author: str, link: str, audio: str, published: i64, minutes: i64, html: str, unread: i64, starred: i64, followed: i64 }
+pub struct Article { id: i64, feed_id: i64, feed: str, title: str, author: str, link: str, audio: str, published: i64, minutes: i64, html: str, unread: i64, starred: i64, followed: i64, wants_full: i64, full_state: str, full_html: str, full_minutes: i64, full_why: str, asked: i64 }
 
 @derive(sql.Row, Copy)
 struct Number { n: i64 }
@@ -36,7 +36,7 @@ struct Number { n: i64 }
 pub fn shelves(user: i64) -> Vec<Shelf> needs { sql.Db } fails { sql.Error } {
     sql"WITH c(feed_id, n) AS MATERIALIZED (SELECT feed_id, count(*) FROM unread WHERE user_id = $user GROUP BY feed_id)
         SELECT s.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, f.url, f.link, coalesce(d.id, 0) AS folder_id, coalesce(d.name, '') AS folder,
-          coalesce(c.n, 0) AS unread, f.errors, f.last_error, f.next_check, f.updated_at
+          coalesce(c.n, 0) AS unread, f.errors, f.last_error, f.next_check, f.updated_at, s.full_articles AS full
         FROM subscriptions s JOIN feeds f ON f.id = s.feed_id LEFT JOIN folders d ON d.id = s.folder_id AND d.user_id = $user LEFT JOIN c ON c.feed_id = s.feed_id
         WHERE s.user_id = $user ORDER BY d.id IS NULL, lower(folder), lower(feed)".query_as<Shelf>()?
 }
@@ -120,10 +120,27 @@ priv fn lines(user: i64, ids: sql.Query, rising: bool) -> Vec<Line> needs { sql.
 /// An article of a feed that the user follows, or one that the user has starred.
 pub fn article(user: i64, id: i64) -> Option<Article> needs { sql.Db } fails { sql.Error } {
     sql"SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, e.title, e.author, e.link, e.audio, e.published, e.minutes, b.html,
-          EXISTS(SELECT 1 FROM unread u WHERE u.user_id = $user AND u.entry_id = e.id) AS unread, x.entry_id IS NOT NULL AS starred, s.feed_id IS NOT NULL AS followed
-        FROM entries e JOIN entry_body b ON b.entry_id = e.id JOIN feeds f ON f.id = e.feed_id
+          EXISTS(SELECT 1 FROM unread u WHERE u.user_id = $user AND u.entry_id = e.id) AS unread, x.entry_id IS NOT NULL AS starred, s.feed_id IS NOT NULL AS followed,
+          coalesce(s.full_articles, 0) AS wants_full, coalesce(w.state, '') AS full_state, coalesce(w.html, '') AS full_html, coalesce(w.minutes, 0) AS full_minutes, coalesce(w.why, '') AS full_why, coalesce(w.asked, 0) AS asked
+        FROM entries e JOIN entry_body b ON b.entry_id = e.id JOIN feeds f ON f.id = e.feed_id LEFT JOIN entry_full w ON w.entry_id = e.id
           LEFT JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id LEFT JOIN starred x ON x.user_id = $user AND x.entry_id = e.id
         WHERE e.id = $id AND (s.feed_id IS NOT NULL OR x.entry_id IS NOT NULL)".query_opt<Article>()?
+}
+
+/// Seconds after which nobody waits for the page of an article any more.
+pub const FULL_LATE: i64 = 120
+
+/// Asks `reader find` for the page of an article, unless it is there or on its way. False if the user cannot see the article.
+pub fn ask_full(user: i64, id: i64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if article(user, id)? is .None { return false }
+    let _ = sql"INSERT INTO entry_full(entry_id, state, asked) VALUES($id, 'new', $now) ON CONFLICT(entry_id) DO UPDATE SET state = 'new', asked = excluded.asked, why = ''
+        WHERE entry_full.html = '' AND (entry_full.state = 'done' OR entry_full.asked < ${now - FULL_LATE})".exec()?
+    true
+}
+
+/// Whether this user gets the whole articles of a feed.
+pub fn set_full(user: i64, feed: i64, on: bool) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE subscriptions SET full_articles = ${if on { 1i64 } else { 0i64 }} WHERE user_id = $user AND feed_id = $feed".exec()?
 }
 
 /// The previous and the next article of a view. The article itself may have left the view, as a read one leaves Unread.
@@ -173,9 +190,10 @@ pub struct Content { id: i64, feed_id: i64, feed: str, site: str, title: str, au
 /// subscriptions, SQLite starts from them and needs 20 times as long.
 pub fn contents(user: i64, ids: Vec<i64>) -> Vec<Content> needs { sql.Db } fails { sql.Error } {
     sql"WITH p AS MATERIALIZED (SELECT DISTINCT value AS id FROM json_each(${std.json.encode(ids)}))
-        SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, f.link AS site, coalesce(nullif(e.title, ''), e.snippet) AS title, e.author, e.link, e.audio, e.published, b.html,
+        SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, f.link AS site, coalesce(nullif(e.title, ''), e.snippet) AS title, e.author, e.link, e.audio, e.published, CASE WHEN s.full_articles = 1 AND w.html <> '' THEN w.html ELSE b.html END AS html,
           EXISTS(SELECT 1 FROM unread u WHERE u.user_id = $user AND u.entry_id = e.id) AS unread, EXISTS(SELECT 1 FROM starred x WHERE x.user_id = $user AND x.entry_id = e.id) AS starred
         FROM p JOIN entries e ON e.id = p.id JOIN feeds f ON f.id = e.feed_id JOIN entry_body b ON b.entry_id = e.id LEFT JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id
+          LEFT JOIN entry_full w ON w.entry_id = e.id
         WHERE s.feed_id IS NOT NULL ORDER BY e.id DESC".query_as<Content>()?
 }
 

@@ -244,7 +244,7 @@ test "a page of fifty articles is small" {
 /// Every address that changes something, with a form that it accepts.
 priv fn changes() -> Vec<(str, str)> {
     [("/read", "id=1&value=1"), ("/star", "id=1&value=1"), ("/read-all", "place=all&upto=9"), ("/refresh", ""),
-        ("/feed/1/rename", "name=Uno"), ("/feed/1/move", "folder="), ("/folder/1/rename", "name=New"), ("/folder/new", "name=Newer"), ("/folder/1/delete", ""), ("/feed/2/unsubscribe", "")]
+        ("/feed/1/rename", "name=Uno"), ("/feed/1/full", "value=1"), ("/full", "id=1"), ("/feed/1/move", "folder="), ("/folder/1/rename", "name=New"), ("/folder/new", "name=Newer"), ("/folder/1/delete", ""), ("/feed/2/unsubscribe", "")]
 }
 
 /// Changes that lead to a page of their own.
@@ -605,6 +605,53 @@ test "app passwords in the settings" {
                     assert reader.account.by_app_password(password, 0)? is .None
                     assert count("SELECT count(*) AS n FROM app_passwords")? == 1
                     assert http.call(.Get, "/settings/apps", ann).header("Location") == .Some("/settings")
+                }
+            }
+        }
+    }
+}
+
+test "the whole article, for those who want it" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    let _ = http.call(.Get, "/all", signed("ann"))
+                    let _ = http.call(.Get, "/all", signed("bob"))
+                    sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'u'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 1), (2, 1);
+                        INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(5, 1, 'k', 'https://e.org/a', 'T', '', 0, '', '', '', 1, '', 0, 0, 0), (6, 1, 'l', '', 'T', '', 0, '', '', '', 1, '', 0, 0, 0);
+                        INSERT INTO entry_body(entry_id, html, text) VALUES(5, 'own words', 'own'), (6, 'own words', 'own')")?
+                    let at = "/feed/1/article/5"
+                    let ours = "${signed("ann")}Origin: https://news.example\r\n"
+                    assert body(http.call(.Get, at, signed("ann"))).contains(">Full article</button>")
+                    // Without a link there is no page to get.
+                    assert !body(http.call(.Get, "/feed/1/article/6", signed("ann"))).contains("Full article")
+                    let asked = http.call(.Post, "/full", ours, "id=5&back=$at%3Ftext%3Dfull")
+                    assert asked.status == 303 && asked.header("Location") == .Some("$at?text=full")
+                    assert http.call(.Post, "/full", ours, "id=7").status == 404
+                    let waiting = body(http.call(.Get, "$at?text=full", signed("ann")))
+                    assert waiting.contains("Getting the full article") && waiting.contains("own words") && waiting.contains("http-equiv=\"refresh\"")
+                    sql.exec_script("UPDATE entry_full SET state = 'done', why = 'The site refuses access (403).'")?
+                    let failed = body(http.call(.Get, "$at?text=full", signed("ann")))
+                    assert failed.contains("The site refuses access (403).") && failed.contains("own words") && failed.contains("Try again") && !failed.contains("http-equiv=\"refresh\"")
+                    // Nobody asked here, so there is nothing to report.
+                    assert !body(http.call(.Get, at, signed("ann"))).contains("refuses access")
+                    sql.exec_script("UPDATE entry_full SET why = '', html = 'all the words', minutes = 7")?
+                    let full = body(http.call(.Get, "$at?text=full", signed("ann")))
+                    assert full.contains("all the words") && !full.contains("own words") && full.contains("7 min read") && full.contains("Feed\u{2019}s own text")
+                    assert body(http.call(.Get, at, signed("ann"))).contains("own words")
+                    assert http.call(.Post, "/feed/1/full", ours, "value=1&back=/settings/feeds").status == 303
+                    assert body(http.call(.Get, "/settings/feeds", signed("ann"))).contains("aria-checked=\"true\"")
+                    assert body(http.call(.Get, at, signed("ann"))).contains("all the words")
+                    assert body(http.call(.Get, "$at?text=feed", signed("ann"))).contains("own words")
+                    assert body(http.call(.Get, at, signed("bob"))).contains("own words")
+                    assert body(http.call(.Get, "/settings/feeds", signed("bob"))).contains("aria-checked=\"false\"")
+                    // Phones get the same.
+                    assert reader.library.contents(1, [5])?[0].html == "all the words"
+                    assert reader.library.contents(2, [5])?[0].html == "own words"
+                    assert http.call(.Post, "/feed/1/full", ours, "value=0").status == 303
+                    assert reader.library.contents(1, [5])?[0].html == "own words"
+                    assert http.call(.Post, "/feed/1/full", ours, "value=2").status == 400
                 }
             }
         }

@@ -19,6 +19,8 @@ pub struct Frame {
     typed: Option<str>
     /// How many articles the search found.
     matches: i64
+    /// `full` or `feed` if the visitor chose one of the two texts of the article.
+    text: str
     now: i64
     version: str
 }
@@ -71,7 +73,8 @@ pub fn whole(f: Frame, lines: [reader.library.Line], article: Option<reader.libr
         .Article => "article"
     }
     let scroll = if f.user.preferences.read_on_scroll { html.attr("data-scroll", "") } else { html.attr("data-calm", "") }
-    let head = if lines.is_empty() && fetching(f) || f.opened == 0 && !searching(f) && retrying(f) { again() } else { html"" }
+    let waiting = article is .Some(a) && waits(f, a)
+    let head = if waiting || lines.is_empty() && fetching(f) || f.opened == 0 && !searching(f) && retrying(f) { again() } else { html"" }
     document(f.user.preferences.theme, f.version, title, head, html"<div class=\"panes on-$pane\" $scroll><nav id=\"feeds\" aria-label=\"Subscriptions\">${feeds_pane(f)}</nav>
 <section id=\"list\" aria-label=\"Articles\">${list_pane(f, lines)}</section>
 <main id=\"article\">$sheet</main></div>")
@@ -79,6 +82,11 @@ pub fn whole(f: Frame, lines: [reader.library.Line], article: Option<reader.libr
 
 /// Loads the page again after two seconds, also without the script.
 priv fn again() -> html.Html { html"<meta http-equiv=\"refresh\" content=\"2\">" }
+
+/// Whether the page of this article is on its way.
+priv fn waits(f: Frame, a: reader.library.Article) -> bool {
+    f.text == "full" && !a.full_state.is_empty() && a.full_state != "done" && f.now - a.asked <= reader.library.FULL_LATE
+}
 
 /// Whether the list is that of a new feed.
 priv fn fetching(f: Frame) -> bool {
@@ -150,6 +158,12 @@ priv fn kept(f: Frame) -> str {
 priv fn place_url(f: Frame, place: reader.library.Place) -> str { "${address(place)}${kept(f)}" }
 
 priv fn article_url(f: Frame, id: i64) -> str { "${address(f.view.place)}/article/$id${kept(f)}" }
+
+/// The open article with its other text.
+priv fn text_url(f: Frame, id: i64, text: str) -> str {
+    let url = article_url(f, id)
+    "$url${if url.contains("?") { "&" } else { "?" }}text=$text"
+}
 
 /// Whether the list shows what a search found.
 priv fn searching(f: Frame) -> bool { !(f.typed ?? "").trim().is_empty() }
@@ -380,12 +394,25 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
     } else {
         button(f, "/star", [("id", "${a.id}"), ("value", "1")], html"<button class=\"round star\" aria-label=\"Add star\" title=\"Add star\">${icon(STAR)}</button>")
     }
+    let whole = !a.full_html.is_empty() && (f.text == "full" || f.text.is_empty() && a.wants_full == 1)
+    let other = if whole {
+        html"<a class=\"edge other\" href=\"${text_url(f, a.id, "feed")}\">Feed\u{2019}s own text</a>"
+    } else if !a.full_html.is_empty() {
+        html"<a class=\"edge other\" href=\"${text_url(f, a.id, "full")}\">Full article</a>"
+    } else if waits(f, a) {
+        html"<span class=\"soft\" role=\"status\" data-wait>Getting the full article\u{2026}</span>"
+    } else if !web_address(a.link) { html"" } else {
+        html"<form method=\"post\" action=\"/full\">${hidden("id", "${a.id}")}${hidden("back", text_url(f, a.id, "full"))}<button class=\"edge other\">${if f.text == "full" { "Try again" } else { "Full article" }}</button></form>"
+    }
+    let why = if f.text != "full" || whole || waits(f, a) || !web_address(a.link) { html"" } else {
+        html"<p class=\"problem\">${if a.full_why.is_empty() { "The full article did not come in time." } else { a.full_why }} <a href=\"${a.link}\" target=\"_blank\" rel=\"noopener noreferrer\">Open original</a></p>"
+    }
     let audio = if web_address(a.audio) { html"<p><a href=\"${a.audio}\" target=\"_blank\" rel=\"noopener noreferrer\">Audio file</a></p>" } else { html"" }
     let author = if a.author.trim().is_empty() { html"" } else { html", <bdi>${a.author}</bdi>" }
     html"<a class=\"up\" href=\"${place_url(f, f.view.place)}\">${icon(BACK)}${heading(f)}</a>
 <article data-id=\"${a.id}\" data-feed=\"${a.feed_id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span><bdi>${a.feed}</bdi>$author</span></div>
-<h2 tabindex=\"-1\" dir=\"auto\">${name_of(a.title, "")}</h2><div class=\"soft\">${time(a.published)}, ${a.minutes} min read</div>
-<div class=\"text\" dir=\"auto\">${html.Html.raw_trusted(a.html.clone())}</div>$audio</article>
+<h2 tabindex=\"-1\" dir=\"auto\">${name_of(a.title, "")}</h2><div class=\"about\"><span class=\"soft\">${time(a.published)}, ${if whole { a.full_minutes } else { a.minutes }} min read</span>$other</div>$why
+<div class=\"text\" dir=\"auto\">${html.Html.raw_trusted(if whole { a.full_html.clone() } else { a.html.clone() })}</div>$audio</article>
 <div class=\"tools\">$previous$next$read$star$original</div>"
 }
 
@@ -482,7 +509,7 @@ pub fn feeds_page(shell: Shell, shelves: [reader.library.Shelf], folders: Vec<re
     if !loose.is_empty() { groups.push(html"<section class=\"group\"><div class=\"head\"><h2>No folder</h2></div>$loose</section>") }
     if groups.is_empty() { groups.push(html"<p class=\"hint\">You have no feeds yet.</p>") }
     let new = opener("New folder", "", "Cancel", edit("naming", "/folder/new", html"<div class=\"field\"><label for=\"new\">Folder name</label><input id=\"new\" name=\"name\" maxlength=\"200\" required></div><button class=\"main\">Add folder</button>"))
-    settings(shell, "/settings/feeds", "Feeds and folders", html"<a class=\"main\" href=\"/add\">Add subscription</a>", html"<div class=\"new\">$new</div>$groups")
+    settings(shell, "/settings/feeds", "Feeds and folders", html"<a class=\"main\" href=\"/add\">Add subscription</a>", html"<p class=\"soft\">Full articles: Reader gets the whole text for new articles when a feed sends only a summary. Experimental: on some sites it finds too much or too little.</p><div class=\"new\">$new</div>$groups")
 }
 
 priv fn feed_rows(shelves: [reader.library.Shelf], folder: i64, folders: Vec<reader.library.Folder>) -> Vec<html.Html> {
@@ -495,9 +522,10 @@ priv fn feed_row(s: reader.library.Shelf, folders: Vec<reader.library.Folder>) -
     let bad = if s.errors > 0 { html"<small class=\"problem\">${s.last_error}</small>" } else { html"" }
     let none = if s.folder_id == 0 { html.attr("selected", "") } else { html.attr("data-none", "") }
     let to = edit("move", "/feed/${s.feed_id}/move", html"<select name=\"folder\" aria-label=\"Folder for ${s.feed}\"><option value=\"\" $none>No folder</option>${Options { folders: folders.clone(), chosen: s.folder_id }}</select><button class=\"edge unscripted\">Move</button>")
+    let full = edit("flip", "/feed/${s.feed_id}/full", html"<button class=\"switch\" role=\"switch\" aria-checked=\"${if s.full == 1 { "true" } else { "false" }}\" aria-label=\"Full articles for ${s.feed}\" name=\"value\" value=\"${if s.full == 1 { "0" } else { "1" }}\"><i></i></button><span aria-hidden=\"true\">Full articles</span>")
     let rename = opener("Rename", s.feed, "Cancel", name_form("Your name for this feed", "/feed/${s.feed_id}/rename", s.feed))
     let leave = opener("Unsubscribe", "from ${s.feed}", "Keep it", question("/feed/${s.feed_id}/unsubscribe", "Unsubscribe from ${s.feed}?", html"Its articles leave your lists. Articles you starred stay in Starred.", "Unsubscribe"))
-    html"<div class=\"feed\" id=\"feed${s.feed_id}\">${badge(s.feed_id, s.feed)}<div class=\"grow\"><strong>${s.feed}</strong><small class=\"url\">${s.url}</small>$bad</div>$to$rename$leave</div>"
+    html"<div class=\"feed\" id=\"feed${s.feed_id}\">${badge(s.feed_id, s.feed)}<div class=\"grow\"><strong>${s.feed}</strong><small class=\"url\">${s.url}</small>$bad</div>$to<div class=\"full\">$full</div>$rename$leave</div>"
 }
 
 /// Every button sends all preferences, with its own one changed.

@@ -82,3 +82,30 @@ test "a lookup survives one restart, and a page that stops the program twice is 
         assert states()?.starts_with("done[]This page could not be read.") && states()?.ends_with("done[]no")
     }
 }
+
+test "an article that somebody asks for is fetched once" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'u'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 1);
+            INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(5, 1, 'k', 'https://e.org/a', '', '', 0, '', '', '', 1, '', 0, 0, 0);
+            INSERT INTO entry_body(entry_id, html, text) VALUES(5, 'own', 'own')")?
+        assert reader.library.ask_full(1, 5, 100)?
+        assert reader.library.ask_full(1, 5, 110)?
+        // Neither followed nor starred, or not there.
+        assert !reader.library.ask_full(2, 5, 100)?
+        assert !reader.library.ask_full(1, 6, 100)?
+        assert std.text.join(take(9)?.map({ j => "${j.id} ${j.address} ${j.own ?? "-"}" }), ",") == "5 https://e.org/a own"
+        assert take(9)?.is_empty()
+        resume()?
+        assert take(9)?.len() == 1
+        resume()?
+        assert take(9)?.is_empty()
+        assert sql.query_one<Text>("SELECT state || why AS t FROM entry_full", [])?.t == "doneThis page could not be read."
+        // A new try is allowed after a failure, and not after a success.
+        assert reader.library.ask_full(1, 5, 200)?
+        assert take(9)?.len() == 1
+        finish_page(5, .Ok(reader.parse.Page { html: "<p>all</p>", text: "all", minutes: 3 }))?
+        assert reader.library.ask_full(1, 5, 900)?
+        assert take(9)?.is_empty()
+        assert sql.query_one<Text>("SELECT state || html || minutes AS t FROM entry_full", [])?.t == "done<p>all</p>3"
+    }
+}
