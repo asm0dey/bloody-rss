@@ -96,7 +96,7 @@ priv fn check(due: reader.store.Due, settings: Settings) -> Answer needs { reade
             .Ok(feed) => .New { feed, etag: r.header("etag"), last_modified: r.header("last-modified") }
             .Err(why) => .Bad { why }
         }
-        s => .Bad { why: refusal(s) }
+        s => .Bad { why: refusal(s, "feed") }
     }
     Answer { due: due.clone(), found, cache_control: r.header("cache-control"), retry_after: r.header("retry-after") }
 }
@@ -121,6 +121,20 @@ priv fn store(a: Answer) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { 
     }
 }
 
+/// The whole article behind a link, or a sentence for the user. `feed_text` is what the feed gave.
+pub fn full_article(url: str, feed_text: str, settings: Settings) -> Result<reader.parse.Page, str> needs { reader.child.Runner, std.sys.Dns } {
+    let r = match reader.fetch.fetch(url, "", "", settings.private_hosts) {
+        .Ok(r) => r
+        .Err(.TooLarge) => return .Err("This page is too large.")
+        .Err(e) => return .Err(reason(e))
+    }
+    if r.status < 200 || r.status >= 300 { return .Err(refusal(r.status, "page")) }
+    match reader.parse.page_in_child(settings.program, r.body, r.header("content-type"), r.final_url) {
+        .Ok(p) if p.text.len() <= feed_text.len() => .Err("The page has no more text than the feed.")
+        other => other
+    }
+}
+
 /// Without the query, which can hold a password.
 priv fn log(due: reader.store.Due, message: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("feed ${due.id} ${due.url.split("?").get_cloned(0) ?? ""}: $message")
@@ -138,9 +152,9 @@ pub fn reason(e: reader.fetch.FetchFailure) -> str {
     }
 }
 
-priv fn refusal(status: u16) -> str {
+priv fn refusal(status: u16, what: str) -> str {
     match status {
-        404 | 410 => "The site says that this feed does not exist ($status)."
+        404 | 410 => "The site says that this $what does not exist ($status)."
         401 | 403 => "The site refuses access ($status)."
         429 => "The site asks us to come back later (429)."
         s if s >= 500 => "The site has a problem ($status)."

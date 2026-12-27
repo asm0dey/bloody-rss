@@ -44,7 +44,7 @@ priv fn finish(d: Draft, url: str) -> Item {
     let link = reader.clean.web_link(d.link, url)
     if link.is_empty() && d.id_is_link && (d.id.starts_with("http://") || d.id.starts_with("https://")) { link = reader.clean.web_link(d.id, url) }
     let c = reader.clean.clean(if d.content.trim().is_empty() { d.summary } else { d.content }, if link.is_empty() { url } else { link })
-    if c.html.len() > MAX_HTML { c = cut(c, url) }
+    c = cut(c, url)
     let title = plain(d.title)
     let key = d.id.trim().clone()
     if key.is_empty() { key = link.clone() }
@@ -52,12 +52,14 @@ priv fn finish(d: Draft, url: str) -> Item {
     if title.is_empty() { title = reader.clean.shorten(c.text, TITLE_CHARS) }
     let published = reader.date.parse(d.date)
     if published is .None { published = reader.date.parse(d.updated) }
-    let minutes = (c.text.split_whitespace().len() + WORDS_PER_MINUTE - 1) / WORDS_PER_MINUTE
     Item {
         key, other_key: "", link, title, author: person(plain(d.author)), published, snippet: reader.clean.snippet(c.text), image: if c.first_image.is_empty() { reader.clean.secure(reader.clean.web_link(d.image, url)) } else { c.first_image.clone() },
-        audio: reader.clean.web_link(d.audio, url), minutes: std.num.max(minutes, 1).to_u32(), html: c.html.clone(), text: c.text.clone(),
+        audio: reader.clean.web_link(d.audio, url), minutes: minutes(c.text), html: c.html.clone(), text: c.text.clone(),
     }
 }
+
+/// Time to read a text, at least one minute.
+pub fn minutes(text: str) -> u32 { std.num.max((text.split_whitespace().len() + WORDS_PER_MINUTE - 1) / WORDS_PER_MINUTE, 1).to_u32() }
 
 /// A title or name as plain text. Many are HTML, many are not and talk about tags, so only a closing tag counts as HTML.
 priv fn plain(s: str) -> str {
@@ -100,7 +102,8 @@ priv fn distinct(items: Vec<Item>) -> Vec<Item> {
 priv fn hash(s: str) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(s))) }
 
 /// The first `MAX_HTML` bytes of a giant article, with its open elements closed again.
-priv fn cut(c: reader.clean.Cleaned, base: str) -> reader.clean.Cleaned {
+pub fn cut(c: reader.clean.Cleaned, base: str) -> reader.clean.Cleaned {
+    if c.html.len() <= MAX_HTML { return c.clone() }
     let shorter = reader.clean.clean(std.text.from_utf8_lossy(std.bytes.of_str(c.html)[..MAX_HTML]), base)
     shorter.first_image = c.first_image.clone()
     shorter

@@ -4,7 +4,7 @@ pub fn usage() -> str { "usage: reader serve | work | find | sync | parse\n" }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.len() == 4 && args[0] == "parse" && args[1] == "feed" {
+    if args.len() == 4 && args[0] == "parse" && (args[1] == "feed" || args[1] == "page") {
         let body = std.sys.Stdio.read_all_bytes(reader.fetch.MAX_BODY)?
         match reader.parse.command(args[1..], body) {
             .Ok(json) => std.sys.Stdio.write_out(std.bytes.of_str(json))?
@@ -41,7 +41,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.
                     "the web server failed"
                 } catch {
                     std.sys.IoError { .. } => "the port or a folder cannot be used"
-
                     e => "$e"
                 }
             }

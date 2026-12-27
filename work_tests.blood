@@ -167,3 +167,35 @@ test "the pause ends when a feed becomes due" {
         assert std.sys.Clock.now() - start == 319_000_000_000
     }
 }
+
+layer Pages: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        if program == "curl" {
+            let url = args[args.len() - 1]
+            if url.contains("large") { return .TooLarge }
+            let status = if url.contains("closed") { "403 Forbidden" } else if url.contains("gone") { "404 Not Found" } else { "200 OK" }
+            return .Done { stdout: std.bytes.of_str("page"), stderr: "HTTP/1.1 $status\r\n\r\n" }
+        }
+        .Done { stdout: std.bytes.of_str(std.json.encode(reader.parse.Page { html: "<p>The whole text</p>", text: "The whole text", minutes: 4 })), stderr: "" }
+    }
+}
+
+priv fn why(url: str, own: str) -> str needs { reader.child.Runner, std.sys.Dns } {
+    match full_article(url, own, here()) {
+        .Ok(p) => p.html.clone()
+        .Err(why) => why.clone()
+    }
+}
+
+test "a full article, or why there is none" {
+    provide { std.sys.Dns.Memory, Pages } {
+        std.sys.DnsTable.set("e.test", ["93.184.215.14"])
+        assert why("https://e.test/a", "The whole") == "<p>The whole text</p>"
+        assert why("https://e.test/a", "The whole text") == "The page has no more text than the feed."
+        assert why("https://e.test/closed", "") == "The site refuses access (403)."
+        assert why("https://e.test/gone", "") == "The site says that this page does not exist (404)."
+        assert why("https://e.test/large", "") == "This page is too large."
+        assert why("", "") == "This is not a web address."
+        assert why("http://127.0.0.1/", "") == "This address is on a private network."
+    }
+}

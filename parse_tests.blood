@@ -42,3 +42,50 @@ test "the command reads a feed or says why not" {
     assert command(["feed", "https://e.org/", ""], std.bytes.of_str("<?xml version=\"1.0\" encoding=\"big5\"?><rss/>")) == .Err("This feed uses an unknown text encoding.")
     assert command(["feed", "https://e.org/", ""], std.bytes.of_str("<rss><channel><item><title>a<")) == .Err("This feed is broken XML.")
 }
+
+const STORY: str = "<html><head><title>x</title></head><body><nav><a href=\"/\">Home</a> <a href=\"/b\">Blog</a></nav><article><h1>Ducks</h1><p>The first sentence about ducks, which is long enough to count as prose, with commas, and more.</p><p>A second paragraph that goes on for a while, so that the article wins, and it has <a href=\"pond\">a link</a>.</p><script>alert(1)</script><p>The last sentence about ducks, which also has a good length, and then it ends.</p></article><footer>Copyright</footer></body></html>"
+
+test "a web page becomes a clean article" {
+    let json = command(["page", "https://e.org/a/b", "text/html"], std.bytes.of_str(STORY)).ok() ?? "no article"
+    let page = std.json.decode<Page>(json)?
+    assert page.html.contains("The first sentence") && page.html.contains("then it ends.")
+    assert !page.html.contains("script") && !page.html.contains("Copyright") && !page.html.contains("Blog")
+    assert page.html.contains("https://e.org/a/pond")
+    assert page.text.contains("The last sentence") && !page.text.contains("<")
+    assert page.minutes == 1
+}
+
+test "a page without an article says so" {
+    assert command(["page", "https://e.org/", "text/html"], std.bytes.of_str("<p>Hi</p>")) == .Err("No article was found on this page.")
+    assert command(["page", "https://e.org/", "text/html"], []) == .Err("No article was found on this page.")
+    assert command(["page", "https://e.org/x.pdf", "application/pdf"], std.bytes.of_str(STORY)) == .Err("No article was found on this page.")
+}
+
+test "a page in an old Russian encoding is read" {
+    let head = std.bytes.of_str("<article>")
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(head)
+    for _ in 0..3 {
+        body.push_bytes(std.bytes.of_str("<p>"))
+        for _ in 0..30 { body.push_bytes([0xf3, 0xf2, 0xea, 0xe8, 0x2c, 0x20]) }
+        body.push_bytes(std.bytes.of_str("</p>"))
+    }
+    body.push_bytes(std.bytes.of_str("</article>"))
+    let json = command(["page", "https://e.org/", "text/html; charset=windows-1251"], std.bytes.Bytes.into_vec(move body)).ok() ?? "no article"
+    assert std.json.decode<Page>(json)?.text.contains("утки, утки")
+}
+
+priv fn why(kind: str) -> str needs { reader.child.Runner } {
+    match page_in_child("reader", [1, 2], "text/html", kind) {
+        .Ok(_) => "ok"
+        .Err(why) => why.clone()
+    }
+}
+
+test "the page child's answer becomes a page or a sentence" {
+    provide { Fake } {
+        assert why("args") == "reader parse page args text/html 2 10000 52428800"
+        assert why("trap") == "This page could not be read."
+        assert why("slow") == "Reading this page took too long."
+    }
+}
