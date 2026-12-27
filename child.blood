@@ -93,3 +93,11 @@ priv fn still_open(read: Result<u64, std.sys.IoError>) -> bool {
         .Err(e) => e.kind is .TimedOut
     }
 }
+
+/// The id of the process that started this one, or of its heir.
+pub fn parent() -> str needs { std.sys.Fs } {
+    let stat = (try std.sys.Fs.read_text("/proc/self/stat")).ok() ?? ""
+    // The program's name comes first, in brackets, and can hold spaces.
+    let after_name = stat.split(")")
+    after_name[after_name.len() - 1].split_whitespace().get_cloned(1) ?? ""
+}

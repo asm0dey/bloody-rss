@@ -142,3 +142,8 @@ pub fn clean_up(now: i64) needs { sql.Db } fails { sql.Error } {
 pub fn heartbeat(now: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO worker(id, last_run) VALUES(1, $now) ON CONFLICT(id) DO UPDATE SET last_run = excluded.last_run".exec()?
 }
+
+/// Seconds since the worker's last run, or since 1970 when it never ran.
+pub fn worker_age(now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT $now - coalesce(max(last_run), 0) AS n FROM worker".query_one<Number>()?.n
+}

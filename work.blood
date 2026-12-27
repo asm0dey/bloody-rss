@@ -169,7 +169,10 @@ pub fn forever(settings: Settings) needs { std.sys.Fs, std.sys.Process, std.sys.
                 let _ = sql.migrate(reader.store.migrations())?
                 std.sys.Stdio.eprintln("reader work: started")
                 let cleaned: i64 = 0
+                let parent = reader.child.parent()
                 while true {
+                    // The server that started this is gone, and a new one starts its own.
+                    if reader.child.parent() != parent { return }
                     let broken = try { turn(settings, mut cleaned)? } catch { e => {
                         std.sys.Stdio.eprintln("reader work: $e")
                         true

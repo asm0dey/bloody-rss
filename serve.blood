@@ -1,0 +1,145 @@
+/// `reader serve`: its settings, and the processes it starts.
+namespace reader.serve
+
+const SECRET_LENGTH: u64 = 32
+const LONGEST_WAIT: u64 = 60
+
+/// `url` is what browsers send as `Origin`. With `dev_user` everybody is that user, so only this machine may connect.
+pub struct Settings {
+    address: u32
+    port: u16
+    url: str
+    secret: str
+    admin_group: str
+    logout_url: str
+    dev_user: str
+    static_dir: str
+    work: reader.work.Settings
+}
+
+/// Reads the environment, or says which setting is wrong. The message goes to the log, so it never has the secret.
+pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
+    let work = match reader.work.settings() {
+        .Ok(w) => w
+        .Err(why) => return .Err(why)
+    }
+    let .Some(url) = origin(std.sys.Env.var_non_empty("READER_URL") ?? "") else {
+        return .Err("READER_URL must be the address of the site, such as https://news.example, without a path")
+    }
+    let dev_user = std.sys.Env.var_non_empty("READER_DEV_USER") ?? ""
+    let secret = std.sys.Env.var_non_empty("READER_PROXY_SECRET") ?? ""
+    if dev_user.is_empty() && secret.len() < SECRET_LENGTH {
+        return .Err("READER_PROXY_SECRET must have at least $SECRET_LENGTH characters")
+    }
+    let .Some((address, port)) = listen(std.sys.Env.var_non_empty("READER_LISTEN") ?? "127.0.0.1:8080") else {
+        return .Err("READER_LISTEN must be an IPv4 address and a port, such as 127.0.0.1:8080")
+    }
+    if !dev_user.is_empty() && address != http.LOOPBACK {
+        return .Err("READER_DEV_USER signs everybody in, so READER_LISTEN must be on 127.0.0.1")
+    }
+    let logout_url = std.sys.Env.var_non_empty("READER_LOGOUT_URL") ?? ""
+    if !logout_url.is_empty() && reader.fetch.parse_target(logout_url) is .None {
+        return .Err("READER_LOGOUT_URL must be a web address")
+    }
+    let admin_group = std.sys.Env.var_non_empty("READER_ADMIN_GROUP") ?? "admins"
+    let static_dir = std.sys.Env.var_non_empty("READER_STATIC") ?? "static"
+    .Ok(Settings { address, port, url, secret, admin_group, logout_url, dev_user, static_dir, work })
+}
+
+priv fn origin(url: str) -> Option<str> {
+    let .Some(target) = reader.fetch.parse_target(url) else { return .None }
+    let clean = if target.url.ends_with("/") { target.url[0..target.url.len() - 1].clone() } else { target.url.clone() }
+    if clean.split("/").len() != 3 { return .None }
+    for b in std.bytes.of_str(target.host) {
+        if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '.' || b == '-' || b == ':') { return .None }
+    }
+    .Some(clean)
+}
+
+priv fn listen(text: str) -> Option<(u32, u16)> {
+    let parts = text.split(":")
+    if parts.len() != 2 { return .None }
+    let port = (try std.num.parse_u16(parts[1])).ok() ?? 0
+    match http.parse_ip(parts[0]) {
+        .Some(.V4 { addr }) if port > 0 => .Some((addr, port))
+        _ => .None
+    }
+}
+
+/// Changes with the files of the site, so that browsers load new ones at once.
+priv fn version(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = std.bytes.Bytes.new()
+    for name in ["reader.css", "reader.js", "figtree.woff2"] { std.sys.Fs.read_into("$folder/$name", mut all)? }
+    std.enc.hex_32(std.hash.blake3(all))[0..12].clone()
+}
+
+/// Serves until SIGTERM or SIGINT.
+pub fn run(settings: Settings) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+    let version = version(settings.static_dir)?
+    std.sys.Fs.make_dir_all(settings.work.data)?
+    provide { sql.sqlite.Open("${settings.work.data}/search.db", sql.sqlite.OpenOptions { trusted: true }) } {
+        let _ = sql.migrate(reader.search.migrations())?
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.Open("${settings.work.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
+                let _ = sql.migrate(reader.store.migrations())?
+                let listener = http.listen_on(settings.address, settings.port)?
+                defer { std.sys.Net.close(move listener) ?? () }
+                let signals = std.sys.Signals.open([.Int, .Term])?
+                defer signals.close() ?? ()
+                std.sys.Stdio.eprintln("reader serve: ${settings.url} on port ${settings.port}")
+                let stop: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+                let failure = ""
+                scope {
+                    let work = fork { keep(settings.work.program, "work", stop) }
+                    provide { reader.web.Web(settings, version) } {
+                        let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
+                        if ended is .None { failure = "the web server failed" }
+                    }
+                    stop.store(true, .Release)
+                    std.tasks.Task.join_ok(move work)
+                }
+                if !failure.is_empty() { std.sys.Stdio.eprintln("reader serve: $failure") }
+            }
+        }
+    }
+}
+
+/// Starts `program command` again whenever it ends, after a pause that grows while it keeps failing.
+priv fn keep(program: str, command: str, stop: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let wait: u64 = 1
+    while !stop.load(.Acquire) {
+        let started = std.perf.now_ns()
+        once(program, command, stop)
+        if stop.load(.Acquire) { return }
+        if std.perf.now_ns() - started > LONGEST_WAIT * 1_000_000_000 { wait = 1 }
+        for _ in 0..wait * 5 {
+            if stop.load(.Acquire) { return }
+            std.sys.Clock.sleep(std.time.millis(200))
+        }
+        wait = std.num.min<u64>(wait * 2, LONGEST_WAIT)
+    }
+}
+
+priv fn once(program: str, command: str, stop: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, command)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { e => {
+        std.sys.Stdio.eprintln("reader serve: $command did not start: $e")
+        return
+    } }
+    while !stop.load(.Acquire) {
+        match try child.wait_within(200_000_000) {
+            .Ok(.None) => ()
+            .Ok(.Some(exit)) => {
+                std.sys.Stdio.eprintln("reader serve: $command ended with $exit")
+                break
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("reader serve: $command is lost: $e")
+                break
+            }
+        }
+    }
+    std.sys.IoChild.abort(move child)
+}

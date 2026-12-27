@@ -1,8 +1,8 @@
 namespace reader
 
-pub fn usage() -> str { "usage: reader serve | work | parse\n" }
+pub fn usage() -> str { "usage: reader serve | work | find | parse\n" }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 4 && args[0] == "parse" && args[1] == "feed" {
         let body = std.sys.Stdio.read_all_bytes(reader.fetch.MAX_BODY)?
@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             .Ok(settings) => provide { std.tasks.PoolTasks } {
                 try {
                     reader.work.forever(settings)?
-                    ""
+                    "the program that started it has ended"
                 } catch {
                     std.sys.IoError { .. } => "the folder ${settings.data} cannot be used"
                     e => "$e"
@@ -29,6 +29,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             }
         }
         std.sys.Stdio.eprintln("reader work: $problem")
+        return 1
+    }
+    if args.len() == 1 && args[0] == "serve" {
+        let problem = match reader.serve.settings() {
+            .Err(why) => why
+            .Ok(settings) => provide { std.tasks.PoolTasks } {
+                try {
+                    reader.serve.run(settings)?
+                    return 0
+                } catch {
+                    std.sys.IoError { .. } => "the port or a folder cannot be used"
+
+                    e => "$e"
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("reader serve: $problem")
         return 1
     }
     std.sys.Stdio.eprintln(usage().trim())

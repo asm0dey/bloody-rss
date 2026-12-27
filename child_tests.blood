@@ -65,3 +65,10 @@ test "a missing program is reported" {
         assert Runner.run("build/no_such_program", [], [], 1_000, 1_000) is .NotStarted { .. }
     }
 }
+
+test "the parent process is known" {
+    provide { std.sys.Host } {
+        assert std.num.parse_u64(parent())? > 1
+        assert parent() == parent()
+    }
+}

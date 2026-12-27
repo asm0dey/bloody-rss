@@ -1,0 +1,119 @@
+namespace reader.web
+
+const SECRET: str = "0123456789abcdef0123456789abcdef"
+
+@derive(sql.Row, Copy)
+struct Count { n: i64 }
+
+priv fn count(query: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.query_one<Count>(query, [])?.n }
+
+priv fn index_file() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.search.migrations() } }
+
+priv fn main_file() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
+
+priv fn site() -> reader.serve.Settings {
+    reader.serve.Settings {
+        address: http.LOOPBACK, port: 8080, url: "https://news.example", secret: SECRET, admin_group: "admins",
+        logout_url: "https://auth.example/logout", dev_user: "", static_dir: "static",
+        work: reader.work.Settings { data: "", private_hosts: [], program: "" }
+    }
+}
+
+/// The headers that the proxy adds for a signed-in user.
+priv fn signed(name: str, groups: str = "") -> str { "X-Reader-Proxy: $SECRET\r\nRemote-User: $name\r\nRemote-Name: $name Name\r\nRemote-Groups: $groups\r\n" }
+
+priv fn body(r: http.Response) -> str {
+    match r.body {
+        .Text(t) => t.clone()
+        _ => ""
+    }
+}
+
+test "only the proxy can sign someone in" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    assert http.call(.Get, "/settings", "Remote-User: sam\r\n").status == 403
+                    assert http.call(.Get, "/settings", "Remote-User: sam\r\nX-Reader-Proxy: ${SECRET}x\r\n").status == 403
+                    assert http.call(.Get, "/settings", "X-Reader-Proxy: $SECRET\r\n").status == 403
+                    assert http.call(.Get, "/settings", "X-Reader-Proxy: $SECRET\r\nRemote-User: \r\n").status == 403
+                    assert http.call(.Get, "/nothing").status == 403
+                    assert http.call(.Get, "/static/reader.css").status == 403
+                    assert count("SELECT count(*) AS n FROM users")? == 0
+                    assert http.call(.Get, "/settings", signed("sam")).status == 200
+                    assert http.call(.Get, "/settings", signed("sam")).status == 200
+                    assert count("SELECT count(*) AS n FROM users")? == 1
+                    assert http.call(.Get, "/nothing", signed("sam")).status == 404
+                }
+            }
+        }
+    }
+}
+
+test "admins are the members of one group" {
+    let s = site()
+    assert is_admin(s, "users, admins")
+    assert is_admin(s, "admins")
+    assert !is_admin(s, "notadmins,admins2")
+    assert !is_admin(s, "")
+    s.admin_group = ""
+    assert !is_admin(s, "")
+}
+
+test "every page has the safety headers" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    for r in [http.call(.Get, "/settings", signed("sam")), http.call(.Get, "/nothing", signed("sam")), http.call(.Get, "/settings")] {
+                        assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'; script-src 'self';")
+                        assert r.header("Referrer-Policy") == .Some("same-origin")
+                        assert r.header("X-Content-Type-Options") == .Some("nosniff")
+                        assert r.header("Cache-Control") == .Some("no-store")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "files of the site are served and nothing else" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    let r = http.call(.Get, "/static/reader.css?v=1", signed("sam"))
+                    assert r.status == 200
+                    assert r.header("Cache-Control") == .Some("public, max-age=31536000, immutable")
+                    assert http.call(.Get, "/static/../store.blood", signed("sam")).status == 404
+                    assert http.call(.Get, "/static/%2e%2e/store.blood", signed("sam")).status == 404
+                    assert http.call(.Get, "/static/", signed("sam")).status == 404
+                }
+            }
+        }
+    }
+}
+
+test "the health page needs no sign-in" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    assert http.call(.Get, "/healthz").status == 503
+                    let now = reader.work.now()
+                    reader.store.heartbeat(now - 100)?
+                    let r = http.call(.Get, "/healthz")
+                    assert r.status == 200
+                    assert body(r).starts_with("{\"database\":\"ok\",\"worker_age_seconds\":10")
+                    reader.store.heartbeat(now - 1_900)?
+                    assert http.call(.Get, "/healthz").status == 503
+                    sql.exec_script("DROP TABLE worker")?
+                    let broken = http.call(.Get, "/healthz")
+                    assert broken.status == 503
+                    assert body(broken).contains("\"database\":\"failed\"")
+                }
+            }
+        }
+    }
+}

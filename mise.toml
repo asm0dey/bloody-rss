@@ -9,3 +9,8 @@ run = "mkdir -p build && blood build reader.testdata.bad_child.main -o build/bad
 
 [tasks.build]
 run = "mkdir -p build && blood build reader.main --release -o build/reader"
+
+[tasks.dev]
+depends = ["build"]
+run = "build/reader serve"
+env = { READER_DEV_USER = "dev", READER_URL = "http://localhost:8080", READER_DATA = "build/dev" }

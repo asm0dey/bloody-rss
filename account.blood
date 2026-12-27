@@ -1,0 +1,34 @@
+/// Who is using the site. Authelia signs people in; this keeps their account.
+namespace reader.account
+
+const HOUR: i64 = 3_600
+
+/// `theme` is `system`, `light` or `dark`.
+@derive(std.Json)
+pub struct Preferences { theme: str = "system", oldest_first: bool = false, read_on_scroll: bool = false }
+
+pub struct User { id: i64, name: str, display_name: str, admin: bool, preferences: Preferences }
+
+@derive(sql.Row)
+struct Stored { id: i64, display_name: str, preferences: str, last_visit: i64 }
+
+/// The account of a signed-in person. The first visit creates it.
+pub fn visit(name: str, display_name: str, admin: bool, now: i64) -> User needs { sql.Db } fails { sql.Error } {
+    let known = stored(name)?
+    if known is .Some(u) && u.display_name == display_name && now - u.last_visit < HOUR { return user(u, name, admin) }
+    let _ = sql"INSERT INTO users(name, display_name, last_visit) VALUES($name, $display_name, $now)
+        ON CONFLICT(name) DO UPDATE SET display_name = excluded.display_name, last_visit = excluded.last_visit".exec()?
+    match stored(name)? {
+        .Some(u) => user(u, name, admin)
+        .None => fail sql.Error.NotFound
+    }
+}
+
+priv fn stored(name: str) -> Option<Stored> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, display_name, preferences, last_visit FROM users WHERE name = $name".query_opt<Stored>()?
+}
+
+priv fn user(u: Stored, name: str, admin: bool) -> User {
+    let preferences = (try std.json.decode<Preferences>(u.preferences)).ok() ?? Preferences {}
+    User { id: u.id, name: name.clone(), display_name: u.display_name.clone(), admin, preferences }
+}

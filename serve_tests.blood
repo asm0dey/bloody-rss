@@ -1,0 +1,78 @@
+namespace reader.serve
+
+const SECRET: str = "0123456789abcdef0123456789abcdef"
+
+priv fn why() -> str needs { std.sys.Env } {
+    match settings() {
+        .Ok(_) => ""
+        .Err(why) => why
+    }
+}
+
+priv fn complete() needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("READER_DATA", "/data")
+    std.sys.Env.Test.set("READER_URL", "https://news.example")
+    std.sys.Env.Test.set("READER_PROXY_SECRET", SECRET)
+}
+
+test "settings have defaults" {
+    provide { std.sys.Env.Test } {
+        complete()
+        let .Ok(s) = settings() else {
+            assert false
+            return
+        }
+        assert s.address == http.LOOPBACK
+        assert s.port == 8080
+        assert s.url == "https://news.example"
+        assert s.admin_group == "admins"
+        assert s.logout_url == ""
+        assert s.static_dir == "static"
+        assert s.dev_user == ""
+        assert s.work.data == "/data"
+    }
+}
+
+test "every wrong setting is named, without its secret" {
+    provide { std.sys.Env.Test } {
+        assert why().contains("READER_DATA")
+        std.sys.Env.Test.set("READER_DATA", "/data")
+        assert why().contains("READER_URL")
+        for bad in ["news.example", "ftp://news.example", "https://", "https://news.example/reader", "https://a b", "https://a\"b"] {
+            std.sys.Env.Test.set("READER_URL", bad)
+            assert why().contains("READER_URL")
+        }
+        std.sys.Env.Test.set("READER_URL", "https://News.example/")
+        assert why().contains("READER_PROXY_SECRET")
+        std.sys.Env.Test.set("READER_PROXY_SECRET", "short-secret")
+        assert why().contains("READER_PROXY_SECRET")
+        assert !why().contains("short-secret")
+        std.sys.Env.Test.set("READER_PROXY_SECRET", SECRET)
+        for bad in ["8080", "localhost:8080", "127.0.0.1:", "127.0.0.1:99999", "127.0.0.1:0", "[::1]:8080"] {
+            std.sys.Env.Test.set("READER_LISTEN", bad)
+            assert why().contains("READER_LISTEN")
+        }
+        std.sys.Env.Test.set("READER_LISTEN", "0.0.0.0:80")
+        std.sys.Env.Test.set("READER_LOGOUT_URL", "javascript:alert(1)")
+        assert why().contains("READER_LOGOUT_URL")
+        std.sys.Env.Test.set("READER_LOGOUT_URL", "https://auth.example/logout")
+        let .Ok(s) = settings() else {
+            assert false
+            return
+        }
+        assert s.url == "https://news.example"
+        assert s.address == 0
+        assert s.port == 80
+    }
+}
+
+test "a fixed user needs no secret but never listens to others" {
+    provide { std.sys.Env.Test } {
+        complete()
+        std.sys.Env.Test.unset("READER_PROXY_SECRET")
+        std.sys.Env.Test.set("READER_DEV_USER", "dev")
+        assert why() == ""
+        std.sys.Env.Test.set("READER_LISTEN", "0.0.0.0:8080")
+        assert why().contains("READER_DEV_USER")
+    }
+}

@@ -1,0 +1,79 @@
+/// Answers requests: checks who is asking, reads or changes the data, and picks the page.
+namespace reader.web
+
+const POLICY: str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src https:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+/// A round can take minutes when many sites are slow.
+const WORKER_LATE: i64 = 1_800
+
+const HEALTH: u32 = 1
+const STATIC: u32 = 2
+const SETTINGS: u32 = 3
+
+pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/healthz", HEALTH)?
+        b.add(.Get, "/static/*path", STATIC)?
+        b.add(.Get, "/settings", SETTINGS)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id == HEALTH { return health() }
+        if !from_proxy(req, settings) { return sentence(403, "This site only opens through its sign-in page.") }
+        let name = if settings.dev_user.is_empty() { req.header("Remote-User") ?? "" } else { settings.dev_user.clone() }
+        if name.trim().is_empty() { return sentence(403, "You are not signed in.") }
+        if http.unmatched_response(req) is .Some(answer) {
+            return if answer.status == 404 { sentence(404, "There is no page at this address.") } else { answer }
+        }
+        if req.route_id == STATIC { return file(req, settings.static_dir) }
+        try {
+            let admin = !settings.dev_user.is_empty() || is_admin(settings, req.header("Remote-Groups") ?? "")
+            let user = reader.account.visit(name, req.header("Remote-Name") ?? "", admin, reader.work.now())?
+            answer(req, user)?
+        } catch { e => failure(e) }
+    }
+}
+
+priv fn answer(req: http.Request, user: reader.account.User) -> http.Response needs { sql.Db } fails { sql.Error } {
+    page(200, html"<!DOCTYPE html><title>Reader</title><p>${user.display_name}</p>")
+}
+
+/// The proxy adds a secret, because anybody who reaches this server could send `Remote-User`.
+priv fn from_proxy(req: http.Request, settings: reader.serve.Settings) -> bool {
+    if !settings.dev_user.is_empty() { return true }
+    std.crypto.ct_eq(std.bytes.of_str(req.header("X-Reader-Proxy") ?? ""), std.bytes.of_str(settings.secret))
+}
+
+priv fn is_admin(settings: reader.serve.Settings, groups: str) -> bool {
+    !settings.admin_group.is_empty() && groups.split(",").any({ g => g.trim() == settings.admin_group })
+}
+
+priv fn page(status: u16, move content: html.Html) -> http.Response {
+    http.Response.html(status, move content)
+        .with_header("Content-Security-Policy", POLICY)
+        .with_header("Referrer-Policy", "same-origin")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn sentence(status: u16, text: str) -> http.Response { page(status, html"<!DOCTYPE html><title>Reader</title><p>$text</p>") }
+
+priv fn failure(e: sql.Error) -> http.Response needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("reader serve: database: $e")
+    match e {
+        .Busy | .Timeout => sentence(503, "Reader is busy. Try again in a moment.")
+        _ => sentence(500, "Something went wrong in Reader. The log says more.")
+    }
+}
+
+priv fn file(req: http.Request, folder: str) -> http.Response needs { std.sys.Fs } {
+    let r = http.serve_file(std.path.OsPath.from_str(folder), req.param(0) ?? "", req, http.FileOptions { cache_control: .Some("public, max-age=31536000, immutable") })
+    if r.status == 404 { sentence(404, "There is no file at this address.") } else { r }
+}
+
+/// For the monitoring of the server, so it says nothing about users.
+priv fn health() -> http.Response needs { sql.Db, std.sys.Clock } {
+    match try reader.store.worker_age(reader.work.now()) {
+        .Ok(age) => http.Response.text(if age < WORKER_LATE { 200 } else { 503 }, "{\"database\":\"ok\",\"worker_age_seconds\":$age}\n")
+        .Err(_) => http.Response.text(503, "{\"database\":\"failed\"}\n")
+    }
+}
