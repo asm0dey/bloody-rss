@@ -1,5 +1,5 @@
 """Fills the Miniflux of run.sh, imports from it, and compares both sides. Prints what differs, or "same"."""
-import base64, email.utils, functools, http.server, json, sqlite3, sys, threading, time, urllib.parse, urllib.request
+import base64, email.utils, functools, http.server, json, os, sqlite3, sys, threading, time, urllib.parse, urllib.request
 from collections import Counter
 
 FEEDS, M, R = "build/miniflux/feeds", "http://127.0.0.1:8097", "http://localhost:8094"
@@ -44,13 +44,19 @@ def wait(query, seconds=60):
         time.sleep(0.2)
     sys.exit(f"nothing after {seconds} s: {query}\n{rows('SELECT state, why, done, total, problems FROM imports')}")
 
-quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
-threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8096), functools.partial(quiet, directory=FEEDS)).serve_forever, daemon=True).start()
+SECRET = "geheim-5e1f"
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        if self.path == "/password.xml" and self.headers.get("Authorization") != "Basic " + base64.b64encode(f"u:{SECRET}".encode()).decode():
+            self.send_response(401); self.send_header("WWW-Authenticate", "Basic realm=x"); self.send_header("Content-Length", "0"); return self.end_headers()
+        super().do_GET()
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8096), functools.partial(Quiet, directory=FEEDS)).serve_forever, daemon=True).start()
 for n in NAMES: feed(n)
 folders = {n: api("POST", "categories", {"title": n})["id"] for n in ("Life & <b>", "Работа")}
 ids = {}
 for k, n in enumerate(NAMES):
-    more = {"password": {"username": "u", "password": "p"}, "rules": {"blocklist_rules": "nothing-like-this"}}.get(n, {})
+    more = {"password": {"username": "u", "password": SECRET}, "rules": {"blocklist_rules": "nothing-like-this"}}.get(n, {})
     ids[n] = api("POST", "feeds", {"feed_url": f"http://127.0.0.1:8096/{n}.xml", "category_id": list(folders.values())[k % 2], **more})["feed_id"]
 api("PUT", f"feeds/{ids['atom']}", {"title": "My own name", "crawler": True})
 
@@ -66,7 +72,7 @@ for k, e in enumerate(there()):
     if k % 25 == 0: api("PUT", f"entries/{e['id']}/star")
 entries = there()
 key = api("POST", "api-keys", {"description": "trial"})["token"]
-followed = {f"http://127.0.0.1:8096/{n}.xml" for n in NAMES if n not in ("password", "rules")}
+followed = {f"http://127.0.0.1:8096/{n}.xml" for n in NAMES if n != "rules"}
 
 def differences(new=()):
     """Titles within each feed, so both sides count alike whatever their keys are."""
@@ -104,13 +110,13 @@ begin = time.time()
 feed("late", 2)
 bring()
 print(f"{len(entries)} articles from Miniflux in {time.time() - begin:.1f} s; {rows('SELECT feeds, folders, total, done, lost, skipped, problems FROM imports')}")
-wait("SELECT count(*) = 5 FROM feeds WHERE checked_at > 0")
+wait("SELECT count(*) = 6 FROM feeds WHERE checked_at > 0")
 new = [("http://127.0.0.1:8096/late.xml", f"late {i}") for i in (131, 132)]
 report("after the import and the first fetch", differences(new))
 sent = json.dumps(entries)
 bring()
 report("after a second import", differences(new))
 report("Miniflux is as before", [] if json.dumps(there()) == sent else ["something changed in Miniflux"])
-log = open("build/miniflux/reader.log").read()
-report("the key is in no file", [f for f, text in (("log", log), ("database", open("build/miniflux/data/reader.db", "rb").read().decode("latin1"))) if key in text])
+files = ["build/miniflux/reader.log"] + [f"build/miniflux/data/{f}" for f in os.listdir("build/miniflux/data")]
+report("the key and the password are in no file", [f for f in files if any(s.encode() in open(f, "rb").read() for s in (key, SECRET, base64.b64encode(f"u:{SECRET}".encode()).decode()))])
 sys.exit(failed)

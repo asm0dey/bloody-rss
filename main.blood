@@ -24,7 +24,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.
                 try {
                     reader.import.main(n, s, settings)?
                     return 0
-                } catch { e => "$e" }
+                } catch {
+                    std.os.Errno { .. } => "no random numbers"
+                    e => "$e"
+                }
             } else { "it is started by reader serve" }
         }
         std.sys.Stdio.eprintln("reader import: $problem")

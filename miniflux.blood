@@ -16,8 +16,8 @@ const UNREADABLE: str = "Miniflux sends articles that Reader cannot read."
 pub struct Source { address: str, key: str }
 
 /// `obstacle` says why Reader cannot follow this feed, or is empty. A `failing` feed brought nothing at its last check.
-@derive(Eq, Show, std.Json)
-pub struct Feed { id: i64, url: str, title: str, folder: str, checked_at: i64, failing: bool, crawler: bool, obstacle: str }
+@derive(Eq, std.Json)
+pub struct Feed { id: i64, url: str, title: str, folder: str, checked_at: i64, failing: bool, crawler: bool, obstacle: str, login: Option<reader.secret.Login> }
 
 /// `hash` is the SHA-256 of what identifies the article in its feed.
 @derive(std.Json)
@@ -131,27 +131,37 @@ pub fn read_feeds(body: [u8]) -> Option<Vec<Feed>> {
     for i in 0..root.len() {
         let .Some(v) = root.at_view(i) else { break }
         let folder = if v.get_view("category") is .Some(c) { reader.feed.json_text(c, "title") } else { "" }
+        let (url, login) = open_url(reader.feed.json_text(v, "feed_url"))
+        let user = reader.feed.json_text(v, "username")
+        let password = reader.feed.json_text(v, "password")
+        if !user.is_empty() || !password.is_empty() { login = .Some(reader.secret.Login { user, password }) }
+        let why = obstacle(v, url, login)
         list.push(Feed {
-            id: number(v, "id"), url: open_url(reader.feed.json_text(v, "feed_url")), title: reader.feed.plain(reader.feed.json_text(v, "title")), folder: folder.trim().clone(),
-            checked_at: reader.date.parse(reader.feed.json_text(v, "checked_at")) ?? 0, failing: number(v, "parsing_error_count") > 0, crawler: yes(v, "crawler"), obstacle: obstacle(v),
+            id: number(v, "id"), url, title: reader.feed.plain(reader.feed.json_text(v, "title")), folder: folder.trim().clone(),
+            checked_at: reader.date.parse(reader.feed.json_text(v, "checked_at")) ?? 0, failing: number(v, "parsing_error_count") > 0, crawler: yes(v, "crawler"), login: if why.is_empty() { login } else { .None }, obstacle: why,
         })
     }
     .Some(list)
 }
 
-/// In Reader's usual form, and without a password.
-priv fn open_url(url: str) -> str {
-    if reader.fetch.parse_target(url) is .Some(t) { return t.url.clone() }
-    let .Ok(u) = try std.url.parse(url) else { return url.clone() }
-    if u.userinfo.is_empty() { url.clone() } else { url.replace("${u.userinfo}@", "") }
+/// The address in Reader's usual form, and the login that was in it.
+priv fn open_url(url: str) -> (str, Option<reader.secret.Login>) {
+    if reader.fetch.parse_target(url) is .Some(t) { return (t.url.clone(), .None) }
+    match reader.fetch.typed(url) {
+        .Login { address, login } => (if reader.fetch.parse_target(address) is .Some(t) { t.url.clone() } else { address.clone() }, .Some(login.clone()))
+        .Plain => (url.clone(), .None)
+        // What is before the last @ may be a password.
+        .Bad => {
+            let parts = url.split("@")
+            (parts[parts.len() - 1].clone(), .None)
+        }
+    }
 }
 
 priv fn filled(v: std.json.Value, key: str) -> bool { !reader.feed.json_text(v, key).trim().is_empty() }
 
-priv fn obstacle(v: std.json.Value) -> str {
-    let url = reader.feed.json_text(v, "feed_url")
-    let user = if (try std.url.parse(url)) is .Ok(u) { !u.userinfo.is_empty() } else { false }
-    if filled(v, "username") || filled(v, "password") || user { "needs a password" }
+priv fn obstacle(v: std.json.Value, url: str, login: Option<reader.secret.Login>) -> str {
+    if login is .Some(l) && l.user.contains(":") { "has a user name with a colon" }
     else if filled(v, "cookie") { "needs a cookie" }
     else if filled(v, "user_agent") { "needs its own User-Agent" }
     else if filled(v, "blocklist_rules") || filled(v, "keeplist_rules") || filled(v, "block_filter_entry_rules") || filled(v, "keep_filter_entry_rules") { "uses custom filter rules" }

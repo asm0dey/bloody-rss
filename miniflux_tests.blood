@@ -48,7 +48,7 @@ priv fn many(url: str) -> reader.child.Outcome {
 
 const FEEDS: str = "[{\"id\":1,\"feed_url\":\"https://a.test/f\",\"title\":\"A &amp; B\",\"checked_at\":\"2026-12-27T10:00:00+03:00\",\"crawler\":true,\"scraper_rules\":\"p\",\"rewrite_rules\":\"x\",\"urlrewrite_rules\":\"y\",\"category\":{\"id\":2,\"title\":\"News\"}},
   {\"id\":2,\"feed_url\":\"https://b.test/f\",\"title\":\"Old\",\"parsing_error_count\":2},
-  {\"id\":3,\"feed_url\":\"https://c.test/f\",\"username\":\"u\"},
+  {\"id\":3,\"feed_url\":\"https://c.test/f\",\"username\":\"u\",\"password\":\"p@ss\"},
   {\"id\":4,\"feed_url\":\"https://c.test/f\",\"cookie\":\"c\"},
   {\"id\":5,\"feed_url\":\"https://c.test/f\",\"user_agent\":\"x\"},
   {\"id\":6,\"feed_url\":\"https://c.test/f\",\"blocklist_rules\":\"x\"},
@@ -59,8 +59,11 @@ const FEEDS: str = "[{\"id\":1,\"feed_url\":\"https://a.test/f\",\"title\":\"A &
   {\"id\":11,\"feed_url\":\"https://c.test/f\",\"fetch_via_proxy\":true},
   {\"id\":12,\"feed_url\":\"https://c.test/f\",\"proxy_url\":\"http://p\"},
   {\"id\":13,\"feed_url\":\"https://c.test/f\",\"allow_self_signed_certificates\":true},
-  {\"id\":14,\"feed_url\":\"https://u:p@c.test/f\"},
-  {\"id\":15,\"feed_url\":\"ftp://c.test/f\"}]"
+  {\"id\":14,\"feed_url\":\"https://u:p%40ss@c.test/f\"},
+  {\"id\":15,\"feed_url\":\"ftp://c.test/f\"},
+  {\"id\":16,\"feed_url\":\"https://c.test/f\",\"username\":\"u:v\"},
+  {\"id\":17,\"feed_url\":\"https://c.test/f\",\"username\":\"u\",\"cookie\":\"c\"},
+  {\"id\":18,\"feed_url\":\"https://u:pp/w@c.test/f\"}]"
 
 /// The picture is https://pics.test/a.jpg?x=1&y=2, the sound https://pics.test/b.mp3.
 const ENTRIES: str = "{\"total\":1,\"entries\":[{\"id\":41,\"hash\":\"abc\",\"status\":\"unread\",\"starred\":true,\"title\":\"Tags like <b> & more\",\"url\":\"https://a.test/1\",\"author\":\"Ann\",\"published_at\":\"2026-12-27T10:00:00+03:00\",
@@ -90,19 +93,21 @@ test "feeds, and what keeps some of them from coming" {
             assert false
             return
         }
-        assert list[0] == Feed { id: 1, url: "https://a.test/f", title: "A & B", folder: "News", checked_at: 1_798_354_800, failing: false, crawler: true, obstacle: "" }
-        assert list[1] == Feed { id: 2, url: "https://b.test/f", title: "Old", folder: "", checked_at: 0, failing: true, crawler: false, obstacle: "" }
-        assert list[13].url == "https://c.test/f"
+        assert list[0] == Feed { id: 1, url: "https://a.test/f", title: "A & B", folder: "News", checked_at: 1_798_354_800, failing: false, crawler: true, obstacle: "", login: .None }
+        assert list[1] == Feed { id: 2, url: "https://b.test/f", title: "Old", folder: "", checked_at: 0, failing: true, crawler: false, obstacle: "", login: .None }
+        for i in [2u64, 13] { assert list[i].url == "https://c.test/f" && list[i].login == .Some(reader.secret.Login { user: "u", password: "p@ss" }) }
+        for f in list[3..13] { assert f.login is .None }
+        assert !list[17].url.contains("pp")
         let rules = "uses custom filter rules"
         let proxy = "needs a proxy"
-        assert std.text.join(list.map({ f => f.obstacle.clone() }), ", ") == ", , needs a password, needs a cookie, needs its own User-Agent, $rules, $rules, $rules, $rules, is turned off in Miniflux, $proxy, $proxy, has a certificate that cannot be checked, needs a password, has an address that Reader cannot use"
+        assert std.text.join(list.map({ f => f.obstacle.clone() }), ", ") == ", , , needs a cookie, needs its own User-Agent, $rules, $rules, $rules, $rules, is turned off in Miniflux, $proxy, $proxy, has a certificate that cannot be checked, , has an address that Reader cannot use, has a user name with a colon, needs a cookie, has an address that Reader cannot use"
     }
 }
 
 test "the address of Miniflux, as people type it" {
     provide { std.sys.Dns.Memory, Site } {
         names()
-        for good in ["flux.test", " https://flux.test/ ", "https://FLUX.test", "https://sub.test/miniflux/", "sub.test/miniflux"] { assert said(good) == "15 feeds" }
+        for good in ["flux.test", " https://flux.test/ ", "https://FLUX.test", "https://sub.test/miniflux/", "sub.test/miniflux"] { assert said(good) == "18 feeds" }
         assert said("") == "This is not a web address."
         assert said("ftp://flux.test") == "This is not a web address."
         assert said("https://strict.test") == "Miniflux does not know this API key."

@@ -31,6 +31,9 @@ pub struct Import { id: i64, user_id: i64, address: str, state: str, feeds: i64,
 struct Number { n: i64 }
 
 @derive(sql.Row)
+struct Own { login: str }
+
+@derive(sql.Row)
 struct State { state: str }
 
 pub fn is_open(state: str) -> bool { state == "checking" || state == "review" || state == "running" || state == "stopping" }
@@ -66,14 +69,14 @@ pub fn abandon(id: i64, state: str, why: str) needs { sql.Db } fails { sql.Error
 }
 
 /// `reader import ID`.
-pub fn main(id: i64, source: reader.miniflux.Source, settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
+pub fn main(id: i64, source: reader.miniflux.Source, settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live(reader.child.environment()) } {
         let _ = sql.migrate(reader.store.migrations())?
         run(id, source, settings)?
     }
 }
 
-pub fn run(id: i64, source: reader.miniflux.Source, settings: reader.work.Settings) needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
+pub fn run(id: i64, source: reader.miniflux.Source, settings: reader.work.Settings) needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let feeds = match reader.miniflux.feeds(source, settings) {
         .Ok(list) => list
         .Err(why) => return abandon(id, "failed", why)?
@@ -107,7 +110,7 @@ pub fn run(id: i64, source: reader.miniflux.Source, settings: reader.work.Settin
             .Whole { newest } => {
                 in_a_row = 0
                 // Last, so that an import that stops halfway starts this feed again as a new one.
-                if f.obstacle.is_empty() { follow(user, f, newest)? }
+                if f.obstacle.is_empty() { follow(user, f, newest, settings.key)? }
             }
             .Stopped => return
             .Broken { why } => {
@@ -145,7 +148,7 @@ priv fn newest(before: i64, entries: [reader.miniflux.Entry], now: i64) -> i64 {
 enum Ended { Whole { newest: i64 }, Stopped, Broken { why: str } }
 
 /// All articles of one feed, or the starred ones of a feed that Reader cannot follow.
-priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.miniflux.Source, settings: reader.work.Settings) -> Ended needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
+priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.miniflux.Source, settings: reader.work.Settings) -> Ended needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let skipped = !f.obstacle.is_empty()
     let after: i64 = 0
     let last: i64 = 0
@@ -158,7 +161,7 @@ priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.min
             .Ok(b) => b
             .Err(why) => return .Broken { why }
         }
-        let feed = if skipped && batch.entries.is_empty() { 0 } else { feed_id(user, f)? }
+        let feed = if skipped && batch.entries.is_empty() { 0 } else { feed_id(user, f, settings.key)? }
         if feed > 0 { reader.store.bring(user, feed, batch.entries, f.crawler, !skipped, reader.work.now())? }
         let _ = sql"UPDATE imports SET done = done + ${(batch.entries.len() + batch.lost).to_i64()}, lost = lost + ${batch.lost.to_i64()} WHERE id = $id".exec()?
         last = newest(last, batch.entries, reader.work.now())
@@ -168,15 +171,23 @@ priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.min
     .Whole { newest: last }
 }
 
-priv fn feed_id(user: i64, f: reader.miniflux.Feed) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql.tx_write { mut tx: sql.Tx => reader.store.feed_row(mut tx, user, f.url, f.title, "")? }?
+/// With a password it is the user's own copy. A password that is there already stays: it may be newer than the one in Miniflux.
+priv fn feed_id(user: i64, f: reader.miniflux.Feed, key: reader.secret.Key) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let sealed = ""
+    if f.login is .Some(login) {
+        let origin = reader.fetch.origin(f.url)
+        let own = sql"SELECT login FROM feeds WHERE url = ${f.url} AND owner = $user".query_opt<Own>()?.map({ move o => o.login.clone() }) ?? ""
+        if reader.secret.open_login(key, user, origin, own) is .None { sealed = reader.secret.seal_login(key, user, origin, login)? }
+    }
+    sql.tx_write { mut tx: sql.Tx => reader.store.feed_row(mut tx, user, f.url, f.title, sealed)? }?
 }
 
 /// Subscribes as in Miniflux. A subscription that is there already stays as it is.
-priv fn follow(user: i64, f: reader.miniflux.Feed, newest: i64) needs { sql.Db } fails { sql.Error } {
-    let feed = feed_id(user, f)?
+priv fn follow(user: i64, f: reader.miniflux.Feed, newest: i64, key: reader.secret.Key) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let feed = feed_id(user, f, key)?
     let folder = if f.folder.is_empty() { 0 } else { reader.library.folder_named(user, f.folder)? ?? 0 }
     sql.tx_write { mut tx: sql.Tx =>
+        if f.login is .Some(_) { reader.library.leave_shared(mut tx, user, f.url)? }
         // What Miniflux has seen is not new. A failing feed was last seen when its newest article came.
         let seen = if f.failing && newest > 0 { newest + 1 } else { f.checked_at }
         let new = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id, folder_id, title, read_before, full_articles)
