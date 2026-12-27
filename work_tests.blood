@@ -257,5 +257,9 @@ test "no page is asked for when the time is over" {
         let known: Set<str> = Set.new()
         known.insert("old")
         assert pages(items, known, std.perf.now_ns() + 9_000_000_000, here()).is_empty()
+        // Imported, with its page.
+        let imported: Set<str> = Set.new()
+        imported.insert("miniflux:8254c329a92850f6d539dd376f4816ee2764517da5e0235514af433164480d7a")
+        assert pages(items, imported, std.perf.now_ns() + 9_000_000_000, here()).is_empty()
     }
 }

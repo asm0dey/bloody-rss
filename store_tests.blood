@@ -268,3 +268,117 @@ test "old lookups are deleted" {
         assert text("SELECT group_concat(address) AS t FROM lookups")? == "new"
     }
 }
+
+/// As Miniflux sends the article with this id in its feed.
+priv fn entry(id: str, title: str, published: i64, unread: bool, starred: bool) -> reader.miniflux.Entry {
+    let hash = sha(id)
+    let i = item(id, title, .Some(published))
+    i.key = "miniflux:$hash"
+    reader.miniflux.Entry { hash, unread, starred, item: i }
+}
+
+/// Every article: its title, `u` for each unread mark and `s` for each star of user 1.
+priv fn marks() -> str needs { sql.Db } fails { sql.Error } {
+    text("SELECT coalesce(group_concat(m, ' '), '') AS t FROM (SELECT e.title || CASE WHEN EXISTS(SELECT 1 FROM unread u WHERE u.user_id = 1 AND u.entry_id = e.id) THEN 'u' ELSE '' END || CASE WHEN EXISTS(SELECT 1 FROM starred s WHERE s.user_id = 1 AND s.entry_id = e.id) THEN 's' ELSE '' END AS m FROM entries e ORDER BY e.published, e.id)")?
+}
+
+test "imported articles arrive with their marks, once" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a'), (2, 'b')")?
+        let batch: Vec<reader.miniflux.Entry> = [entry("a", "A", NOW - 30, false, true), entry("b", "B", NOW - 20, true, false), entry("c", "C", NOW - 10, true, true), entry("c", "C", NOW - 10, true, true)]
+        for _ in 0..2 {
+            bring(1, 1, batch, false, true, NOW)?
+            assert marks()? == "As Bu Cus"
+            assert count("SELECT count(*) + (SELECT count(*) FROM entry_body) * 10 + (SELECT value FROM revision) * 100 AS n FROM entries")? == 133
+            assert count("SELECT count(*) AS n FROM entry_full")? == 0
+        }
+        assert text("SELECT html AS t FROM entry_body ORDER BY entry_id LIMIT 1")? == "<p>A</p>"
+        bring(1, 2, [entry("x", "X", NOW, true, true)], false, false, NOW)?
+        assert marks()? == "As Bu Cus Xs"
+        // Miniflux had fetched the pages.
+        bring(1, 1, batch, true, true, NOW)?
+        assert text("SELECT group_concat(state || html || minutes, ' ') AS t FROM (SELECT * FROM entry_full ORDER BY entry_id)")? == "done<p>A</p>1 done<p>B</p>1 done<p>C</p>1"
+        bring(1, 1, [], true, true, NOW)?
+    }
+}
+
+test "an import finds the articles that Reader has, and only adds to the marks" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(1, feed([item("a", "A", .Some(NOW - 40)), item("b", "B", .Some(NOW - 30)), item("c", "C", .Some(NOW - 20)), item("d", "D", .Some(NOW - 5))]), "", "", 0, NOW)?
+        sql.exec_script("DELETE FROM unread WHERE user_id = 1 AND entry_id = 2; INSERT INTO starred(user_id, entry_id, published) VALUES(1, 3, ${NOW - 20})")?
+        assert marks()? == "Au B Cus Du"
+        // D has another id there, but the same link and title.
+        let moved = entry("other", "D", NOW - 5, false, true)
+        moved.item.link = "https://e.org/d"
+        bring(1, 1, [entry("a", "A", NOW - 40, false, false), entry("b", "B", NOW - 30, true, false), entry("c", "C", NOW - 20, true, false), moved, entry("old", "Old", NOW - 50, true, false)], true, true, NOW)?
+        assert marks()? == "Oldu A B Cus Ds"
+        assert count("SELECT count(*) AS n FROM entry_full")? == 5
+        // What user 2 did not read is still unread.
+        assert count("SELECT count(*) AS n FROM unread WHERE user_id = 2")? == 4
+        assert text("SELECT group_concat(key, ' ') AS t FROM (SELECT * FROM entries WHERE id < 5 ORDER BY id)")? == "a b c d"
+    }
+}
+
+test "the feed takes over its imported articles" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a')")?
+        // `one` is known by its id, `two` only by its link, `gone` left the feed. Two articles share the id `twin`.
+        let two = entry("elsewhere", "Two", NOW - 40, true, false)
+        two.item.link = "https://e.org/two"
+        let twin = entry("twin|https://e.org/2", "Twin 2", NOW - 25, false, true)
+        twin.item.link = "https://e.org/2"
+        let first_twin = entry("twin", "Twin 1", NOW - 28, true, false)
+        first_twin.item.link = "https://e.org/1"
+        bring(1, 1, [entry("gone", "Gone", NOW - 60, true, false), entry("one", "One", NOW - 50, false, true), two, first_twin, twin], false, true, NOW)?
+        sql.exec_script("INSERT INTO subscriptions(user_id, feed_id, read_before) VALUES(1, 1, ${NOW - 20})")?
+        assert marks()? == "Goneu Ones Twou Twin 1u Twin 2s"
+        let now_first = item("https://e.org/1", "Twin 1", .Some(NOW - 28))
+        now_first.other_key = "twin"
+        now_first.link = "https://e.org/1"
+        let now_second = item("https://e.org/2", "Twin 2", .Some(NOW - 25))
+        now_second.other_key = "twin"
+        now_second.link = "https://e.org/2"
+        let items: Vec<reader.feed.Item> = [item("one", "One", .Some(NOW - 50)), item("two", "Two", .Some(NOW - 40)), now_first, now_second, item("missed", "Missed", .Some(NOW - 30)), item("new", "New", .Some(NOW - 10))]
+        for t in [NOW, NOW + 60] {
+            save(1, feed(items), "", "", 0, t)?
+            assert marks()? == "Goneu Ones Twou Missed Twin 1u Twin 2s Newu"
+            assert text("SELECT group_concat(key, ' ') AS t FROM (SELECT * FROM entries WHERE key NOT LIKE 'miniflux:%' ORDER BY published)")? == "one two missed https://e.org/1 https://e.org/2 new"
+            assert count("SELECT count(*) AS n FROM entry_body")? == 7
+        }
+    }
+}
+
+test "articles that share one link are not mixed up" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a')")?
+        let old: Vec<reader.miniflux.Entry> = std.Vec.from_fn(10, { i =>
+            let e = entry("status$i", "Status", NOW - 100 + i.to_i64(), false, i == 3)
+            e.item.link = "https://e.org/status"
+            e
+        })
+        bring(1, 1, old, false, true, NOW)?
+        sql.exec_script("INSERT INTO subscriptions(user_id, feed_id, read_before) VALUES(1, 1, ${NOW - 50})")?
+        let items: Vec<reader.feed.Item> = std.Vec.from_fn(3, { i =>
+            let n = item("status${i + 8}", "Status", .Some(NOW - 92 + i.to_i64()))
+            n.link = "https://e.org/status"
+            if i == 2 { n.published = .Some(NOW - 1) }
+            n
+        })
+        save(1, feed(items), "", "", 0, NOW)?
+        assert marks()? == "Status Status Status Statuss Status Status Status Status Status Status Statusu"
+    }
+}
+
+test "a feed with many imported articles is saved quickly" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a')")?
+        for part in 0..50 { bring(1, 1, std.Vec.from_fn(100, { i => entry("k${part * 100 + i}", "T", NOW - 9000, false, false) }), false, true, NOW)? }
+        let items: Vec<reader.feed.Item> = std.Vec.from_fn(500, { i => item("k$i", "T", .Some(NOW - 9000)) })
+        let from = std.perf.now_ns()
+        save(1, feed(items), "", "", 0, NOW)?
+        assert std.perf.now_ns() - from < 1_000_000_000
+        assert count("SELECT count(*) AS n FROM entries")? == 5000
+        assert count("SELECT count(*) AS n FROM entries WHERE key LIKE 'miniflux:%'")? == 4500
+    }
+}

@@ -138,7 +138,7 @@ priv fn pages(items: [reader.feed.Item], known: Set<str>, until: u64, settings: 
     let full: Vec<reader.store.Full> = []
     for i in items {
         if full.len() == PAGES || std.perf.now_ns() >= until { break }
-        if i.link.is_empty() || known.contains(i.key) || known.contains(i.other_key) { continue }
+        if i.link.is_empty() || known.contains(i.key) || known.contains(i.other_key) || known.contains(reader.store.imported_key(i.key)) { continue }
         full.push(reader.store.Full { key: i.key.clone(), page: full_article(i.link, i.text, settings) })
     }
     full

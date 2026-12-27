@@ -52,6 +52,14 @@ struct Number { n: i64 }
 @derive(sql.Row)
 struct Renamed { id: i64, key: str }
 
+/// An article to compare with.
+@derive(sql.Row)
+struct Kept { id: i64, key: str, link: str, title: str }
+
+/// What an import does with one article.
+@derive(std.Json)
+struct Mark { id: i64, unread: bool, starred: bool, html: str, minutes: u32 }
+
 @derive(std.Json)
 struct Stored { hash: str, item: reader.feed.Item }
 
@@ -76,6 +84,7 @@ pub fn due(now: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error 
 pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str, next_check: i64, now: i64, full: Vec<Full> = []) needs { sql.Db } fails { sql.Error } {
     let rows = std.json.encode(feed.items.map({ i => Stored { hash: fingerprint(i), item: i.clone() } }))
     sql.tx_write { mut tx: sql.Tx =>
+        adopt(mut tx, feed_id, feed.items)?
         let renamed = tx.query_as<Renamed>(sql"WITH j(key, other, link) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.item.other_key', value ->> '$$.item.link' FROM json_each($rows))
             SELECT e.id, j.key FROM j JOIN entries e ON e.feed_id = $feed_id AND e.key = j.other AND e.link = j.link
             WHERE j.other <> '' AND j.key NOT IN (SELECT key FROM entries WHERE feed_id = $feed_id)")?
@@ -118,6 +127,123 @@ pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str,
             // Articles that were in the last version and are not in this one have been seen until now.
             let _ = tx.exec(sql"UPDATE entries SET last_seen = $now - 1 WHERE feed_id = $feed_id AND last_seen < $now AND last_seen >= (SELECT body_at FROM feeds WHERE id = $feed_id)")?
             let _ = tx.exec(sql"UPDATE feeds SET title = ${feed.title}, link = ${feed.link}, etag = $etag, last_modified = $last_modified, next_check = $next_check, ttl_minutes = ${feed.ttl_minutes}, body_at = $now, checked_at = $now, updated_at = $now, errors = 0, last_error = '' WHERE id = $feed_id")?
+        }
+    }?
+}
+
+priv fn sha(s: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(s))
+    std.enc.hex_32(h.finish())
+}
+
+/// The key of an imported article until its feed brings it. Miniflux keeps only the SHA-256 of an article's id.
+pub fn imported_key(id: str) -> str { "miniflux:${sha(id)}" }
+
+/// Gives imported articles the keys that they have in their feed. Miniflux may know an article by its id, by its link, or by
+/// both if several share the id. Otherwise the same link and title decide, if only one article has them.
+priv fn adopt(mut tx: sql.Tx, feed_id: i64, items: [reader.feed.Item]) needs { sql.Db } fails { sql.Error } {
+    if tx.query_one<Number>(sql"SELECT EXISTS(SELECT 1 FROM entries WHERE feed_id = $feed_id AND key >= 'miniflux:' AND key < 'miniflux;') AS n")?.n == 0 { return }
+    let keys: Set<str> = Set.new()
+    let by_key: Map<str, i64> = Map.new()
+    let imported: Vec<Kept> = []
+    for k in tx.query_as<Kept>(sql"SELECT id, key, link, title FROM entries WHERE feed_id = $feed_id")? {
+        if k.key.starts_with("miniflux:") {
+            by_key.insert(k.key.clone(), k.id)
+            imported.push(k.clone())
+        } else { keys.insert(k.key.clone()) }
+    }
+    let taken: Set<i64> = Set.new()
+    let open: Vec<reader.feed.Item> = []
+    for i in items {
+        if keys.contains(i.key) || keys.contains(i.other_key) { continue }
+        let id: Option<i64> = by_key.get_cloned(imported_key("${i.other_key}|${i.link}"))
+        if id is .None { id = by_key.get_cloned(imported_key(i.key)) }
+        if id is .Some(found) && taken.insert(found) { rename(mut tx, found, i.key)? } else { open.push(i.clone()) }
+    }
+    let theirs = single(imported.filter({ k => !taken.contains(k.id) }).map({ k => (same_page(k.link, k.title), k.id) }))
+    let ours = single(open.map({ i => (same_page(i.link, i.title), 0) }))
+    for i in open {
+        let page = same_page(i.link, i.title)
+        if page.is_empty() || !ours.contains(page) { continue }
+        if theirs.get_cloned(page) is .Some(id) { rename(mut tx, id, i.key)? }
+    }
+}
+
+priv fn rename(mut tx: sql.Tx, id: i64, key: str) needs { sql.Db } fails { sql.Error } { let _ = tx.exec(sql"UPDATE entries SET key = $key WHERE id = $id")? }
+
+/// Empty without a link.
+priv fn same_page(link: str, title: str) -> str { if link.is_empty() { "" } else { "$link\n$title" } }
+
+/// The names that occur once.
+priv fn single(list: Vec<(str, i64)>) -> Map<str, i64> {
+    let once: Map<str, i64> = Map.new()
+    let more: Set<str> = Set.new()
+    for (name, id) in list {
+        if once.contains(name) { more.insert(name.clone()) }
+        once.insert(name.clone(), id)
+    }
+    for name in more.items_view() { let _ = once.remove(name) }
+    once
+}
+
+/// Adds imported articles to a feed, or finds the ones that Reader has. Marks are only added: a star stays a star, and what was
+/// read here stays read. `full`: Miniflux had fetched the whole pages. `unread`: this feed will be followed.
+pub fn bring(user: i64, feed: i64, entries: Vec<reader.miniflux.Entry>, full: bool, unread: bool, now: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        let follows = tx.query_one<Number>(sql"SELECT count(*) AS n FROM subscriptions WHERE user_id = $user AND feed_id = $feed")?.n > 0
+        let by_key: Map<str, i64> = Map.new()
+        let own: Vec<(str, i64)> = []
+        for k in tx.query_as<Kept>(sql"SELECT id, key, link, title FROM entries WHERE feed_id = $feed")? {
+            if k.key.starts_with("miniflux:") { by_key.insert(k.key.clone(), k.id) } else {
+                by_key.insert(imported_key(k.key), k.id)
+                own.push((same_page(k.link, k.title), k.id))
+            }
+        }
+        let by_page = single(own)
+        let theirs = single(entries.map({ e => (same_page(e.item.link, e.item.title), 0) }))
+        let fresh: Vec<Stored> = []
+        let seen: Set<str> = Set.new()
+        let found: Vec<(u64, i64)> = []
+        for n in 0..entries.len() {
+            let e = entries[n]
+            if !seen.insert(e.item.key.clone()) { continue }
+            let id: Option<i64> = by_key.get_cloned(e.item.key)
+            let page = same_page(e.item.link, e.item.title)
+            if id is .None && !page.is_empty() && theirs.contains(page) { id = by_page.get_cloned(page) }
+            if id is .None { fresh.push(Stored { hash: fingerprint(e.item), item: e.item.clone() }) }
+            found.push((n, id ?? 0))
+        }
+        if !fresh.is_empty() {
+            let rows = std.json.encode(fresh)
+            let _ = tx.exec(sql"UPDATE revision SET value = value + 1")?
+            let _ = tx.exec(sql"INSERT INTO entries(feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision)
+                SELECT $feed, value ->> '$$.item.key', value ->> '$$.item.link', value ->> '$$.item.title', value ->> '$$.item.author',
+                  min(coalesce(value ->> '$$.item.published', $now), $now), value ->> '$$.item.snippet', value ->> '$$.item.image', value ->> '$$.item.audio',
+                  value ->> '$$.item.minutes', value ->> '$$.hash', $now, $now, (SELECT value FROM revision)
+                FROM json_each($rows) WHERE true ORDER BY 6, json_each.key")?
+            let _ = tx.exec(sql"INSERT INTO entry_body(entry_id, html, text)
+                WITH j(key, html, text) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.item.html', value ->> '$$.item.text' FROM json_each($rows))
+                SELECT e.id, j.html, j.text FROM j JOIN entries e ON e.feed_id = $feed AND e.key = j.key")?
+            for k in tx.query_as<Renamed>(sql"SELECT id, key FROM entries WHERE feed_id = $feed AND revision = (SELECT value FROM revision)")? { by_key.insert(k.key.clone(), k.id) }
+        }
+        let marks: Vec<Mark> = []
+        for f in found {
+            let e = entries[f.0]
+            let new = f.1 == 0
+            marks.push(Mark { id: if new { by_key.get_cloned(e.item.key) ?? 0 } else { f.1 }, unread: e.unread && unread && (new || !follows), starred: e.starred, html: if full { e.item.html.clone() } else { "" }, minutes: e.item.minutes })
+        }
+        let read: Vec<i64> = []
+        for f in found { if f.1 != 0 && !entries[f.0].unread { read.push(f.1) } }
+        let _ = tx.exec(sql"DELETE FROM unread WHERE user_id = $user AND entry_id IN (SELECT value FROM json_each(${std.json.encode(read)}))")?
+        let list = std.json.encode(marks)
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO unread(user_id, entry_id, feed_id, published)
+            WITH j(id) AS MATERIALIZED (SELECT value ->> '$$.id' FROM json_each($list) WHERE value ->> '$$.unread') SELECT $user, e.id, e.feed_id, e.published FROM j JOIN entries e ON e.id = j.id")?
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO starred(user_id, entry_id, published)
+            WITH j(id) AS MATERIALIZED (SELECT value ->> '$$.id' FROM json_each($list) WHERE value ->> '$$.starred') SELECT $user, e.id, e.published FROM j JOIN entries e ON e.id = j.id")?
+        if full {
+            let _ = tx.exec(sql"INSERT INTO entry_full(entry_id, state, html, minutes, asked) SELECT value ->> '$$.id', 'done', value ->> '$$.html', value ->> '$$.minutes', $now FROM json_each($list) WHERE value ->> '$$.html' <> ''
+                ON CONFLICT(entry_id) DO UPDATE SET state = 'done', html = excluded.html, minutes = excluded.minutes, why = '' WHERE entry_full.html = ''")?
         }
     }?
 }
