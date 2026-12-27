@@ -30,8 +30,8 @@ on desktop, phone and in Capy Reader, and has switched the other two services of
 
 - The Fever and Miniflux sync protocols. Google Reader's is enough for Capy Reader. **(call)**
 - Its own passwords, login page, invites or OpenID Connect. Authelia does this job. **(call)**
-- Feeds that need a password, cookie or custom User-Agent. The Miniflux import lists any it finds. **(call)**
-- Per-site scraping rules, filter and rewrite rules, sharing to other services, AI features. **(call)**
+- Feeds that need a cookie or custom User-Agent. The Miniflux import lists any it finds. **(call)**
+- Per-site scraping rules, filter and rewrite rules, sharing to other services than Karakeep, AI features. **(call)**
 - Offline reading and push notifications: ruled out by the owner.
 - Podcasts: ruled out for version 1 by the owner, undecided for later. There is no audio player.
 - An image proxy: ruled out by the owner. Images load straight from their sites.
@@ -87,7 +87,7 @@ sanitiser), `extract` (full articles), `fetch` (curl and address rules), `web` (
 
 - `users`: Authelia username, display name, preferences.
 - `app_passwords`: user, name, hash, last used.
-- `feeds`: one row per feed address, shared by all users. Address, site link, title, ETag,
+- `feeds`: one row per feed address, shared by all users, and one more for each user who follows it with a password. Address, owner, encrypted login, site link, title, ETag,
   Last-Modified, next check, last check, last update, error count, last error.
 - `entries`: one row per article, shared. Feed, unique key within the feed, link, title, author,
   published time, snippet, first image, audio address, reading time.
@@ -99,6 +99,7 @@ sanitiser), `extract` (full articles), `fetch` (curl and address rules), `web` (
   read marks took 300 ms for the counts at 100,000 articles; with this table they take 1.2 ms.
 - `starred`: user, entry, published.
 - `imports`: imports from Miniflux with their state and numbers, never the API key.
+- `karakeep`: user, address, encrypted API key. `saved`: which articles a user sent there, and what became of it.
 - `lookups`: an address that a user typed under "Add subscription", and the feeds found there. Deleted after a day.
 - `entry_search`, in its own file: full-text index over title and plain text.
 
@@ -240,10 +241,32 @@ the generic "reader" one). Capy is GPL-3.0: we read it to learn the calls and co
 - Tests: recorded request shapes for each call, then a real Capy Reader against a test server: sign in, sync,
   read, star, add and move a feed.
 
+## Feeds with a password, and Karakeep
+
+Asked for by the owner after part 5.
+
+**Feeds with a password** (HTTP Basic):
+
+- When a site asks for a sign-in, "Add subscription" shows fields for user name and password in the same form. "Feeds and folders" has a
+  button to change them. The stored password is never shown.
+- Such a feed is a copy for one user, with its own articles. Nobody else here can read it, even with the same address.
+- The login goes only to the origin (scheme, host, port) it was entered for, also for full articles, and never to another one after a redirect.
+- An `http` address works, with a warning. Phones sync such feeds but cannot add them.
+- Unsubscribing deletes the login at once. The Miniflux import brings these feeds with their logins. OPML files never hold them.
+
+**Karakeep:**
+
+- Each user can connect one Karakeep with its address and an API key. Connecting checks both.
+- An article then has a bookmark button next to the star, with the key `b`. It sends the link and nothing else, and says whether that worked.
+- No tags, and no saving by itself when an article gets a star.
+
+**Stored secrets:** encrypted with AES-256-GCM from Blood's standard library, tied to their user and origin, with the id of the key next to each. The key is a
+setting outside the database. The owner's usual choice, Google Tink, has no version for Blood. After a change of the key, users enter their passwords again.
+
 ## Moving from Miniflux
 
 1. The user enters the Miniflux address and an API key. The key is used for the import and never stored.
-2. First it lists feeds that Reader cannot handle yet, such as those with a password or custom filter rules.
+2. First it lists feeds that Reader cannot handle yet, such as those with a cookie or custom filter rules.
    Then it brings folders, feeds, the full-article switch (Miniflux's "crawler"), and all starred, unread and read articles that Miniflux still has. A
    feed that Reader cannot handle still brings its starred articles. The read-before date of each imported subscription is the time of
    Miniflux's last check of that feed, so what Miniflux has not seen is unread and older articles from the first fetch are not. For a feed that
@@ -265,7 +288,7 @@ default. **(call)**
 - One Linux x86-64 container, built in CI and published to GHCR like the owner's other services. The first
   trial run checks that the server's CPU can run it. **(call)**
 - One data volume. Runs as a non-root user and contains `curl` and CA certificates. **(call)**
-- Settings by environment: listen address, public URL, data path, proxy secret, admin group, Authelia logout URL,
+- Settings by environment: listen address, public URL, data path, proxy secret, key for stored secrets, admin group, Authelia logout URL,
   allowed private hosts.
 - `/healthz` reports the server, the database and the age of the last worker run.
 - Backup: a daily consistent copy of the database, 7 kept, in the data volume. Blood's SQLite has no online backup,
