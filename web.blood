@@ -44,6 +44,7 @@ const CHECK: u32 = 48
 const START: u32 = 49
 const STOP: u32 = 50
 const UPLOAD: u32 = 51
+const FEED_PASSWORD: u32 = 52
 
 const MAX_FILE: u64 = 1_048_576
 /// Larger ones get a sentence too, up to this size.
@@ -84,6 +85,7 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Post, "/feed/{id}/move", FEED_MOVE)?
         b.add(.Post, "/feed/{id}/unsubscribe", FEED_LEAVE)?
         b.add(.Post, "/feed/{id}/full", FEED_FULL)?
+        b.add(.Post, "/feed/{id}/password", FEED_PASSWORD)?
         b.add(.Post, "/full", FULL)?
         b.add(.Post, "/folder/new", FOLDER_NEW)?
         b.add(.Post, "/folder/{id}/rename", FOLDER_NAME)?
@@ -127,7 +129,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     if req.route_id == HOME { return go("/all") }
     if req.route_id == APPS { return go("/settings") }
     if req.route_id == ADD { return page(200, reader.page.add(user, version, reader.library.folders(user.id)?, .Empty)) }
-    if req.route_id == LOOKUP { return looked(req, user, version)? }
+    if req.route_id == LOOKUP { return looked(req, user, version, settings.work.key)? }
     // Other people do not learn that there is such a page.
     let only_admins = req.route_id == PEOPLE || req.route_id == REMOVE || req.route_id >= CHECK && req.route_id <= STOP
     if only_admins && !user.admin { return missing(user, version, "There is no page at this address.") }
@@ -146,7 +148,14 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     }
     if req.route_id >= FEEDS && req.route_id <= PEOPLE {
         return page(200, match req.route_id {
-            FEEDS => reader.page.feeds_page(shell, reader.library.shelves(user.id)?, reader.library.folders(user.id)?)
+            FEEDS => {
+                let shelves = reader.library.shelves(user.id)?
+                let names: Map<i64, str> = Map.new()
+                for s in shelves {
+                    if s.private == 1 && reader.secret.open_login(settings.work.key, user.id, reader.fetch.origin(s.url), s.login) is .Some(l) { names.insert(s.feed_id, l.user.clone()) }
+                }
+                reader.page.feeds_page(shell, shelves, reader.library.folders(user.id)?, names)
+            }
             PEOPLE => reader.page.people_page(shell, reader.account.people()?, number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "remove")))
             _ => reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, "")
         })
@@ -156,9 +165,17 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         .Ok(form) => form
         .Err(answer) => return answer
     }
-    if req.route_id == ASK || req.route_id == SUBSCRIBE {
-        let next = if req.route_id == ASK { ask(user, form)? } else { subscribe(user, form)? }
-        return if next is .Some(path) { go(path) } else { unclear() }
+    if req.route_id == ASK { return ask(user, form, settings.work.key)? }
+    if req.route_id == SUBSCRIBE { return if subscribe(user, form)? is .Some(path) { go(path) } else { unclear() } }
+    if req.route_id == FEED_PASSWORD {
+        let feed = number(req.param(0))
+        let .Some(shelf) = reader.library.shelves(user.id)?.find({ s => s.feed_id == feed && s.private == 1 }) else { return missing(user, version, "You have no private feed at this address.") }
+        let sealed = match sealed(user.id, form_login(form), shelf.url, settings.work.key)? {
+            .Ok(s) => s
+            .Err(answer) => return answer
+        }
+        let _ = reader.library.set_login(user.id, feed, sealed, reader.work.now())?
+        return go(back(form))
     }
     if req.route_id == PREFERENCES {
         let .Some(p) = preferences(form) else { return unclear() }
@@ -239,19 +256,55 @@ priv fn preferences(form: [(str, str)]) -> Option<reader.account.Preferences> {
     .Some(reader.account.Preferences { theme, oldest_first: order == "oldest", read_on_scroll: scroll == "on" })
 }
 
-/// The page for a lookup, or `None` if the form is not complete.
-priv fn ask(user: reader.account.User, form: [(str, str)]) -> Option<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let address = field(form, "address").trim()
-    if address.is_empty() || address.len() > 2_000 { return .None }
-    .Some("/add/${reader.library.ask(user.id, address, reader.work.now())?}")
+/// Starts a lookup. The login comes from its own fields or from inside the address.
+priv fn ask(user: reader.account.User, form: [(str, str)], key: reader.secret.Key) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let address = field(form, "address").trim().clone()
+    if address.is_empty() || address.len() > 2_000 { return unclear() }
+    let login = form_login(form)
+    match reader.fetch.typed(address) {
+        .Plain => {}
+        .Login { address: rest, login: inside } => {
+            address = rest.clone()
+            login = inside.clone()
+        }
+        .Bad => return unclear()
+    }
+    let hidden = ""
+    if !login.user.is_empty() || !login.password.is_empty() {
+        hidden = match sealed(user.id, login, address, key)? {
+            .Ok(s) => s
+            .Err(answer) => return answer
+        }
+    }
+    go("/add/${reader.library.ask(user.id, address, reader.work.now(), hidden)?}")
 }
 
-priv fn looked(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn form_login(form: [(str, str)]) -> reader.secret.Login { reader.secret.Login { user: field(form, "user"), password: field(form, "password") } }
+
+/// The login, encrypted for the site of `url`.
+priv fn sealed(user: i64, login: reader.secret.Login, url: str, key: reader.secret.Key) -> Result<str, http.Response> needs { std.sys.Random } fails { std.os.Errno } {
+    let origin = reader.fetch.origin(url)
+    if origin.is_empty() || login.user.len() > 1_000 || login.password.len() > 1_000 { return .Err(unclear()) }
+    // In a request, the first colon ends the name.
+    if login.user.contains(":") { return .Err(sentence(400, "A user name cannot contain a colon.")) }
+    .Ok(reader.secret.seal_login(key, user, origin, login)?)
+}
+
+priv fn looked(req: http.Request, user: reader.account.User, version: str, key: reader.secret.Key) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let .Some(l) = reader.library.lookup(user.id, number(req.param(0)))? else { return missing(user, version, "There is no page at this address.") }
     let found: Option<Vec<reader.find.Found>> = try std.json.decode(l.found)
+    let asks = l.asks.clone()
+    // The login is gone after the first feed of a lookup was followed.
+    if l.login.is_empty() && (found ?? []).find({ f => f.private }) is .Some(f) { asks = f.url.clone() }
     let state: reader.page.Search = if l.state != "done" {
         if reader.work.now() - l.created > LOOKUP_LATE { .Failed { address: l.address.clone(), why: "This took too long. Try again." } } else { .Open { address: l.address.clone() } }
-    } else if l.why.is_empty() { .Found { address: l.address.clone(), feeds: found ?? [] } } else { .Failed { address: l.address.clone(), why: l.why.clone() } }
+    } else if !asks.is_empty() {
+        let origin = reader.fetch.origin(asks)
+        // Only the site of the lookup's own address got the login.
+        let sent: Option<reader.secret.Login> = if origin == reader.fetch.origin(l.address) { reader.secret.open_login(key, user.id, origin, l.login) } else { .None }
+        let host = if reader.fetch.parse_target(asks) is .Some(t) { t.host.clone() } else { "" }
+        .Asks { address: asks.clone(), host, user: if sent is .Some(s) { s.user.clone() } else { "" }, wrong: sent is .Some(_), plain: asks.starts_with("http://") }
+    } else if l.why.is_empty() { .Found { address: l.address.clone(), lookup: l.id, feeds: found ?? [] } } else { .Failed { address: l.address.clone(), why: l.why.clone() } }
     page(200, reader.page.add(user, version, reader.library.folders(user.id)?, state))
 }
 
@@ -263,6 +316,16 @@ priv fn subscribe(user: reader.account.User, form: [(str, str)]) -> Option<str> 
         let .Some(target) = reader.fetch.parse_target(pair.1) else { return .None }
         urls.push(target.url.clone())
     }
+    let from = number(.Some(field(form, "lookup")))
+    let locked: Vec<str> = []
+    let login = ""
+    if from != 0 && reader.library.lookup(user.id, from)? is .Some(l) {
+        let found: Option<Vec<reader.find.Found>> = try std.json.decode(l.found)
+        for f in found ?? [] { if f.private && urls.contains(f.url) { locked.push(f.url.clone()) } }
+        login = l.login.clone()
+    }
+    // Its login is used up, so the page asks for it again.
+    if !locked.is_empty() && login.is_empty() { return .Some("/add/$from") }
     let chosen = field(form, "folder")
     if urls.is_empty() || !chosen.is_empty() && chosen != "new" && number(.Some(chosen.clone())) == 0 { return .None }
     let folder: Option<i64> = if chosen == "new" {
@@ -273,7 +336,8 @@ priv fn subscribe(user: reader.account.User, form: [(str, str)]) -> Option<str> 
         known
     } else if chosen.is_empty() { .None } else { .Some(number(.Some(chosen))) }
     let feed: i64 = 0
-    for url in urls { feed = reader.library.subscribe(user.id, url, folder, reader.work.now())? }
+    for url in urls { feed = reader.library.subscribe(user.id, url, folder, reader.work.now(), "", if locked.contains(url) { login.clone() } else { "" })? }
+    if !locked.is_empty() { reader.library.forget_login(user.id, from)? }
     if urls.len() == 1 { return .Some("/feed/$feed") }
     .Some(if folder is .Some(id) { "/folder/$id" } else { "/all" })
 }

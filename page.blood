@@ -40,6 +40,7 @@ const REFRESH: str = "M20 11a8 8 0 0 0-14.5-4L3 9.5M3 4v5.5h5.5M4 13a8 8 0 0 0 1
 const STAR: str = "M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4 6.4 20.4l1.1-6.3L3 9.7l6.2-.9z"
 const GLASS: str = "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M16 16l4.5 4.5"
 const GEAR: str = "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5M8 14.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5"
+const LOCK: str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"
 const WARNING: str = "M12 4L2.8 19.5h18.4zM12 10v4.5M12 17v.2"
 
 priv fn icon(path: str) -> html.Html {
@@ -443,7 +444,9 @@ pub enum Search {
     Empty
     Open { address: str }
     Failed { address: str, why: str }
-    Found { address: str, feeds: Vec<reader.find.Found> }
+    Found { address: str, lookup: i64, feeds: Vec<reader.find.Found> }
+    /// The page at `address` wants a login. `wrong`: it refused the one of `user`. `plain`: without encryption.
+    Asks { address: str, host: str, user: str, wrong: bool, plain: bool }
 }
 
 pub fn add(user: reader.account.User, version: str, folders: Vec<reader.library.Folder>, state: Search) -> html.Html {
@@ -452,7 +455,8 @@ pub fn add(user: reader.account.User, version: str, folders: Vec<reader.library.
         .Empty => ("", cancel())
         .Open { address } => (address.clone(), html"<p role=\"status\">Looking for feeds</p>${cancel()}")
         .Failed { address, why } => (address.clone(), html"<p class=\"problem\" role=\"alert\">$why</p>${cancel()}")
-        .Found { address, feeds } => (address.clone(), choices(feeds, folders))
+        .Found { address, lookup, feeds } => (address.clone(), choices(lookup, feeds, folders))
+        .Asks { address, host, user: name, wrong, plain } => (address.clone(), sign_in(address, host, name, wrong, plain))
     }
     let focus = if state is .Empty { html.attr("autofocus", "") } else { html.attr("data-address", "") }
     document(user.preferences.theme, version, "Add subscription", head, html"<main class=\"sheet narrow\"><h1>Add subscription</h1>
@@ -462,15 +466,30 @@ $below</main>")
 
 priv fn cancel() -> html.Html { html"<div class=\"ends\"><a class=\"plain\" href=\"/all\">Cancel</a></div>" }
 
-priv fn choices(feeds: Vec<reader.find.Found>, folders: Vec<reader.library.Folder>) -> html.Html {
+const NOT_ENCRYPTED: str = "This address is not encrypted. Others on the way could read the password."
+
+priv fn sign_in(address: str, host: str, name: str, wrong: bool, plain: bool) -> html.Html {
+    let refused = if wrong { html"<p class=\"problem noted\" role=\"alert\">${icon(WARNING)}<span>The site refused this user name or password.</span></p>" } else { html"" }
+    let open = if plain { html"<p class=\"problem noted\">${icon(WARNING)}<span>$NOT_ENCRYPTED</span></p>" } else { html"" }
+    // The field to fill in now.
+    let on = html.attr("autofocus", "")
+    let off = html.attr("data-field", "")
+    html"<form method=\"post\" action=\"/add\">${hidden("address", address)}<p class=\"noted\">${icon(LOCK)}<strong>This feed needs a user name and password.</strong></p>$refused$open
+<div class=\"pair\"><div class=\"field\"><label for=\"user\">User name</label><input id=\"user\" name=\"user\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"300\" value=\"$name\" ${if wrong { off } else { on }}></div>
+<div class=\"field\"><label for=\"password\">Password</label><input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\" maxlength=\"300\" ${if wrong { on } else { off }}></div></div>
+<p class=\"soft\">Reader sends them only to $host and stores the password encrypted. Nobody else here can read this feed.</p>
+<div class=\"ends\"><a class=\"plain\" href=\"/all\">Cancel</a><button class=\"main\">Sign in to feed</button></div></form>"
+}
+
+priv fn choices(lookup: i64, feeds: Vec<reader.find.Found>, folders: Vec<reader.library.Folder>) -> html.Html {
     let rows: Vec<html.Html> = []
     for x in feeds {
         let first = if rows.is_empty() { html.attr("checked", "") } else { html.attr("data-feed", "") }
         let count = if x.articles == 1 { "1 article" } else { "${x.articles} articles" }
-        rows.push(html"<label class=\"choice\"><input type=\"checkbox\" name=\"url\" value=\"${x.url}\" $first><span class=\"grow\"><strong>${if x.title.trim().is_empty() { x.url.clone() } else { x.title.clone() }}</strong><small>$count, ${x.url}</small></span></label>")
+        rows.push(html"<label class=\"choice\"><input type=\"checkbox\" name=\"url\" value=\"${x.url}\" $first><span class=\"grow\"><strong>${if x.title.trim().is_empty() { x.url.clone() } else { x.title.clone() }}</strong><small>$count, ${if x.private { html"private to you" } else { html"${x.url}" }}</small></span></label>")
     }
     let title = if feeds.len() == 1 { "1 feed found" } else { "${feeds.len()} feeds found" }
-    html"<form method=\"post\" action=\"/subscribe\"><fieldset><legend>$title</legend>$rows</fieldset>
+    html"<form method=\"post\" action=\"/subscribe\">${hidden("lookup", "$lookup")}<fieldset><legend>$title</legend>$rows</fieldset>
 <div class=\"field\"><label for=\"folder\">Folder</label><select id=\"folder\" name=\"folder\"><option value=\"\">No folder</option>${Options { folders: folders.clone(), chosen: 0 }}<option value=\"new\">New folder</option></select></div>
 <div class=\"field new-folder\"><label for=\"new-folder\">Name of the new folder</label><input id=\"new-folder\" name=\"new_folder\" maxlength=\"200\"></div>
 <div class=\"ends\"><a class=\"plain\" href=\"/all\">Cancel</a><button class=\"main\">Subscribe</button></div></form>"
@@ -510,36 +529,45 @@ priv fn question(action: str, title: str, text: html.Html, yes: str) -> html.Htm
     edit("question", action, html"<div class=\"grow\"><strong>$title</strong><span>$text</span></div><button class=\"main\">$yes</button>")
 }
 
-pub fn feeds_page(shell: Shell, shelves: [reader.library.Shelf], folders: Vec<reader.library.Folder>) -> html.Html {
+/// `names`: the user names of private feeds, by feed.
+pub fn feeds_page(shell: Shell, shelves: [reader.library.Shelf], folders: Vec<reader.library.Folder>, names: Map<i64, str> = Map.new()) -> html.Html {
     let groups: Vec<html.Html> = []
     for d in folders {
-        let list = feed_rows(shelves, d.id, folders)
+        let list = feed_rows(shelves, d.id, folders, names)
         if list.is_empty() { list.push(html"<p class=\"hint\">Empty. Choose this folder next to a feed to move it here.</p>") }
         let rename = opener("Rename", d.name, "Cancel", name_form("Folder name", "/folder/${d.id}/rename", d.name))
         let delete = opener("Delete", d.name, "Keep it", question("/folder/${d.id}/delete", "Delete the folder ${d.name}?", html"You stay subscribed to its feeds. They move to No folder.", "Delete folder"))
         groups.push(html"<section class=\"group\"><div class=\"head\"><h2>${d.name}</h2>$rename$delete</div>$list</section>")
     }
-    let loose = feed_rows(shelves, 0, folders)
+    let loose = feed_rows(shelves, 0, folders, names)
     if !loose.is_empty() { groups.push(html"<section class=\"group\"><div class=\"head\"><h2>No folder</h2></div>$loose</section>") }
     if groups.is_empty() { groups.push(html"<p class=\"hint\">You have no feeds yet.</p>") }
     let new = opener("New folder", "", "Cancel", edit("naming", "/folder/new", html"<div class=\"field\"><label for=\"new\">Folder name</label><input id=\"new\" name=\"name\" maxlength=\"200\" required></div><button class=\"main\">Add folder</button>"))
     settings(shell, "/settings/feeds", "Feeds and folders", html"<a class=\"main\" href=\"/add\">Add subscription</a>", html"<p class=\"soft\">Full articles: Reader gets the whole text for new articles when a feed sends only a summary. Experimental: on some sites it finds too much or too little.</p><div class=\"new\">$new</div>$groups")
 }
 
-priv fn feed_rows(shelves: [reader.library.Shelf], folder: i64, folders: Vec<reader.library.Folder>) -> Vec<html.Html> {
+priv fn feed_rows(shelves: [reader.library.Shelf], folder: i64, folders: Vec<reader.library.Folder>, names: Map<i64, str>) -> Vec<html.Html> {
     let rows: Vec<html.Html> = []
-    for s in shelves { if s.folder_id == folder { rows.push(feed_row(s, folders)) } }
+    for s in shelves { if s.folder_id == folder { rows.push(feed_row(s, folders, names.get_cloned(s.feed_id) ?? "")) } }
     rows
 }
 
-priv fn feed_row(s: reader.library.Shelf, folders: Vec<reader.library.Folder>) -> html.Html {
-    let bad = if s.errors > 0 { html"<small class=\"problem\">${s.last_error}</small>" } else { html"" }
+priv fn feed_row(s: reader.library.Shelf, folders: Vec<reader.library.Folder>, name: str) -> html.Html {
+    let bad = if s.errors > 0 { html"<small class=\"problem\">${s.last_error}</small>" } else if s.private == 1 { html"<small class=\"noted\">${icon(LOCK)}Private to you</small>" } else { html"" }
     let none = if s.folder_id == 0 { html.attr("selected", "") } else { html.attr("data-none", "") }
     let to = edit("move", "/feed/${s.feed_id}/move", html"<select name=\"folder\" aria-label=\"Folder for ${s.feed}\"><option value=\"\" $none>No folder</option>${Options { folders: folders.clone(), chosen: s.folder_id }}</select><button class=\"edge unscripted\">Move</button>")
     let full = edit("flip", "/feed/${s.feed_id}/full", html"<button class=\"switch\" role=\"switch\" aria-checked=\"${if s.full == 1 { "true" } else { "false" }}\" aria-label=\"Full articles for ${s.feed}\" name=\"value\" value=\"${if s.full == 1 { "0" } else { "1" }}\"><i></i></button><span aria-hidden=\"true\">Full articles</span>")
+    let password = if s.private == 1 { opener("Password", "for ${s.feed}", "Cancel", password_form(s, name)) } else { html"" }
     let rename = opener("Rename", s.feed, "Cancel", name_form("Your name for this feed", "/feed/${s.feed_id}/rename", s.feed))
     let leave = opener("Unsubscribe", "from ${s.feed}", "Keep it", question("/feed/${s.feed_id}/unsubscribe", "Unsubscribe from ${s.feed}?", html"Its articles leave your lists. Articles you starred stay in Starred.", "Unsubscribe"))
-    html"<div class=\"feed\" id=\"feed${s.feed_id}\">${badge(s.feed_id, s.feed)}<div class=\"grow\"><strong>${s.feed}</strong><small class=\"url\">${s.url}</small>$bad</div>$to<div class=\"full\">$full</div>$rename$leave</div>"
+    html"<div class=\"feed\" id=\"feed${s.feed_id}\">${badge(s.feed_id, s.feed)}<div class=\"grow\"><strong>${s.feed}</strong><small class=\"url\">${s.url}</small>$bad</div>$to<div class=\"full\">$full</div>$password$rename$leave</div>"
+}
+
+priv fn password_form(s: reader.library.Shelf, name: str) -> html.Html {
+    let id = "${s.feed_id}"
+    let open = if s.url.starts_with("http://") { html"<p class=\"problem\">$NOT_ENCRYPTED</p>" } else { html"" }
+    edit("naming", "/feed/$id/password", html"<div class=\"field\"><label for=\"user$id\">User name</label><input id=\"user$id\" name=\"user\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"300\" value=\"$name\"></div>
+<div class=\"field\"><label for=\"password$id\">New password</label><input id=\"password$id\" name=\"password\" type=\"password\" autocomplete=\"new-password\" maxlength=\"300\" required></div><button class=\"main\">Save password</button>$open<p class=\"soft\">Reader never shows the stored password.</p>")
 }
 
 /// Every button sends all preferences, with its own one changed.

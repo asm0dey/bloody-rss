@@ -11,11 +11,13 @@ priv fn index_file() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { mi
 
 priv fn main_file() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
 
+priv fn key() -> reader.secret.Key { reader.secret.key("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") ?? reader.secret.Key { id: "", bytes: [] } }
+
 priv fn site() -> reader.serve.Settings {
     reader.serve.Settings {
         address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: SECRET, admin_group: "admins",
         logout_url: "https://auth.example/logout", dev_user: "", static_dir: "static",
-        work: reader.work.Settings { data: "", private_hosts: [], program: "", key: reader.secret.Key { id: "", bytes: [] } }
+        work: reader.work.Settings { data: "", private_hosts: [], program: "", key: key() }
     }
 }
 
@@ -758,6 +760,171 @@ test "feeds as a file" {
                     assert mine.status == 200 && (mine.header("Content-Disposition") ?? "").contains("attachment") && (mine.header("Content-Type") ?? "").contains("opml")
                     assert body(mine).contains("A &amp; B") && body(mine).contains("https://c.test/")
                     assert !body(http.call(.Get, "/feeds.opml", signed("ann"))).contains("xmlUrl")
+                }
+            }
+        }
+    }
+}
+
+const CLUB: str = "https://club.test/feed"
+
+/// What `reader find` writes for a page that wants a login.
+priv fn asks(id: i64, url: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE lookups SET state = 'done', asks = $url, why = 'This feed needs a user name and password.' WHERE id = $id".exec()?
+}
+
+priv fn finds(id: i64, found: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE lookups SET state = 'done', found = $found WHERE id = $id".exec()?
+}
+
+@derive(sql.Row)
+struct Sealed { login: str }
+
+/// The login of a row, if it is sealed for this user and the site club.test.
+priv fn opened(query: str, user: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let .Some(l) = reader.secret.open_login(key(), user, "https://club.test:443", sql.query_one<Sealed>(query, [])?.login) else { return "" }
+    "${l.user} ${l.password}"
+}
+
+const PRIVATE: str = "[{\"url\":\"https://club.test/feed\",\"title\":\"Club\",\"articles\":20,\"private\":true},{\"url\":\"https://free.test/feed\",\"title\":\"Free\",\"articles\":1,\"private\":false}]"
+
+test "adding a feed with a password" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    let form = "$ann$ORIGIN"
+                    let _ = http.call(.Post, "/add", form, "address=moved.test")
+                    asks(1, CLUB)?
+                    let page = body(http.call(.Get, "/add/1", ann))
+                    assert page.contains("This feed needs a user name and password.") && page.contains("Reader sends them only to club.test and stores the password encrypted. Nobody else here can read this feed.")
+                    assert page.contains("name=\"address\" value=\"$CLUB\"") && page.contains("Sign in to feed") && page.contains("autocomplete=\"new-password\"")
+                    assert !page.contains("refused") && !page.contains("not encrypted")
+                    // The login is for the page that asked.
+                    let send = "address=$CLUB&user=sam&password=p%40ss"
+                    assert http.call(.Post, "/add", form, send).header("Location") == .Some("/add/2")
+                    assert opened("SELECT login FROM lookups WHERE id = 2 AND address = '$CLUB'", 1)? == "sam p@ss"
+                    asks(2, CLUB)?
+                    let wrong = body(http.call(.Get, "/add/2", ann))
+                    assert wrong.contains("The site refused this user name or password.") && wrong.contains("value=\"sam\"") && !wrong.contains("p@ss")
+                    // Another site that asks did not refuse anything.
+                    asks(2, "http://else.test/feed")?
+                    let other = body(http.call(.Get, "/add/2", ann))
+                    assert !other.contains("refused") && !other.contains("value=\"sam\"") && other.contains("only to else.test")
+                    assert other.contains("This address is not encrypted. Others on the way could read the password.")
+                    assert http.call(.Post, "/add", form, send).header("Location") == .Some("/add/3")
+                    finds(3, PRIVATE)?
+                    let found = body(http.call(.Get, "/add/3", ann))
+                    assert found.contains("20 articles, private to you") && found.contains("1 article,") && found.contains("name=\"lookup\" value=\"3\"") && !found.contains("p@ss")
+                    let r = http.call(.Post, "/subscribe", form, "lookup=3&url=$CLUB&url=https://free.test/feed&folder=")
+                    assert r.header("Location") == .Some("/all")
+                    assert opened("SELECT login FROM feeds WHERE url = '$CLUB' AND owner = 1", 1)? == "sam p@ss"
+                    assert count("SELECT count(*) AS n FROM feeds WHERE url = 'https://free.test/feed' AND owner = 0 AND login = ''")? == 1
+                    assert count("SELECT count(*) AS n FROM lookups WHERE id = 3 AND login = ''")? == 1
+                    // The login of this lookup is used up. A second try asks for it again instead of following a copy that cannot work.
+                    let _ = http.call(.Post, "/feed/${count("SELECT id AS n FROM feeds WHERE url = '$CLUB'")?}/unsubscribe", form, "")
+                    assert http.call(.Post, "/subscribe", form, "lookup=3&url=$CLUB&folder=").header("Location") == .Some("/add/3")
+                    assert body(http.call(.Get, "/add/3", ann)).contains("Sign in to feed")
+                    assert count("SELECT count(*) AS n FROM feeds WHERE url = '$CLUB' AND login <> ''")? == 0
+                }
+            }
+        }
+    }
+}
+
+test "forged forms get no login" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    let form = "${signed("ann")}$ORIGIN"
+                    let bo = "${signed("bo")}$ORIGIN"
+                    let _ = http.call(.Get, "/all", signed("bo"))
+                    let _ = http.call(.Post, "/add", form, "address=$CLUB&user=sam&password=pw")
+                    finds(1, PRIVATE)?
+                    // The lookup of somebody else, and addresses that it did not find or that are not private.
+                    let _ = http.call(.Post, "/subscribe", bo, "lookup=1&url=$CLUB")
+                    let _ = http.call(.Post, "/subscribe", form, "lookup=1&url=https://club.test/other")
+                    let _ = http.call(.Post, "/subscribe", form, "lookup=1&url=https://evil.test/")
+                    assert count("SELECT count(*) AS n FROM feeds WHERE owner <> 0 OR login <> ''")? == 0
+                    let shared = count("SELECT id AS n FROM feeds WHERE url = '$CLUB'")?
+                    let _ = http.call(.Post, "/add", form, "address=$CLUB&user=sam&password=pw")
+                    finds(2, PRIVATE)?
+                    let _ = http.call(.Post, "/subscribe", form, "lookup=2&url=$CLUB")
+                    let own = count("SELECT id AS n FROM feeds WHERE url = '$CLUB' AND owner = 1")?
+                    for c in [(form.clone(), shared), (form.clone(), 99i64), (bo.clone(), own), (bo.clone(), shared)] {
+                        assert http.call(.Post, "/feed/${c.1}/password", c.0, "user=eve&password=x").status == 404
+                    }
+                    for path in ["/feed/$own/password", "/add", "/subscribe"] {
+                        assert http.call(.Post, path, signed("ann"), "address=$CLUB&user=eve&password=x&url=$CLUB&lookup=2").status == 403
+                    }
+                    assert opened("SELECT login FROM feeds WHERE id = $own", 1)? == "sam pw"
+                    assert count("SELECT count(*) AS n FROM feeds WHERE login <> ''")? == 1
+                    for user in ["sa%3Am", "sam%3A"] {
+                        for c in [("/add", "address=$CLUB&"), ("/feed/$own/password", "")] {
+                            let r = http.call(.Post, c.0, form, "${c.1}user=$user&password=x")
+                            assert r.status == 400 && body(r).contains("A user name cannot contain a colon.")
+                        }
+                    }
+                    assert opened("SELECT login FROM feeds WHERE id = $own", 1)? == "sam pw"
+                }
+            }
+        }
+    }
+}
+
+test "a login inside an address never stays there" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    let form = "${signed("ann")}$ORIGIN"
+                    for typed in ["https://sam:p%2540ss@club.test/feed", "sam:p%2540ss@club.test/feed", "https://sam:p@ss@club.test/feed"] {
+                        assert http.call(.Post, "/add", form, "address=$typed").status == 303
+                        assert opened("SELECT login FROM lookups WHERE address = '$CLUB' ORDER BY id DESC LIMIT 1", 1)? == "sam p@ss"
+                    }
+                    let n = count("SELECT count(*) AS n FROM lookups")?
+                    // Nothing with a login that Reader cannot take apart is kept.
+                    for typed in ["https://sam:p/w@club.test/", "https://sam:p%20w%20@club .test/", "ftp://sam:pw@club.test/", "https://s%253Am:pw@club.test/"] {
+                        assert http.call(.Post, "/add", form, "address=$typed").status == 400
+                    }
+                    assert count("SELECT count(*) AS n FROM lookups")? == n
+                    assert http.call(.Post, "/add", form, "address=https://club.test/@sam").status == 303
+                    assert http.call(.Post, "/subscribe", form, "url=https://sam:pw@club.test/").status == 400
+                    assert count("SELECT count(*) AS n FROM lookups WHERE address LIKE '%sam:%' OR address LIKE '%ss@%'")? == 0
+                }
+            }
+        }
+    }
+}
+
+test "the password of a feed in the settings" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    assert !body(http.call(.Get, "/settings/feeds", ann)).contains("Private to you")
+                    let login = reader.secret.seal_login(key(), 1, "https://club.test:443", reader.secret.Login { user: "sam", password: "geheim" })?
+                    let feed = reader.library.subscribe(1, CLUB, .None, 100, "Club", login)?
+                    let page = body(http.call(.Get, "/settings/feeds", ann))
+                    assert page.split("Private to you").len() == 2 && page.split("/password\"").len() == 2
+                    assert page.contains("action=\"/feed/$feed/password\"") && page.contains("name=\"user\"") && page.contains("value=\"sam\"") && !page.contains("geheim") && !page.contains(login)
+                    assert page.contains("Reader never shows the stored password.")
+                    let _ = sql"UPDATE feeds SET next_check = 99999999999 WHERE id = $feed".exec()?
+                    let r = http.call(.Post, "/feed/$feed/password", "$ann$ORIGIN", "user=kim&password=new&back=/settings/feeds")
+                    assert r.status == 303 && r.header("Location") == .Some("/settings/feeds")
+                    assert opened("SELECT login FROM feeds WHERE id = $feed", 1)? == "kim new"
+                    assert count("SELECT count(*) AS n FROM feeds WHERE id = $feed AND next_check < 99999999999")? == 1
+                    // After a change of the key there is no user name to show.
+                    let _ = sql"UPDATE feeds SET login = 'x.y', errors = 1, last_error = 'Enter it again.' WHERE id = $feed".exec()?
+                    let lost = body(http.call(.Get, "/settings/feeds", ann))
+                    assert lost.contains("Enter it again.") && lost.contains("/feed/$feed/password") && !lost.contains("Private to you")
                 }
             }
         }

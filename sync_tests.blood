@@ -310,6 +310,9 @@ priv fn finder(found: str, why: str) needs { sql.Db } fails { sql.Error } {
     sql.exec_script("DROP TRIGGER IF EXISTS finder; CREATE TRIGGER finder AFTER INSERT ON lookups BEGIN UPDATE lookups SET state = 'done', found = '$found', why = '$why' WHERE id = NEW.id; END")?
 }
 
+@derive(sql.Row, Copy)
+struct Count { n: i64 }
+
 test "a phone app adds a feed" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         provide { std.sys.Clock.Test, Sync(site()) } {
@@ -337,6 +340,16 @@ test "a phone app adds a feed" {
             assert !body(http.call(.Get, "$API/subscription/list", ann)).contains("SEALED")
             assert !body(http.call(.Get, "$API/subscription/list", bo)).contains("club.test")
             reader.library.unsubscribe(1, club)?
+            // Passwords only on the website.
+            let phone = "This feed needs a user name and password. Add it on the website."
+            sql.exec_script("DROP TRIGGER finder; CREATE TRIGGER finder AFTER INSERT ON lookups BEGIN UPDATE lookups SET state = 'done', asks = 'https://club.test/f', why = 'No.' WHERE id = NEW.id; END")?
+            assert body(http.call(.Post, add, bo, "quickadd=club.test")).contains(phone)
+            let looks = sql.query_one<Count>("SELECT count(*) AS n FROM lookups", [])?.n
+            for typed in ["https://sam:geheim@club.test/f", "sam:geheim@club.test/f", "https://sam:ge/heim@club.test/f"] {
+                let answer = body(http.call(.Post, add, ann, "quickadd=$typed"))
+                assert answer.contains(phone) && !answer.contains("heim")
+            }
+            assert sql.query_one<Count>("SELECT count(*) AS n FROM lookups", [])?.n == looks
             sql.exec_script("DROP TRIGGER finder")?
             let before = std.sys.Clock.now()
             assert body(http.call(.Post, add, ann, "quickadd=slow.org")).contains("This took too long. Try again.")

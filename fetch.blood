@@ -69,6 +69,26 @@ pub fn base(typed: str) -> Option<str> {
     .Some(target.url.split("?")[0].trim_matches("/").clone())
 }
 
+/// What somebody typed as an address. `Bad`: it may hold a password that cannot be taken out, so it must not be stored.
+pub enum Typed { Plain, Login { address: str, login: reader.secret.Login }, Bad }
+
+/// Takes the login out of an address like `https://sam:secret@host/feed`. Without a scheme it means `https`.
+pub fn typed(address: str) -> Typed {
+    let full = if address.contains("://") { address.clone() } else { "https://$address" }
+    if !address.contains("@") || parse_target(full) is .Some(_) { return .Plain }
+    let parts = std.text.splitn(full, "://", 2)
+    let end = std.text.find_byte_from(parts[1], 0, { b => b == '/' || b == '?' || b == '#' }) ?? parts[1].len()
+    let .Ok(sides) = try std.text.rsplit_once(parts[1][..end], "@") else { return .Bad }
+    let rest = "${parts[0]}://${sides.after}${parts[1][end..]}"
+    if parse_target(rest) is .None { return .Bad }
+    let names = std.text.splitn(sides.before, ":", 2)
+    let user = ""
+    std.enc.push_percent_decode_lossy(mut user, names[0])
+    let password = ""
+    if names.len() == 2 { std.enc.push_percent_decode_lossy(mut password, names[1]) }
+    .Login { address: rest, login: reader.secret.Login { user, password } }
+}
+
 /// Scheme, host and port, always all three, or nothing for a bad address.
 pub fn origin(url: str) -> str {
     let .Some(t) = parse_target(url) else { return "" }

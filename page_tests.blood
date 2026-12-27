@@ -114,7 +114,7 @@ test "a search says what it found" {
 
 test "the folders to choose from" {
     let feeds: Vec<reader.find.Found> = [reader.find.Found { url: "https://e.org/", title: "E", articles: 1 }]
-    let page = add(user(), "v1", [reader.library.Folder { id: 1, name: "Life <b>" }], .Found { address: "e.org", feeds }).as_str().to_owned()
+    let page = add(user(), "v1", [reader.library.Folder { id: 1, name: "Life <b>" }], .Found { address: "e.org", lookup: 1, feeds }).as_str().to_owned()
     assert page.contains("<option value=\"1\">Life &lt;b&gt;</option>")
 }
 

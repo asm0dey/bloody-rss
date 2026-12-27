@@ -240,18 +240,23 @@ pub fn refresh(user: i64, feed: Option<i64>, now: i64) -> u64 needs { sql.Db } f
 
 /// What `reader find` found at an address. `found` is JSON.
 @derive(sql.Row)
-pub struct Lookup { id: i64, address: str, state: str, found: str, why: str, created: i64 }
+pub struct Lookup { id: i64, address: str, state: str, found: str, why: str, created: i64, login: str, asks: str }
 
-/// Asks `reader find` to look for feeds.
-pub fn ask(user: i64, address: str, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+/// Asks `reader find` to look for feeds. `login` is encrypted for the site of `address`.
+pub fn ask(user: i64, address: str, now: i64, login: str = "") -> i64 needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx: sql.Tx =>
-        let _ = tx.exec(sql"INSERT INTO lookups(user_id, address, created) VALUES($user, $address, $now)")?
+        let _ = tx.exec(sql"INSERT INTO lookups(user_id, address, created, login) VALUES($user, $address, $now, $login)")?
         tx.query_one<Number>(sql"SELECT max(id) AS n FROM lookups")?.n
     }?
 }
 
+/// The login of a lookup is only needed until its feeds are followed.
+pub fn forget_login(user: i64, lookup: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE lookups SET login = '' WHERE id = $lookup AND user_id = $user".exec()?
+}
+
 pub fn lookup(user: i64, id: i64) -> Option<Lookup> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, address, state, found, why, created FROM lookups WHERE id = $id AND user_id = $user".query_opt<Lookup>()?
+    sql"SELECT id, address, state, found, why, created, login, asks FROM lookups WHERE id = $id AND user_id = $user".query_opt<Lookup>()?
 }
 
 /// The id of a feed that somebody follows, or followed not long ago. The user's own copy comes first, copies of others do not count.

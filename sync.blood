@@ -264,15 +264,19 @@ priv fn drop_tag(user: i64, id: str) -> http.Response needs { sql.Db } fails { s
     ok()
 }
 
+const LOCKED: str = "This feed needs a user name and password. Add it on the website."
+
 /// Apps expect the feed in the answer, so this waits for `reader find`. Other phones wait meanwhile, the website does not.
 priv fn add_feed(user: i64, address: str, now: i64) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     if address.is_empty() { return bad("No address") }
+    if !(reader.fetch.typed(address) is .Plain) { return not_added("", LOCKED) }
     if reader.library.feed_at(user, address)? is .Some(_) { return follow(user, address, now)? }
     let lookup = reader.library.ask(user, address, now)?
     for _ in 0..LOOKS {
         std.sys.Clock.sleep(std.time.millis(200))
         let .Some(l) = reader.library.lookup(user, lookup)? else { break }
         if l.state != "done" { continue }
+        if !l.asks.is_empty() { return not_added(address, LOCKED) }
         let .Ok(found) = try std.json.decode<Vec<reader.find.Found>>(l.found) else { break }
         if found.is_empty() { return not_added(address, l.why) }
         return follow(user, found[0].url, now, found[0].title)?

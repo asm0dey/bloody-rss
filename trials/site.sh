@@ -7,7 +7,7 @@ command rm -rf build/browser && mkdir -p build/browser/feeds
 python3 -I - <<'P'
 import datetime, email.utils, os
 start = datetime.datetime(2026, 12, 24, 8, 10, tzinfo=datetime.timezone.utc)
-for name, count in (("birds", 120), ("boats", 60), ("bikes", 5)):
+for name, count in (("birds", 120), ("boats", 60), ("bikes", 5), ("club", 20)):
     items = "".join(
         f"<item><guid>{name}{i}</guid><title>{name} {i}</title><link>http://127.0.0.1:8099/{name}/{i}</link>"
         f"<pubDate>{email.utils.format_datetime(start - datetime.timedelta(minutes=7 * i))}</pubDate>"
@@ -22,7 +22,7 @@ for i in range(120):
 open("build/browser/feeds/index.html", "w").write(
     '<!doctype html><title>Bikes</title><link rel="alternate" type="application/rss+xml" href="/bikes.xml">')
 P
-python3 -I -m http.server 8099 --bind 127.0.0.1 --directory build/browser/feeds 2> /dev/null & feeds=$!
+python3 -I trials/feeds.py 2> /dev/null & feeds=$!
 python3 -I trials/miniflux.py & miniflux=$!
 READER_DEV_USER=dev READER_URL=http://localhost:8080 READER_DATA=build/browser READER_SECRET_KEY=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f READER_PRIVATE_HOSTS=127.0.0.1 build/reader serve & reader=$!
 trap 'kill $feeds $miniflux $reader 2> /dev/null' EXIT INT TERM

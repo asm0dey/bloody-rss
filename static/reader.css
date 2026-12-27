@@ -131,6 +131,12 @@ select { font: inherit; font-size: 16px; color: inherit; height: 48px; padding: 
 .plain { border-radius: 24px }
 .ends { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px }
 .problem { margin: 0; color: var(--warn) }
+.noted { display: flex; align-items: center; gap: 8px }
+.noted svg { flex: 0 0 auto }
+.pair .field { flex: 1 1 220px }
+.sheet .feed small.noted { display: flex; gap: 6px }
+.feed .noted svg { width: 16px; height: 16px }
+.naming p { flex: 1 1 100% }
 .sheet p { margin: 0 }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 8px }
 .choice { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 2px solid var(--line); border-radius: 12px; cursor: pointer }
