@@ -1,6 +1,6 @@
 namespace reader
 
-pub fn usage() -> str { "usage: reader serve | work | find | parse\n" }
+pub fn usage() -> str { "usage: reader serve | work | find | sync | parse\n" }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let args = std.os.args()
@@ -31,12 +31,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         std.sys.Stdio.eprintln("reader ${args[0]}: $problem")
         return 1
     }
-    if args.len() == 1 && args[0] == "serve" {
+    if args.len() == 1 && (args[0] == "serve" || args[0] == "sync") {
         let problem = match reader.serve.settings() {
             .Err(why) => why
             .Ok(settings) => provide { std.tasks.PoolTasks } {
                 try {
-                    if reader.serve.run(settings)? { return 0 }
+                    let ended_well = if args[0] == "serve" { reader.serve.run(settings)? } else { reader.serve.sync(settings)? }
+                    if ended_well { return 0 }
                     "the web server failed"
                 } catch {
                     std.sys.IoError { .. } => "the port or a folder cannot be used"
@@ -45,7 +46,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
                 }
             }
         }
-        std.sys.Stdio.eprintln("reader serve: $problem")
+        std.sys.Stdio.eprintln("reader ${args[0]}: $problem")
         return 1
     }
     std.sys.Stdio.eprintln(usage().trim())

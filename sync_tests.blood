@@ -1,0 +1,113 @@
+namespace reader.sync
+
+const SECRET: str = "0123456789abcdef0123456789abcdef"
+const NOW: i64 = 1_798_099_800
+const API: str = "/reader/api/0"
+
+priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
+
+priv fn site(dev_user: str = "", secret: str = SECRET) -> reader.serve.Settings {
+    reader.serve.Settings {
+        address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: secret.clone(), admin_group: "admins",
+        logout_url: "", dev_user: dev_user.clone(), static_dir: "static", work: reader.work.Settings { data: "", private_hosts: [], program: "" }
+    }
+}
+
+priv fn body(r: http.Response) -> str {
+    match r.body {
+        .Text(t) => t.clone()
+        _ => ""
+    }
+}
+
+priv fn entry(id: i64, feed: i64, title: str, link: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES($id, $feed, $id, $link, $title, 'Ann', ${NOW + id}, 'Start of the text', '', '', 2, '', 0, 0, 1)".exec()?
+    let _ = sql"INSERT INTO entry_body(entry_id, html, text) VALUES($id, '<p>Body ' || $id || '</p>', $id)".exec()?
+    let _ = sql"INSERT INTO unread(user_id, entry_id, feed_id, published) SELECT user_id, $id, feed_id, ${NOW + id} FROM subscriptions WHERE feed_id = $feed".exec()?
+}
+
+/// Ann (1) follows feeds 1 (in folder 1) and 2, Bo (2) follows feed 3. Gives the headers of their phones.
+priv fn set_up() -> (str, str) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo');
+        INSERT INTO feeds(id, url, title, link) VALUES(1, 'https://e.org/1', 'One', 'https://e.org/'), (2, 'https://e.org/2', '', ''), (3, 'https://e.org/3', 'Three', '');
+        INSERT INTO folders(id, user_id, name) VALUES(1, 1, 'Новости / 新聞 & 🦆'), (2, 2, 'Bo');
+        INSERT INTO subscriptions(user_id, feed_id, folder_id) VALUES(1, 1, 1), (1, 2, NULL), (2, 3, 2)")?
+    let ann = reader.account.new_app_password(1, "Phone", NOW)?
+    let bo = reader.account.new_app_password(2, "Phone", NOW)?
+    (phone(ann), phone(bo))
+}
+
+priv fn phone(password: str) -> str { "X-Reader-Proxy: $SECRET\r\nAuthorization: GoogleLogin auth=$password\r\n" }
+
+test "a phone app signs in with an app password" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let _ = set_up()?
+            let password = reader.account.new_app_password(1, "Tablet", NOW)?
+            let proxy = "X-Reader-Proxy: $SECRET\r\n"
+            // The keyboard of a phone likes to write a capital first.
+            for name in ["ann", "Ann", "+ann+"] {
+                let r = http.call(.Post, "/accounts/ClientLogin", proxy, "Email=$name&Passwd=$password")
+                assert r.status == 200
+                let lines = body(r).split("\n")
+                assert lines.len() == 4 && lines[0].starts_with("SID=") && lines[1].starts_with("LSID=")
+                let auth = lines[2].split("=")
+                assert auth.len() == 2 && auth[0] == "Auth"
+                assert http.call(.Get, "$API/token", phone(auth[1])).status == 200
+            }
+            for wrong in ["", "Email=ann", "Passwd=$password", "Email=bo&Passwd=$password", "Email=&Passwd=$password", "Email=ann&Passwd=x", "Email=ann&Passwd=", "%ff"] {
+                let r = http.call(.Post, "/accounts/ClientLogin", proxy, wrong)
+                assert r.status == 401
+                assert body(r) == "Unauthorized"
+            }
+            assert http.call(.Get, "/accounts/ClientLogin", proxy).status != 200
+        }
+    }
+}
+
+test "nothing opens without an app password" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let ann = set_up()?.0
+            let paths: Vec<(http.Method, str)> = [(.Get, "/token"), (.Get, "/subscription/list"), (.Get, "/tag/list"), (.Get, "/stream/items/ids?s=feed/1"), (.Post, "/stream/items/contents"), (.Post, "/edit-tag"),
+                (.Post, "/subscription/quickadd"), (.Post, "/subscription/edit"), (.Post, "/rename-tag"), (.Post, "/disable-tag"), (.Get, "/nothing")]
+            for p in paths {
+                for headers in ["", "Authorization: \r\n", "Authorization: GoogleLogin auth=\r\n", "Authorization: GoogleLogin auth=x\r\n", "Authorization: Bearer x\r\n", "Remote-User: ann\r\nRemote-Groups: admins\r\n"] {
+                    let r = http.call(p.0, "$API${p.1}", "X-Reader-Proxy: $SECRET\r\n$headers", "i=1&a=user/-/state/com.google/read")
+                    assert r.status == 401
+                    assert body(r) == "Unauthorized"
+                }
+            }
+            let bare = ann.replace("X-Reader-Proxy: $SECRET", "X-Reader-Proxy: x")
+            assert http.call(.Get, "$API/token", bare).status == 403
+            assert http.call(.Post, "/accounts/ClientLogin", "", "Email=ann&Passwd=x").status == 403
+            for path in ["/all", "/settings", "/healthz", "/", "/static/reader.css", "/READER/api/0/token"] { assert http.call(.Get, path, "${ann}Remote-User: ann\r\n").status == 404 }
+        }
+    }
+}
+
+test "on the developer's computer only the proxy secret is not needed" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site("dev", "")) } {
+            let ann = set_up()?.0
+            assert http.call(.Get, "$API/token", ann.replace("X-Reader-Proxy: $SECRET\r\n", "")).status == 200
+            assert http.call(.Get, "$API/token").status == 401
+        }
+    }
+}
+
+test "the feeds and folders of a user" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let (ann, bo) = set_up()?
+            let r = http.call(.Get, "$API/subscription/list?output=json", ann)
+            assert r.status == 200
+            assert (r.header("Content-Type") ?? "").starts_with("application/json")
+            assert body(r) == "{\"subscriptions\":[{\"id\":\"feed/1\",\"title\":\"One\",\"categories\":[{\"id\":\"user/-/label/Новости / 新聞 & 🦆\",\"label\":\"Новости / 新聞 & 🦆\"}],\"url\":\"https://e.org/1\",\"htmlUrl\":\"https://e.org/\"},{\"id\":\"feed/2\",\"title\":\"https://e.org/2\",\"categories\":[],\"url\":\"https://e.org/2\",\"htmlUrl\":\"\"}]}"
+            assert body(http.call(.Get, "$API/tag/list?output=json", ann)) == "{\"tags\":[{\"id\":\"user/-/label/Новости / 新聞 & 🦆\",\"type\":\"folder\"}]}"
+            let his = body(http.call(.Get, "$API/subscription/list", bo))
+            assert his.contains("feed/3") && !his.contains("feed/1") && !his.contains("feed/2")
+            assert body(http.call(.Get, "$API/tag/list", bo)) == "{\"tags\":[{\"id\":\"user/-/label/Bo\",\"type\":\"folder\"}]}"
+        }
+    }
+}

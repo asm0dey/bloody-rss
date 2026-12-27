@@ -24,6 +24,7 @@ test "settings have defaults" {
         }
         assert s.address == http.LOOPBACK
         assert s.port == 8080
+        assert s.sync_address == http.LOOPBACK && s.sync_port == 8081
         assert s.url == "https://news.example"
         assert s.admin_group == "admins"
         assert s.logout_url == ""
@@ -53,6 +54,11 @@ test "every wrong setting is named, without its secret" {
             assert why().contains("READER_LISTEN")
         }
         std.sys.Env.Test.set("READER_LISTEN", "0.0.0.0:80")
+        for bad in ["8081", "localhost:8081", "127.0.0.1:0", "0.0.0.0:80", "127.0.0.1:80"] {
+            std.sys.Env.Test.set("READER_SYNC_LISTEN", bad)
+            assert why().contains("READER_SYNC_LISTEN")
+        }
+        std.sys.Env.Test.set("READER_SYNC_LISTEN", "0.0.0.0:81")
         std.sys.Env.Test.set("READER_LOGOUT_URL", "javascript:alert(1)")
         assert why().contains("READER_LOGOUT_URL")
         std.sys.Env.Test.set("READER_LOGOUT_URL", "https://auth.example/logout")
@@ -73,6 +79,9 @@ test "a fixed user needs no secret but never listens to others" {
         std.sys.Env.Test.set("READER_DEV_USER", "dev")
         assert why() == ""
         std.sys.Env.Test.set("READER_LISTEN", "0.0.0.0:8080")
+        assert why().contains("READER_DEV_USER")
+        std.sys.Env.Test.unset("READER_LISTEN")
+        std.sys.Env.Test.set("READER_SYNC_LISTEN", "0.0.0.0:8081")
         assert why().contains("READER_DEV_USER")
     }
 }

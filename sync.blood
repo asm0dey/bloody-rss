@@ -1,0 +1,83 @@
+/// The Google Reader protocol, as phone apps such as Capy Reader speak it. It knows app passwords and nothing of Authelia.
+namespace reader.sync
+
+const LOGIN: u32 = 1
+const TOKEN: u32 = 2
+const SUBSCRIPTIONS: u32 = 3
+const TAGS: u32 = 4
+
+const LABEL: str = "user/-/label/"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Subscription { id: str, title: str, categories: Vec<Category>, url: str, html_url: str }
+
+@derive(std.Json)
+struct Category { id: str, label: str }
+
+@derive(std.Json)
+struct Subscriptions { subscriptions: Vec<Subscription> }
+
+@derive(std.Json)
+struct Tag { id: str, @std.Json(rename: "type") kind: str }
+
+@derive(std.Json)
+struct Tags { tags: Vec<Tag> }
+
+pub layer Sync(settings: reader.serve.Settings): http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/accounts/ClientLogin", LOGIN)?
+        b.add(.Get, "/reader/api/0/token", TOKEN)?
+        b.add(.Get, "/reader/api/0/subscription/list", SUBSCRIPTIONS)?
+        b.add(.Get, "/reader/api/0/tag/list", TAGS)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        // Only a developer's computer has no secret.
+        if !settings.secret.is_empty() && !std.crypto.ct_eq(std.bytes.of_str(req.header("X-Reader-Proxy") ?? ""), std.bytes.of_str(settings.secret)) {
+            return http.Response.text(403, "Forbidden")
+        }
+        try { answer(req)? } catch { e => {
+            std.sys.Stdio.eprintln("reader sync: database: $e")
+            http.Response.text(503, "Reader is busy")
+        } }
+    }
+}
+
+priv fn answer(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = reader.work.now()
+    let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+    if req.route_id == LOGIN { return sign_in(form, now)? }
+    if !req.path().starts_with("/reader/api/") { return http.Response.text(404, "Not Found") }
+    let .Some(user) = reader.account.by_app_password(secret(req), now)? else { return refused() }
+    if http.unmatched_response(req) is .Some(r) { return r }
+    match req.route_id {
+        // Tokens against forged forms protect cookies, and there are none here.
+        TOKEN => http.Response.text(200, "reader")
+        SUBSCRIPTIONS => http.Response.json(200, Subscriptions { subscriptions: reader.library.shelves(user.id)?.map({ s => subscription(s) }) })
+        _ => http.Response.json(200, Tags { tags: reader.library.folders(user.id)?.map({ d => Tag { id: "$LABEL${d.name}", kind: "folder" } }) })
+    }
+}
+
+priv fn refused() -> http.Response { http.Response.text(401, "Unauthorized") }
+
+/// The app password in `Authorization: GoogleLogin auth=...`, or nothing.
+priv fn secret(req: http.Request) -> str {
+    let parts = (req.header("Authorization") ?? "").split("GoogleLogin auth=")
+    if parts.len() == 2 && parts[0].is_empty() { parts[1].clone() } else { "" }
+}
+
+/// Apps keep `Auth` for ever and cannot renew it, so it is the app password itself.
+priv fn sign_in(form: [(str, str)], now: i64) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let password = http.Form.get_cloned(form, "Passwd") ?? ""
+    let name = (http.Form.get_cloned(form, "Email") ?? "").trim().lower()
+    let .Some(user) = reader.account.by_app_password(password, now)? else { return refused() }
+    if user.name.lower() != name { return refused() }
+    let auth = reader.account.tidy_password(password)
+    http.Response.text(200, "SID=$auth\nLSID=$auth\nAuth=$auth\n")
+}
+
+priv fn subscription(s: reader.library.Shelf) -> Subscription {
+    let categories: Vec<Category> = if s.folder_id == 0 { [] } else { [Category { id: "$LABEL${s.folder}", label: s.folder.clone() }] }
+    Subscription { id: "feed/${s.feed_id}", title: s.feed.clone(), categories, url: s.url.clone(), html_url: s.link.clone() }
+}

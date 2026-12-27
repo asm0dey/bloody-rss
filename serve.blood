@@ -8,6 +8,8 @@ const LONGEST_WAIT: u64 = 60
 pub struct Settings {
     address: u32
     port: u16
+    sync_address: u32
+    sync_port: u16
     url: str
     secret: str
     admin_group: str
@@ -34,8 +36,12 @@ pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
     let .Some((address, port)) = listen(std.sys.Env.var_non_empty("READER_LISTEN") ?? "127.0.0.1:8080") else {
         return .Err("READER_LISTEN must be an IPv4 address and a port, such as 127.0.0.1:8080")
     }
-    if !dev_user.is_empty() && address != http.LOOPBACK {
-        return .Err("READER_DEV_USER signs everybody in, so READER_LISTEN must be on 127.0.0.1")
+    let .Some((sync_address, sync_port)) = listen(std.sys.Env.var_non_empty("READER_SYNC_LISTEN") ?? "127.0.0.1:8081") else {
+        return .Err("READER_SYNC_LISTEN must be an IPv4 address and a port, such as 127.0.0.1:8081")
+    }
+    if sync_port == port { return .Err("READER_SYNC_LISTEN needs another port than READER_LISTEN") }
+    if !dev_user.is_empty() && (address != http.LOOPBACK || sync_address != http.LOOPBACK) {
+        return .Err("READER_DEV_USER signs everybody in, so READER_LISTEN and READER_SYNC_LISTEN must be on 127.0.0.1")
     }
     let logout_url = std.sys.Env.var_non_empty("READER_LOGOUT_URL") ?? ""
     if !logout_url.is_empty() && reader.fetch.parse_target(logout_url) is .None {
@@ -43,7 +49,7 @@ pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
     }
     let admin_group = std.sys.Env.var_non_empty("READER_ADMIN_GROUP") ?? "admins"
     let static_dir = std.sys.Env.var_non_empty("READER_STATIC") ?? "static"
-    .Ok(Settings { address, port, url, secret, admin_group, logout_url, dev_user, static_dir, work })
+    .Ok(Settings { address, port, sync_address, sync_port, url, secret, admin_group, logout_url, dev_user, static_dir, work })
 }
 
 priv fn origin(url: str) -> Option<str> {
@@ -92,6 +98,7 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.
                 scope {
                     let work = fork { keep(settings.work.program, "work", stop) }
                     let find = fork { keep(settings.work.program, "find", stop) }
+                    let phones = fork { keep(settings.work.program, "sync", stop) }
                     provide { reader.web.Web(settings, version) } {
                         let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
                         served = ended is .Some(_)
@@ -99,9 +106,28 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.
                     stop.store(true, .Release)
                     std.tasks.Task.join_ok(move work)
                     std.tasks.Task.join_ok(move find)
+                    std.tasks.Task.join_ok(move phones)
                 }
                 served
             }
+        }
+    }
+}
+
+/// `reader sync`: serves phone apps until SIGTERM, or until the server that started it is gone. False if it failed before that.
+pub fn sync(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(settings.work.data)?
+    provide { sql.sqlite.Open("${settings.work.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
+        let _ = sql.migrate(reader.store.migrations())?
+        let listener = http.listen_on(settings.sync_address, settings.sync_port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        std.sys.Stdio.eprintln("reader sync: on port ${settings.sync_port}")
+        let parent = reader.child.parent()
+        provide { reader.sync.Sync(settings) } {
+            let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(1_000) }, { _ => if reader.child.parent() == parent { .Continue } else { .Stop } })
+            ended is .Some(_)
         }
     }
 }

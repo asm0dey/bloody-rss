@@ -21,7 +21,7 @@ pub struct Line { id: i64, feed_id: i64, feed: str, title: str, snippet: str, im
 
 /// One subscription. Without a folder, `folder_id` is 0.
 @derive(sql.Row)
-pub struct Shelf { feed_id: i64, feed: str, url: str, folder_id: i64, folder: str, unread: i64, errors: i64, last_error: str, next_check: i64, updated_at: i64 }
+pub struct Shelf { feed_id: i64, feed: str, url: str, link: str, folder_id: i64, folder: str, unread: i64, errors: i64, last_error: str, next_check: i64, updated_at: i64 }
 
 @derive(sql.Row)
 pub struct Folder { id: i64, name: str }
@@ -35,7 +35,7 @@ struct Number { n: i64 }
 /// By folder, then by name. Feeds without a folder come last.
 pub fn shelves(user: i64) -> Vec<Shelf> needs { sql.Db } fails { sql.Error } {
     sql"WITH c(feed_id, n) AS MATERIALIZED (SELECT feed_id, count(*) FROM unread WHERE user_id = $user GROUP BY feed_id)
-        SELECT s.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, f.url, coalesce(d.id, 0) AS folder_id, coalesce(d.name, '') AS folder,
+        SELECT s.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, f.url, f.link, coalesce(d.id, 0) AS folder_id, coalesce(d.name, '') AS folder,
           coalesce(c.n, 0) AS unread, f.errors, f.last_error, f.next_check, f.updated_at
         FROM subscriptions s JOIN feeds f ON f.id = s.feed_id LEFT JOIN folders d ON d.id = s.folder_id AND d.user_id = $user LEFT JOIN c ON c.feed_id = s.feed_id
         WHERE s.user_id = $user ORDER BY d.id IS NULL, lower(folder), lower(feed)".query_as<Shelf>()?

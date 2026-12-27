@@ -1,5 +1,6 @@
 #!/bin/bash
-# Starts a feed server on port 8099 and a reader on port 8080 with a new database, for trials/browser.js.
+# Starts a feed server on port 8099 and a reader on ports 8080 and 8081 with a new database, for trials/browser.js and
+# trials/capy/run.sh. Phone apps sign in as dev with the app password "trialtrialtrialtrial".
 # Stop it with Ctrl+C.
 cd "$(dirname "$0")/.." || exit 1
 command rm -rf build/browser && mkdir -p build/browser/feeds
@@ -23,4 +24,7 @@ until curl -sf -m 1 -o /dev/null localhost:8080/healthz; do sleep 0.2; done
 post() { curl -s -m 5 -o /dev/null -H 'Origin: http://localhost:8080' "$@"; }
 post -d url=http://127.0.0.1:8099/birds.xml -d folder=new -d new_folder=Animals localhost:8080/subscribe
 post -d url=http://127.0.0.1:8099/boats.xml localhost:8080/subscribe
+# It is the blake3 hash of the app password.
+sqlite3 build/browser/reader.db "INSERT INTO app_passwords(user_id, name, hash, created) VALUES(1, 'Trial', '2b1af39ac0dcb8346ebaf9e85829b0a40671325eb8798c027f5bc2028ec40ac4', 1798099800)"
+echo ready
 wait $reader
