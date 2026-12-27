@@ -76,10 +76,10 @@ test "the first letter of any name" {
 
 test "the open article and unread ones are marked in the list" {
     let f = frame([shelf(1, "One", "")])
-    assert !list_pane(f, [a_line("T")]).as_str().contains("class=\"line unread\" id=\"a1\" aria-current")
+    assert !list_pane(f, [a_line("T")]).as_str().contains("class=\"line unread\" id=\"a1\" data-feed=\"1\" aria-current")
     f.opened = 1
     let html = list_pane(f, [a_line("T")]).as_str().to_owned()
-    assert html.contains("class=\"line unread\" id=\"a1\" aria-current=\"true\"")
+    assert html.contains("class=\"line unread\" id=\"a1\" data-feed=\"1\" aria-current=\"true\"")
     assert html.contains("aria-label=\"Unread\"")
 }
 
@@ -163,4 +163,13 @@ test "the page of feeds and folders" {
     assert page.contains("<option value=\"1\" selected=\"\">Life</option>")
     assert page.contains("Empty. Choose this folder next to a feed")
     assert page.contains("Its articles leave your lists. Articles you starred stay in Starred.")
+}
+
+test "pages tell the script what it needs" {
+    let f = frame([shelf(1, "One", "Life")])
+    let page = whole(f, [a_line("T")], .Some(an_article("T", "")), (.None, .None)).as_str().to_owned()
+    assert page.contains("data-place=\"/feed/1\" data-folder=\"/folder/1\"") && page.contains("data-place=\"/all\"")
+    assert page.contains("data-feed=\"1\"") && !page.contains("data-scroll") && page.contains("rel=\"icon\"")
+    f.user.preferences.read_on_scroll = true
+    assert whole(f, [], .None, (.None, .None)).as_str().contains("data-scroll")
 }

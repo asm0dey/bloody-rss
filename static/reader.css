@@ -202,6 +202,10 @@ table { border-collapse: collapse }
 .remove { padding: 18px; border-radius: 12px; background: var(--warnbg); display: flex; flex-direction: column; gap: 12px }
 .remove p { max-width: 640px }
 
+/* Only when the script runs. */
+#say:not(:empty) { position: fixed; z-index: 1; left: 50%; bottom: 84px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 12px 18px; border-radius: 12px; background: var(--ink); color: var(--ground); box-shadow: 0 2px 12px rgba(0, 0, 0, .3) }
+.js .move:not(.changed) .unscripted { display: none }
+
 /* Tablet: the list and the article. The feeds take the article's place. */
 @media (min-width: 760px) {
   body { font-size: 15px }

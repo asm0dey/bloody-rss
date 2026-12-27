@@ -1,7 +1,7 @@
 /// Answers requests: checks who is asking, reads or changes the data, and picks the page.
 namespace reader.web
 
-const POLICY: str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src https:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+const POLICY: str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' https:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 /// A round can take minutes when many sites are slow.
 const WORKER_LATE: i64 = 1_800
 

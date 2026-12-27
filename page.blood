@@ -70,8 +70,9 @@ pub fn whole(f: Frame, lines: [reader.library.Line], article: Option<reader.libr
         .List => "list"
         .Article => "article"
     }
+    let scroll = if f.user.preferences.read_on_scroll { html.attr("data-scroll", "") } else { html.attr("data-calm", "") }
     let head = if lines.is_empty() && fetching(f) || f.opened == 0 && !searching(f) && retrying(f) { again() } else { html"" }
-    document(f.user.preferences.theme, f.version, title, head, html"<div class=\"panes on-$pane\"><nav id=\"feeds\" aria-label=\"Subscriptions\">${feeds_pane(f)}</nav>
+    document(f.user.preferences.theme, f.version, title, head, html"<div class=\"panes on-$pane\" $scroll><nav id=\"feeds\" aria-label=\"Subscriptions\">${feeds_pane(f)}</nav>
 <section id=\"list\" aria-label=\"Articles\">${list_pane(f, lines)}</section>
 <main id=\"article\">$sheet</main></div>")
 }
@@ -99,8 +100,9 @@ priv fn problem(f: Frame) -> html.Html {
     let .Some(s) = broken(f) else { return html"" }
     let last = if s.updated_at > 0 { html"Last update: ${time(s.updated_at)}." } else { html"Never updated." }
     let next = if retrying(f) { html"Reader is trying again now." } else { html"Reader tries again by itself at ${time(s.next_check)}." }
+    let again = if retrying(f) { html.attr("data-again", "") } else { html.attr("data-last", "") }
     let retry = if retrying(f) { html"" } else { button(f, "/refresh", [("feed", "${s.feed_id}")], html"<button class=\"main\">Retry</button>") }
-    html"<section class=\"trouble\" aria-label=\"Feed problem\"><span class=\"warn\">${icon(WARNING)}</span><div class=\"grow\"><strong>${s.last_error}</strong><small>$last $next</small>
+    html"<section class=\"trouble\" aria-label=\"Feed problem\"><span class=\"warn\">${icon(WARNING)}</span><div class=\"grow\"><strong>${s.last_error}</strong><small $again>$last $next</small>
 <div class=\"choices\">$retry<a class=\"edge\" href=\"/settings/feeds#feed${s.feed_id}\">Edit feed</a></div></div></section>"
 }
 
@@ -112,7 +114,7 @@ pub fn message(theme: str, version: str, text: str) -> html.Html {
 priv fn document(theme: str, version: str, title: str, head: html.Html, content: html.Html) -> html.Html {
     html"<!DOCTYPE html>
 <html lang=\"en\" data-theme=\"$theme\">
-<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">$head<title>$title</title>
+<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">$head<title>$title</title><link rel=\"icon\" href=\"/static/icon.svg\" type=\"image/svg+xml\">
 <link rel=\"preload\" href=\"/static/figtree.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>
 <link rel=\"stylesheet\" href=\"/static/reader.css?v=$version\"><script src=\"/static/reader.js?v=$version\" defer></script></head>
 <body>$content</body></html>"
@@ -199,12 +201,17 @@ pub fn feeds_pane(f: Frame) -> html.Html {
 priv fn row(f: Frame, place: reader.library.Place, name: str, class: str, extra: html.Html) -> html.Html {
     let n = unread_in(f, place)
     let count = if n > 0 { html"<span class=\"count\">$n</span>" } else { html"" }
-    let here = if address(place) == address(f.view.place) { html.attr("aria-current", "page") } else { html.Attr.raw_trusted("data-place", "") }
+    let here = if address(place) == address(f.view.place) { html.attr("aria-current", "page") } else { html.attr("data-row", "") }
     let mark = match place {
         .Feed { id } => badge(id, name)
         _ => html""
     }
-    html"<a class=\"$class\" href=\"${place_url(f, place)}\" $here>$mark<span class=\"name\">$name</span>$extra$count</a>"
+    let folder = if place is .Feed { id } {
+        let s = 0
+        for x in f.shelves { if x.feed_id == id { s = x.folder_id } }
+        s
+    } else { 0 }
+    html"<a class=\"$class\" href=\"${place_url(f, place)}\" data-place=\"${address(place)}\" data-folder=\"/folder/$folder\" $here>$mark<span class=\"name\">$name</span>$extra$count</a>"
 }
 
 priv fn badge(feed_id: i64, name: str) -> html.Html { html"<span class=\"badge tint${feed_id % 7}\" aria-hidden=\"true\">${letter(name)}</span>" }
@@ -316,7 +323,8 @@ priv fn empty(f: Frame) -> html.Html {
         }
     }
     let add = if f.shelves.is_empty() && !searching(f) { html" <a href=\"/add\">Add subscription</a>" } else { html"" }
-    html"<p class=\"hint\">$text$add</p>"
+    let again = if fetching(f) { html.attr("data-again", "") } else { html.attr("data-empty", "") }
+    html"<p class=\"hint\" $again>$text$add</p>"
 }
 
 /// Lines of the list, and a link to the next ones.
@@ -337,7 +345,7 @@ priv fn line(f: Frame, l: reader.library.Line) -> html.Html {
     let typed = f.typed ?? ""
     let under = if searching(f) { html"<span class=\"snippet\">${marked(l.snippet, typed)}</span>" } else { html"<small>${l.minutes} min read</small>" }
     let inside = html"<span class=\"grow\"><span class=\"from\"><i class=\"dot\" role=\"img\" aria-label=\"Unread\"></i>${l.feed}, ${time(l.published)}</span><span class=\"title\">${marked(name_of(l.title, l.snippet), typed)}</span>$under</span>$picture"
-    if l.id == f.opened { html"<a class=\"$class\" id=\"a${l.id}\" aria-current=\"true\" href=\"$url\">$inside</a>" } else { html"<a class=\"$class\" id=\"a${l.id}\" href=\"$url\">$inside</a>" }
+    if l.id == f.opened { html"<a class=\"$class\" id=\"a${l.id}\" data-feed=\"${l.feed_id}\" aria-current=\"true\" href=\"$url\">$inside</a>" } else { html"<a class=\"$class\" id=\"a${l.id}\" data-feed=\"${l.feed_id}\" href=\"$url\">$inside</a>" }
 }
 
 /// Something readable to click, whatever the feed sent.
@@ -373,7 +381,7 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
     let audio = if web_address(a.audio) { html"<p><a href=\"${a.audio}\" target=\"_blank\" rel=\"noopener noreferrer\">Audio file</a></p>" } else { html"" }
     let author = if a.author.trim().is_empty() { "" } else { ", ${a.author}" }
     html"<a class=\"up\" href=\"${place_url(f, f.view.place)}\">${icon(BACK)}${heading(f)}</a>
-<article data-id=\"${a.id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span>${a.feed}$author</span></div>
+<article data-id=\"${a.id}\" data-feed=\"${a.feed_id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span>${a.feed}$author</span></div>
 <h2 tabindex=\"-1\">${name_of(a.title, "")}</h2><div class=\"soft\">${time(a.published)}, ${a.minutes} min read</div>
 <div class=\"text\">${html.Html.raw_trusted(a.html.clone())}</div>$audio</article>
 <div class=\"tools\">$previous$next$read$star$original</div>"
