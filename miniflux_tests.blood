@@ -47,7 +47,7 @@ priv fn many(url: str) -> reader.child.Outcome {
 }
 
 const FEEDS: str = "[{\"id\":1,\"feed_url\":\"https://a.test/f\",\"title\":\"A &amp; B\",\"checked_at\":\"2026-12-27T10:00:00+03:00\",\"crawler\":true,\"scraper_rules\":\"p\",\"rewrite_rules\":\"x\",\"urlrewrite_rules\":\"y\",\"category\":{\"id\":2,\"title\":\"News\"}},
-  {\"id\":2,\"feed_url\":\"https://b.test/f\",\"title\":\"Old\"},
+  {\"id\":2,\"feed_url\":\"https://b.test/f\",\"title\":\"Old\",\"parsing_error_count\":2},
   {\"id\":3,\"feed_url\":\"https://c.test/f\",\"username\":\"u\"},
   {\"id\":4,\"feed_url\":\"https://c.test/f\",\"cookie\":\"c\"},
   {\"id\":5,\"feed_url\":\"https://c.test/f\",\"user_agent\":\"x\"},
@@ -90,8 +90,9 @@ test "feeds, and what keeps some of them from coming" {
             assert false
             return
         }
-        assert list[0] == Feed { id: 1, url: "https://a.test/f", title: "A & B", folder: "News", checked_at: 1_798_354_800, crawler: true, obstacle: "" }
-        assert list[1] == Feed { id: 2, url: "https://b.test/f", title: "Old", folder: "", checked_at: 0, crawler: false, obstacle: "" }
+        assert list[0] == Feed { id: 1, url: "https://a.test/f", title: "A & B", folder: "News", checked_at: 1_798_354_800, failing: false, crawler: true, obstacle: "" }
+        assert list[1] == Feed { id: 2, url: "https://b.test/f", title: "Old", folder: "", checked_at: 0, failing: true, crawler: false, obstacle: "" }
+        assert list[13].url == "https://c.test/f"
         let rules = "uses custom filter rules"
         let proxy = "needs a proxy"
         assert std.text.join(list.map({ f => f.obstacle.clone() }), ", ") == ", , needs a password, needs a cookie, needs its own User-Agent, $rules, $rules, $rules, $rules, is turned off in Miniflux, $proxy, $proxy, has a certificate that cannot be checked, needs a password, has an address that Reader cannot use"

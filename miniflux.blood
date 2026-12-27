@@ -15,9 +15,9 @@ const UNREADABLE: str = "Miniflux sends articles that Reader cannot read."
 @derive(std.Json)
 pub struct Source { address: str, key: str }
 
-/// `obstacle` says why Reader cannot follow this feed, or is empty.
+/// `obstacle` says why Reader cannot follow this feed, or is empty. A `failing` feed brought nothing at its last check.
 @derive(Eq, Show, std.Json)
-pub struct Feed { id: i64, url: str, title: str, folder: str, checked_at: i64, crawler: bool, obstacle: str }
+pub struct Feed { id: i64, url: str, title: str, folder: str, checked_at: i64, failing: bool, crawler: bool, obstacle: str }
 
 /// `hash` is the SHA-256 of what identifies the article in its feed.
 @derive(std.Json)
@@ -47,10 +47,10 @@ pub fn feeds(s: Source, settings: reader.work.Settings) -> Result<Vec<Feed>, str
     if list is .Some(l) { .Ok(l) } else { .Err(NO_MINIFLUX) }
 }
 
-/// How many articles there are.
-pub fn total(s: Source, settings: reader.work.Settings) -> Result<i64, str> needs { reader.child.Runner, std.sys.Dns, std.sys.Clock } {
+/// How many articles there are, in all feeds or in one.
+pub fn total(s: Source, settings: reader.work.Settings, feed: i64 = 0, starred_only: bool = false) -> Result<i64, str> needs { reader.child.Runner, std.sys.Dns, std.sys.Clock } {
     // An offset behind the end: only the number is wanted.
-    match articles(s, "entries?status=read&status=unread&limit=1&offset=1000000000", settings) {
+    match articles(s, "${if feed > 0 { "feeds/$feed/" } else { "" }}entries?status=read&status=unread&limit=1&offset=1000000000${if starred_only { "&starred=true" } else { "" }}", settings) {
         .Ok(a) => .Ok(a.total)
         .Err(.Unusable) => .Err(UNREADABLE)
         .Err(.Passing { why }) | .Err(.Final { why }) => .Err(why)
@@ -140,11 +140,18 @@ pub fn read_feeds(body: [u8]) -> Option<Vec<Feed>> {
         let .Some(v) = root.at_view(i) else { break }
         let folder = if v.get_view("category") is .Some(c) { reader.feed.json_text(c, "title") } else { "" }
         list.push(Feed {
-            id: number(v, "id"), url: reader.feed.json_text(v, "feed_url"), title: reader.feed.plain(reader.feed.json_text(v, "title")), folder: folder.trim().clone(),
-            checked_at: reader.date.parse(reader.feed.json_text(v, "checked_at")) ?? 0, crawler: yes(v, "crawler"), obstacle: obstacle(v),
+            id: number(v, "id"), url: open_url(reader.feed.json_text(v, "feed_url")), title: reader.feed.plain(reader.feed.json_text(v, "title")), folder: folder.trim().clone(),
+            checked_at: reader.date.parse(reader.feed.json_text(v, "checked_at")) ?? 0, failing: number(v, "parsing_error_count") > 0, crawler: yes(v, "crawler"), obstacle: obstacle(v),
         })
     }
     .Some(list)
+}
+
+/// In Reader's usual form, and without a password.
+priv fn open_url(url: str) -> str {
+    if reader.fetch.parse_target(url) is .Some(t) { return t.url.clone() }
+    let .Ok(u) = try std.url.parse(url) else { return url.clone() }
+    if u.userinfo.is_empty() { url.clone() } else { url.replace("${u.userinfo}@", "") }
 }
 
 priv fn filled(v: std.json.Value, key: str) -> bool { !reader.feed.json_text(v, key).trim().is_empty() }

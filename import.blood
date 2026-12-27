@@ -1,0 +1,183 @@
+/// Brings feeds and articles from a Miniflux. `reader serve` starts one process for each import and hands it the API key,
+/// which is stored nowhere. The page and that process talk through the table `imports`.
+namespace reader.import
+
+/// Seconds that a checked import waits for its user.
+const PATIENCE: u64 = 1_800
+/// So many feeds in a row that fail mean that Miniflux is gone.
+const FAILED_FEEDS: u64 = 3
+
+@derive(std.Json)
+pub struct Wish { id: i64, source: reader.miniflux.Source }
+
+/// Takes a wish to the thread that starts the process.
+pub shareable service Desk default Desk.Closed {
+    fn hand(wish: Wish);
+}
+
+pub layer Desk.Closed: Desk { fn hand(wish: Wish) {} }
+
+pub layer Desk.Open(wishes: std.sync.Sink<Wish>): Desk { fn hand(wish: Wish) { let _ = wishes.send(wish.clone()) } }
+
+/// A feed that does not come, or not whole. `why` completes a sentence that starts with its title.
+@derive(std.Json, Eq, Show)
+pub struct Left { title: str, url: str, why: str }
+
+/// States: `checking`, `review` (waits for the user), `running`, `stopping`, and at the end `done`, `stopped` or `failed`.
+@derive(sql.Row)
+pub struct Import { id: i64, user_id: i64, address: str, state: str, feeds: i64, folders: i64, skipped: str, problems: str, total: i64, done: i64, lost: i64, why: str }
+
+@derive(sql.Row, Copy)
+struct Number { n: i64 }
+
+@derive(sql.Row)
+struct State { state: str }
+
+pub fn is_open(state: str) -> bool { state == "checking" || state == "review" || state == "running" || state == "stopping" }
+
+/// `None` while another import is open.
+pub fn begin(user: i64, source: reader.miniflux.Source, now: i64) -> Option<i64> needs { sql.Db, Desk } fails { sql.Error } {
+    if sql"SELECT count(*) AS n FROM imports WHERE state NOT IN ('done', 'stopped', 'failed')".query_one<Number>()?.n > 0 { return .None }
+    let id = sql"INSERT INTO imports(user_id, address, created) VALUES($user, ${source.address.trim()}, $now) RETURNING id AS n".query_one<Number>()?.n
+    Desk.hand(Wish { id, source: source.clone() })
+    .Some(id)
+}
+
+/// The import of this user that is worth showing, and whether somebody else has one open.
+pub fn latest(user: i64) -> (Option<Import>, bool) needs { sql.Db } fails { sql.Error } {
+    let own = sql"SELECT id, user_id, address, state, feeds, folders, skipped, problems, total, done, lost, why FROM imports WHERE user_id = $user ORDER BY id DESC LIMIT 1".query_opt<Import>()?
+    let others = sql"SELECT count(*) AS n FROM imports WHERE user_id <> $user AND state NOT IN ('done', 'stopped', 'failed')".query_one<Number>()?
+    (own, others.n > 0)
+}
+
+pub fn left(list: str) -> Vec<Left> { (try std.json.decode<Vec<Left>>(list)).ok() ?? [] }
+
+/// The user has seen what will come.
+pub fn go(user: i64, id: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE imports SET state = 'running' WHERE id = $id AND user_id = $user AND state = 'review'".exec()? }
+
+pub fn stop(user: i64, id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE imports SET state = CASE state WHEN 'running' THEN 'stopping' ELSE 'stopped' END WHERE id = $id AND user_id = $user AND state IN ('checking', 'review', 'running')".exec()?
+}
+
+/// Nobody works on open imports any more. With an `id`, on that one.
+pub fn abandon(id: i64, state: str, why: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE imports SET why = CASE state WHEN 'stopping' THEN '' ELSE $why END, state = CASE state WHEN 'stopping' THEN 'stopped' ELSE $state END
+        WHERE (id = $id OR $id = 0) AND state NOT IN ('done', 'stopped', 'failed')".exec()?
+}
+
+/// `reader import ID`.
+pub fn main(id: i64, source: reader.miniflux.Source, settings: reader.work.Settings) needs { std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live } {
+        let _ = sql.migrate(reader.store.migrations())?
+        run(id, source, settings)?
+    }
+}
+
+pub fn run(id: i64, source: reader.miniflux.Source, settings: reader.work.Settings) needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
+    let feeds = match reader.miniflux.feeds(source, settings) {
+        .Ok(list) => list
+        .Err(why) => return abandon(id, "failed", why)?
+    }
+    let total = match reader.miniflux.total(source, settings) {
+        .Ok(n) => n
+        .Err(why) => return abandon(id, "failed", why)?
+    }
+    let folders: Set<str> = Set.new()
+    let skipped: Vec<Left> = []
+    for f in feeds {
+        folders.insert(f.folder.clone())
+        if !f.obstacle.is_empty() { skipped.push(Left { title: f.title.clone(), url: f.url.clone(), why: f.obstacle.clone() }) }
+    }
+    let _ = sql"UPDATE imports SET state = 'review', feeds = ${feeds.len().to_i64()}, folders = ${folders.len().to_i64()}, skipped = ${std.json.encode(skipped)}, total = $total WHERE id = $id AND state = 'checking'".exec()?
+    if !allowed(id)? { return }
+    let user = sql"SELECT user_id AS n FROM imports WHERE id = $id".query_one<Number>()?.n
+    // Only the starred articles of a skipped feed come.
+    for f in feeds {
+        if f.obstacle.is_empty() { continue }
+        let all = reader.miniflux.total(source, settings, f.id).ok() ?? 0
+        total = total - all + (reader.miniflux.total(source, settings, f.id, true).ok() ?? 0)
+    }
+    let _ = sql"UPDATE imports SET total = $total WHERE id = $id".exec()?
+    for f in feeds { if f.obstacle.is_empty() && !f.folder.is_empty() { let _ = reader.library.add_folder(user, f.folder)? } }
+
+    let problems: Vec<Left> = []
+    let in_a_row: u64 = 0
+    for f in feeds {
+        match articles(id, user, f, source, settings)? {
+            .Whole => {
+                in_a_row = 0
+                // Last, so that an import that stops halfway starts this feed again as a new one.
+                if f.obstacle.is_empty() { follow(user, f)? }
+            }
+            .Stopped => return
+            .Broken { why } => {
+                problems.push(Left { title: f.title.clone(), url: f.url.clone(), why: why.clone() })
+                let _ = sql"UPDATE imports SET problems = ${std.json.encode(problems)} WHERE id = $id".exec()?
+                in_a_row += 1
+                if in_a_row == FAILED_FEEDS { return abandon(id, "failed", why)? }
+            }
+        }
+    }
+    let _ = sql"UPDATE imports SET state = 'done' WHERE id = $id AND state IN ('running', 'stopping')".exec()?
+}
+
+/// Waits for the user's answer.
+priv fn allowed(id: i64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    for _ in 0..PATIENCE {
+        let state = state(id)?
+        if state == "running" { return true }
+        if state != "review" { return false }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    abandon(id, "stopped", "This check is too old. Enter the API key again.")?
+    false
+}
+
+priv fn state(id: i64) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT state FROM imports WHERE id = $id".query_opt<State>()?.map({ move s => s.state.clone() }) ?? "stopped" }
+
+enum Ended { Whole, Stopped, Broken { why: str } }
+
+/// All articles of one feed, or the starred ones of a feed that Reader cannot follow.
+priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.miniflux.Source, settings: reader.work.Settings) -> Ended needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
+    let skipped = !f.obstacle.is_empty()
+    let after: i64 = 0
+    while true {
+        if state(id)? != "running" {
+            abandon(id, "stopped", "")?
+            return .Stopped
+        }
+        let batch = match reader.miniflux.entries(source, f.id, after, skipped, settings) {
+            .Ok(b) => b
+            .Err(why) => return .Broken { why }
+        }
+        let feed = if skipped && batch.entries.is_empty() { 0 } else { feed_id(f)? }
+        if feed > 0 { reader.store.bring(user, feed, batch.entries, f.crawler, !skipped, reader.work.now())? }
+        let _ = sql"UPDATE imports SET done = done + ${(batch.entries.len() + batch.lost).to_i64()}, lost = lost + ${batch.lost.to_i64()} WHERE id = $id".exec()?
+        if !batch.more { return .Whole }
+        after = batch.last
+    }
+    .Whole
+}
+
+priv fn feed_id(f: reader.miniflux.Feed) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT OR IGNORE INTO feeds(url, title) VALUES(${f.url}, ${f.title})".exec()?
+    sql"SELECT id AS n FROM feeds WHERE url = ${f.url}".query_one<Number>()?.n
+}
+
+/// Subscribes as in Miniflux. A subscription that is there already stays as it is.
+priv fn follow(user: i64, f: reader.miniflux.Feed) needs { sql.Db } fails { sql.Error } {
+    let feed = feed_id(f)?
+    let folder = if f.folder.is_empty() { 0 } else { reader.library.folder_named(user, f.folder)? ?? 0 }
+    sql.tx_write { mut tx: sql.Tx =>
+        // What Miniflux has seen is not new. A failing feed was last seen when its newest article came.
+        let seen = tx.query_one<Number>(sql"SELECT coalesce(CASE WHEN ${if f.failing { 1i64 } else { 0i64 }} THEN (SELECT max(published) + 1 FROM entries WHERE feed_id = $feed AND key >= 'miniflux:' AND key < 'miniflux;') END, ${f.checked_at}) AS n")?.n
+        let new = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id, folder_id, title, read_before, full_articles)
+            VALUES($user, $feed, nullif($folder, 0), ${f.title}, $seen, ${if f.crawler { 1i64 } else { 0i64 }})")?
+        if new > 0 {
+            // Reader may have fetched some since then, for somebody else.
+            let _ = tx.exec(sql"INSERT OR IGNORE INTO unread(user_id, entry_id, feed_id, published)
+                SELECT $user, id, feed_id, published FROM entries WHERE feed_id = $feed AND published >= $seen AND key NOT LIKE 'miniflux:%' ORDER BY published DESC, id DESC LIMIT ${reader.store.FIRST_UNREAD}")?
+            let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL, next_check = 0 WHERE id = $feed AND checked_at = 0")?
+        }
+    }?
+}

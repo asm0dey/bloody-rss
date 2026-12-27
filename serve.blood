@@ -3,6 +3,8 @@ namespace reader.serve
 
 const SECRET_LENGTH: u64 = 32
 const LONGEST_WAIT: u64 = 60
+const RESTARTED: str = "Reader was restarted. Import again: nothing is added twice."
+const CRASHED: str = "The import ended unexpectedly. Import again: nothing is added twice."
 
 /// `url` is what browsers send as `Origin`. With `dev_user` everybody is that user, so only this machine may connect.
 pub struct Settings {
@@ -88,6 +90,7 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.Open("${settings.work.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
                 let _ = sql.migrate(reader.store.migrations())?
+                reader.import.abandon(0, "stopped", RESTARTED)?
                 let listener = http.listen_on(settings.address, settings.port)?
                 defer { std.sys.Net.close(move listener) ?? () }
                 let signals = std.sys.Signals.open([.Int, .Term])?
@@ -95,19 +98,26 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.
                 std.sys.Stdio.eprintln("reader serve: ${settings.url} on port ${settings.port}")
                 let stop: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
                 let served = true
+                let wishes: std.sync.Channel<reader.import.Wish> = std.sync.Channel.unbounded()
+                let sink = wishes.sink()
                 scope {
                     let work = fork { keep(settings.work.program, "work", stop) }
                     let find = fork { keep(settings.work.program, "find", stop) }
                     let phones = fork { keep(settings.work.program, "sync", stop) }
-                    provide { reader.web.Web(settings, version) } {
+                    let import = fork { imports(settings.work, wishes, stop) }
+                    provide { reader.import.Desk.Open(sink), reader.web.Web(settings, version) } {
                         let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
                         served = ended is .Some(_)
                     }
                     stop.store(true, .Release)
+                    wishes.close()
+                    std.tasks.Task.join_ok(move import)
                     std.tasks.Task.join_ok(move work)
                     std.tasks.Task.join_ok(move find)
                     std.tasks.Task.join_ok(move phones)
                 }
+                std.sync.Sink.release(move sink)
+                std.sync.Channel.release(move wishes)
                 served
             }
         }
@@ -132,12 +142,24 @@ pub fn sync(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys
     }
 }
 
+/// Runs one import after the other, each in its own process.
+priv fn imports(settings: reader.work.Settings, wishes: std.sync.Channel<reader.import.Wish>, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    while true {
+        let .Ok(wish) = try wishes.recv() else { return }
+        once(settings.program, ["import", "${wish.id}"], stop, std.json.encode(wish.source))
+        try {
+            // The web server's connection belongs to its own thread.
+            provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }) } { reader.import.abandon(wish.id, "failed", CRASHED)? }
+        } catch { e => std.sys.Stdio.eprintln("reader serve: import ${wish.id}: $e") }
+    }
+}
+
 /// Starts `program command` again whenever it ends, after a pause that grows while it keeps failing.
 priv fn keep(program: str, command: str, stop: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let wait: u64 = 1
     while !stop.load(.Acquire) {
         let started = std.perf.now_ns()
-        once(program, command, stop)
+        once(program, [command.clone()], stop)
         if stop.load(.Acquire) { return }
         if std.perf.now_ns() - started > LONGEST_WAIT * 1_000_000_000 { wait = 1 }
         for _ in 0..wait * 5 {
@@ -148,14 +170,21 @@ priv fn keep(program: str, command: str, stop: std.sync.Atomic<bool>) needs { st
     }
 }
 
-priv fn once(program: str, command: str, stop: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Stdio } {
+/// `input` can be a secret, so it goes through standard input.
+priv fn once(program: str, args: [str], stop: std.sync.Atomic<bool>, input: str = "") needs { std.sys.Process, std.sys.Stdio } {
     let cmd = std.sys.command(program)
-    std.sys.arg(mut cmd, command)
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    for a in args { std.sys.arg(mut cmd, a) }
+    let command = args[0]
+    let options = std.sys.SpawnOptions { stdin: if input.is_empty() { .Null } else { .Pipe }, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(cmd, options)? } catch { e => {
         std.sys.Stdio.eprintln("reader serve: $command did not start: $e")
         return
     } }
+    if !input.is_empty() {
+        // Short enough for the pipe to take at once.
+        let _ = try child.write_all(std.bytes.of_str(input))
+        child.close_stdin()
+    }
     while !stop.load(.Acquire) {
         match try child.wait_within(200_000_000) {
             .Ok(.None) => ()

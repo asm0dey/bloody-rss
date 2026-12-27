@@ -1,6 +1,6 @@
 namespace reader
 
-pub fn usage() -> str { "usage: reader serve | work | find | sync | parse\n" }
+pub fn usage() -> str { "usage: reader serve | work | find | sync | import | parse\n" }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let args = std.os.args()
@@ -14,6 +14,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.
             }
         }
         return 0
+    }
+    if args.len() == 2 && args[0] == "import" {
+        let source: Option<reader.miniflux.Source> = try std.json.decode_bytes(std.sys.Stdio.read_all_bytes(65_536)?)
+        let id: Option<i64> = try std.num.parse_i64(args[1])
+        let problem = match reader.work.settings() {
+            .Err(why) => why
+            .Ok(settings) => if id is .Some(n) && source is .Some(s) {
+                try {
+                    reader.import.main(n, s, settings)?
+                    return 0
+                } catch { e => "$e" }
+            } else { "it is started by reader serve" }
+        }
+        std.sys.Stdio.eprintln("reader import: $problem")
+        return 1
     }
     if args.len() == 1 && (args[0] == "work" || args[0] == "find") {
         let problem = match reader.work.settings() {

@@ -1,0 +1,193 @@
+namespace reader.import
+
+const KEY: str = "s3cret-key"
+const FEEDS: str = "[{\"id\":1,\"feed_url\":\"https://a.test/f\",\"title\":\"Birds\",\"checked_at\":\"2026-12-27T10:00:00Z\",\"crawler\":true,\"category\":{\"title\":\"News\"}},
+  {\"id\":2,\"feed_url\":\"https://b.test/f\",\"title\":\"Boats\",\"checked_at\":\"2026-12-27T10:00:00Z\"},
+  {\"id\":3,\"feed_url\":\"https://c.test/f\",\"title\":\"Wiki\",\"username\":\"u\",\"category\":{\"title\":\"Work\"}},
+  {\"id\":4,\"feed_url\":\"https://d.test/f\",\"title\":\"Bikes\",\"checked_at\":\"2026-12-27T10:00:00Z\",\"parsing_error_count\":3,\"category\":{\"title\":\"News\"}}]"
+
+/// A Miniflux: 250 articles in feed 1, two each in 2 and 4, and in 3 one of two is starred. `trouble` is
+/// a feed that fails, or "all".
+layer Miniflux(trouble: str): reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        if program != "curl" {
+            return match reader.parse.command(args[1..], input) {
+                .Ok(json) => .Done { stdout: std.bytes.of_str(json), stderr: "" }
+                .Err(why) => .Failed { code: reader.parse.NOT_USABLE, stderr: why }
+            }
+        }
+        let url = args[args.len() - 1]
+        let ok = "HTTP/1.1 200 OK\r\n\r\n"
+        if url.ends_with("/v1/feeds") { return .Done { stdout: std.bytes.of_str(FEEDS), stderr: ok } }
+        let feed = asked(url.replace("feeds/", "feeds="), "feeds")
+        let size: i64 = if feed == 1 { 250 } else if feed == 3 && url.contains("starred=true") { 1 } else if feed == 0 { 256 } else { 2 }
+        if url.contains("offset=1000000000") { return .Done { stdout: std.bytes.of_str("{\"total\":$size,\"entries\":[]}"), stderr: ok } }
+        if trouble == "all" || trouble == "$feed" { return .Done { stdout: [], stderr: "HTTP/1.1 502 Bad Gateway\r\n\r\n" } }
+        let after = asked(url, "after_entry_id")
+        let list: Vec<str> = []
+        for id in after + 1..std.num.min(after + 100, size) + 1 {
+            let minute = std.num.min(id / 60, 9)
+            list.push("{\"id\":$id,\"hash\":\"$feed-$id\",\"status\":\"${if id % 2 == 0 { "read" } else { "unread" }}\",\"starred\":${id == 1},\"title\":\"$feed-$id\",\"content\":\"<p>x</p>\",\"published_at\":\"2026-12-26T1$minute:${10 + id % 50}:00Z\"}")
+        }
+        .Done { stdout: std.bytes.of_str("{\"total\":$size,\"entries\":[${std.text.join(list, ",")}]}"), stderr: ok }
+    }
+}
+
+priv fn asked(url: str, name: str) -> i64 {
+    let parts = url.split("$name=")
+    if parts.len() < 2 { return 0 }
+    (try std.num.parse_i64(parts[1].replace("/", "&").split("&")[0])).ok() ?? 0
+}
+
+/// Two days after the articles. Nobody really sleeps.
+layer Later: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_798_400_000_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {}
+}
+
+/// The user clicks: "running" or "stopped" as soon as the check is there, "stopping" after 200 articles.
+priv fn click(to: str) needs { sql.Db } fails { sql.Error } {
+    let when = if to == "stopping" { "new.done = 200" } else { "new.state = 'review'" }
+    sql.exec_script("CREATE TRIGGER click_$to AFTER UPDATE OF ${if to == "stopping" { "done" } else { "state" }} ON imports WHEN $when AND new.state <> '$to' BEGIN UPDATE imports SET state = '$to' WHERE id = new.id; END")?
+}
+
+priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
+
+@derive(sql.Row)
+struct Text { t: str }
+
+priv fn text(query: str) -> str needs { sql.Db } fails { sql.Error } { sql.query_one<Text>(query, [])?.t }
+
+priv fn source() -> reader.miniflux.Source { reader.miniflux.Source { address: "flux.test", key: KEY } }
+
+priv fn bring_all() -> str needs { sql.Db, Desk, reader.child.Runner, std.sys.Dns, std.sys.DnsTable, std.sys.Clock } fails { sql.Error } {
+    std.sys.DnsTable.set("flux.test", ["93.184.215.14"])
+    let .Some(id) = begin(1, source(), 100)? else { return "refused" }
+    run(id, source(), reader.work.Settings { data: "", private_hosts: [], program: "reader" })?
+    sql"SELECT state || ' ' || feeds || ' ' || folders || ' ' || total || ' ' || done || ' ' || why AS t FROM imports WHERE id = $id".query_one<Text>()?.t
+}
+
+/// Everything that an import leaves, without the numbers that depend on the order.
+priv fn all() -> str needs { sql.Db } fails { sql.Error } {
+    text("SELECT (SELECT group_concat(x, ', ') FROM (SELECT f.url || ' ' || s.title || ' ' || coalesce(d.name, '-') || ' ' || s.full_articles || ' ' || s.read_before AS x FROM subscriptions s JOIN feeds f ON f.id = s.feed_id LEFT JOIN folders d ON d.id = s.folder_id WHERE s.user_id = 1 ORDER BY f.url))
+        || '; entries ' || (SELECT count(*) FROM entries) || ', unread ' || (SELECT count(*) FROM unread WHERE user_id = 1) || ', starred ' || (SELECT count(*) FROM starred WHERE user_id = 1) || ', full ' || (SELECT count(*) FROM entry_full) || ', folders ' || (SELECT count(*) FROM folders) AS t")?
+}
+
+const RESULT: str = "https://a.test/f Birds News 1 1798365600, https://b.test/f Boats - 0 1798365600, https://d.test/f Bikes News 0 1798279921; entries 255, unread 127, starred 4, full 250, folders 1"
+
+test "everything arrives, and a second time nothing changes" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        click("running")?
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
+            for _ in 0..2 {
+                assert bring_all()? == "done 4 3 255 255 "
+                assert all()? == RESULT
+            }
+            let .Some(i) = latest(1)?.0 else {
+                assert false
+                return
+            }
+            assert left(i.skipped) == [Left { title: "Wiki", url: "https://c.test/f", why: "needs a password" }]
+            assert left(i.problems).is_empty()
+            // What the user did in Reader since then stays.
+            sql.exec_script("UPDATE subscriptions SET folder_id = NULL, title = 'Mine', full_articles = 0 WHERE feed_id = 1; DELETE FROM unread")?
+            let _ = bring_all()?
+            assert all()?.starts_with("https://a.test/f Mine - 0 1798365600,")
+            assert all()?.contains("unread 0,")
+        }
+    }
+}
+
+test "a check changes nothing until the user agrees" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
+            assert bring_all()? == "stopped 4 3 256 0 This check is too old. Enter the API key again."
+            assert text("SELECT (SELECT count(*) FROM feeds) || (SELECT count(*) FROM folders) || (SELECT count(*) FROM entries) AS t")? == "000"
+        }
+        click("stopped")?
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } { assert bring_all()? == "stopped 4 3 256 0 " }
+    }
+}
+
+test "an import that was stopped goes on as if nothing had happened" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        click("running")?
+        click("stopping")?
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
+            assert bring_all()? == "stopped 4 3 255 200 "
+            // Its articles are there, and the feed is not, so that nothing looks finished.
+            assert text("SELECT (SELECT count(*) FROM entries) || ' ' || (SELECT count(*) FROM subscriptions) AS t")? == "200 0"
+        }
+        sql.exec_script("DROP TRIGGER click_stopping")?
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
+            assert bring_all()? == "done 4 3 255 255 "
+            assert all()? == RESULT
+        }
+    }
+}
+
+test "a feed that fails is named and the others come" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        click("running")?
+        provide { std.sys.Dns.Memory, Miniflux("1"), Later, Hand } {
+            assert bring_all()? == "done 4 3 255 5 "
+            assert left(text("SELECT problems AS t FROM imports")?) == [Left { title: "Birds", url: "https://a.test/f", why: "The site has a problem (502)." }]
+            assert text("SELECT count(*) || '' AS t FROM subscriptions")? == "2"
+        }
+        provide { std.sys.Dns.Memory, Miniflux("all"), Later, Hand } { assert bring_all()? == "failed 4 3 255 0 The site has a problem (502)." }
+    }
+}
+
+test "a feed that somebody else follows" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        click("running")?
+        sql.exec_script("INSERT INTO feeds(id, url, checked_at, next_check) VALUES(9, 'https://b.test/f', 1, 5000000000); INSERT INTO subscriptions(user_id, feed_id) VALUES(2, 9);
+            INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(1, 9, 'old', '', 'old', '', 1798365000, '', '', '', 1, '', 0, 0, 0), (2, 9, 'new', '', 'new', '', 1798366000, '', '', '', 1, '', 0, 0, 0);
+            INSERT INTO unread(user_id, entry_id, feed_id, published) VALUES(2, 1, 9, 1798365000), (2, 2, 9, 1798366000)")?
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
+            let _ = bring_all()?
+            // Published after Miniflux's last look.
+            assert text("SELECT group_concat(e.title, ' ') AS t FROM unread u JOIN entries e ON e.id = u.entry_id WHERE u.user_id = 1 AND e.feed_id = 9")? == "new 2-1"
+            assert text("SELECT group_concat(entry_id, ' ') AS t FROM unread WHERE user_id = 2")? == "1 2"
+            assert text("SELECT next_check || '' AS t FROM feeds WHERE id = 9")? == "5000000000"
+        }
+    }
+}
+
+/// Keeps no wish, and checks that it has the key.
+layer Hand: Desk { fn hand(wish: Wish) { assert wish.source.key == KEY } }
+
+test "one import at a time, and only its own user leads it" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()), Hand } {
+        assert begin(1, source(), 100)? is .Some(1)
+        assert begin(1, source(), 100)? is .None && begin(2, source(), 100)? is .None
+        assert latest(2)?.0 is .None && latest(2)?.1 && !latest(1)?.1
+        sql.exec_script("UPDATE imports SET state = 'review'")?
+        go(2, 1)?
+        stop(2, 1)?
+        assert state(1)? == "review"
+        go(1, 1)?
+        assert state(1)? == "running"
+        stop(1, 1)?
+        assert state(1)? == "stopping"
+        abandon(1, "failed", "It crashed.")?
+        assert state(1)? == "stopped"
+        assert begin(2, source(), 100)? is .Some(2)
+        abandon(0, "stopped", "Reader was restarted.")?
+        assert latest(2)?.0 is .Some(i) && i.state == "stopped" && i.why == "Reader was restarted." && i.address == "flux.test"
+        // The key is nowhere.
+        assert text("SELECT group_concat(address || state || skipped || problems || why) AS t FROM imports")?.contains(KEY) == false
+    }
+}
+
+test "an address without a Miniflux ends the check" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
+            let .Some(id) = begin(1, source(), 100)? else { return }
+            run(id, source(), reader.work.Settings { data: "", private_hosts: [], program: "reader" })?
+            assert text("SELECT state || ' ' || why AS t FROM imports")? == "failed The host flux.test was not found."
+        }
+    }
+}
