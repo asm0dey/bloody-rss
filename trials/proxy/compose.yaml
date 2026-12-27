@@ -1,0 +1,21 @@
+# Added to the compose.yaml of the project. The proxy shares the network of Reader, so that deploy/reader.conf finds it at 127.0.0.1 as on a server.
+services:
+  reader:
+    ports: !override ["127.0.0.1:8443:443"]
+  proxy:
+    image: openresty/openresty:1.31.9.1-alpine@sha256:604c8c67ac5531f564c4ad282a8c3bb137c5a5ecb6caefb6e4354fae9d96b637
+    network_mode: service:reader
+    depends_on: { authelia: { condition: service_healthy } }
+    volumes:
+      - ./conf.d:/etc/nginx/conf.d:ro
+      - ./snippets:/usr/local/openresty/nginx/conf/snippets:ro
+  authelia:
+    image: authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
+    volumes: ["./authelia:/config:ro"]
+  feeds:
+    image: python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193
+    command: python3 -I /feeds.py
+    working_dir: /site
+    environment: { FEEDS_ADDRESS: 0.0.0.0 }
+    init: true
+    volumes: ["./feeds.py:/feeds.py:ro", "./feeds:/site/build/browser/feeds:ro"]

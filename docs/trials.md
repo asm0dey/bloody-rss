@@ -188,3 +188,6 @@ Release build on the owner's computer, 27 December 2026.
   of a database of 430 MB took 0.9 s.
 - **The container** (`trials/container.sh`): 33 MB. Healthy after 3 s, feed updates back 1 s after they were killed, nothing lost after `kill -9`, stopped in under a second.
 - **Memory** with 100,000 articles, eight feeds of 9 to 10 MB fetched at once, pages and a backup meanwhile: at most 594 MB. The limit in `compose.yaml` is twice that.
+- **openresty 1.31 and Authelia 4.39** (`trials/proxy/run.sh`): a visitor who sends the sign-in headers or even the secret stays who they are, and eleven odd addresses under the
+  phone paths open no page of the website. 10,000 article ids for a phone take 25 kB. Found on the way: uploads of more than 1 MB failed with error 500. A person in a browser
+  (`trials/proxy/browser.js`) signs in, adds a feed, reads, stars, searches and signs out at 390 and 1360 px.

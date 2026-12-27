@@ -53,58 +53,18 @@ Reader has no passwords for the website. It believes these headers, but only whe
 **The proxy must set all four itself on every request**, so that nothing a visitor sends in them gets through. `proxy_set_header`
 does that: it replaces the visitor's header, and leaves it out when the new value is empty.
 
-`authelia-location.conf` is the file from [Authelia's nginx guide](https://www.authelia.com/integration/proxies/nginx/).
+The two files for openresty are ready in `deploy/`:
 
-```nginx
-server {
-    listen 443 ssl;
-    server_name news.example;
-    include snippets/ssl.conf;
-    include snippets/authelia-location.conf;
+- **`deploy/reader.conf`** is the site. It needs `snippets/ssl.conf` and `snippets/authelia-location.conf` from
+  [Authelia's nginx guide](https://www.authelia.com/integration/proxies/nginx/).
+- **`deploy/reader-sync.conf`** goes to `snippets/reader-sync.conf`. Phone apps cannot show Authelia's page: they sign in with app passwords, on a port without the website.
 
-    location / {
-        auth_request /internal/authelia/authz;
-        auth_request_set $user $upstream_http_remote_user;
-        auth_request_set $name $upstream_http_remote_name;
-        auth_request_set $groups $upstream_http_remote_groups;
-        auth_request_set $redirection_url $upstream_http_location;
-        error_page 401 =302 $redirection_url;
-
-        proxy_set_header Host $host;
-        proxy_set_header Remote-User $user;
-        proxy_set_header Remote-Name $name;
-        proxy_set_header Remote-Groups $groups;
-        proxy_set_header X-Reader-Proxy "the value of READER_PROXY_SECRET";
-        proxy_pass http://127.0.0.1:8080;
-    }
-
-    # Phone apps cannot show Authelia's page. They sign in with app passwords, on a port without the website.
-    location = /accounts/ClientLogin {
-        include snippets/reader-sync.conf;
-    }
-    location /reader/api/ {
-        include snippets/reader-sync.conf;
-    }
-}
-```
-
-`snippets/reader-sync.conf`:
-
-```nginx
-auth_request off;
-proxy_set_header Host $host;
-proxy_set_header Remote-User "";
-proxy_set_header Remote-Name "";
-proxy_set_header Remote-Groups "";
-proxy_set_header X-Reader-Proxy "the value of READER_PROXY_SECRET";
-proxy_pass http://127.0.0.1:8081;
-gzip on;
-gzip_types application/json;
-gzip_proxied any;
-```
+Replace `news.example` and `PROXY_SECRET` in them. `trials/proxy/run.sh` tries exactly these files with a real openresty and a real Authelia.
 
 - Keep all `proxy_set_header` lines in this one block. nginx ignores those of the outer block as soon as an inner one has its own.
-- Both files now hold a secret, so only root should be able to read them.
+- Both files then hold a secret, so only root should be able to read them.
+- `client_max_body_size` belongs to the whole server. In `location /` alone, an upload of more than 1 MB ends with error 500, because the question to Authelia still has the smaller limit.
+- If openresty runs in a container itself, `127.0.0.1` is that container. Then put both into one Docker network, and use `http://reader:8080` and `http://reader:8081`.
 - Do not add an Authelia rule with `bypass` for this site. Reader would answer "You are not signed in."
 
 ## Phone apps
