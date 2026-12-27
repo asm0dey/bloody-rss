@@ -43,43 +43,6 @@ pub fn main_content(html: str) -> Option<str> {
     .Some(std.text.from_utf8_lossy(out))
 }
 
-priv fn is_void(name: str) -> bool {
-    match name {
-        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "source" | "track" | "wbr" => true
-        _ => false
-    }
-}
-
-priv fn is_inline(name: str) -> bool {
-    match name {
-        "a" | "abbr" | "b" | "big" | "bdi" | "bdo" | "cite" | "code" | "del" | "dfn" | "em" | "font" | "i" | "ins" | "kbd" | "label" | "mark" | "q" | "s" | "samp" | "small" | "span" | "strike" | "strong" | "sub" | "sup" | "time" | "tt" | "u" | "var" => true
-        _ => false
-    }
-}
-
-/// The HTML standard's list, plus the list and table parts that end whatever holds the paragraph.
-priv fn closes_paragraph(name: str) -> bool {
-    match name {
-        "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog" | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hgroup" | "hr" | "main" | "menu" | "nav" | "ol" | "p" | "pre" | "search" | "section" | "summary" | "table" | "ul" => true
-        "li" | "dt" | "dd" | "td" | "th" | "tr" | "tbody" => true
-        _ => false
-    }
-}
-
-/// Whether opening `new` ends an open `old`, as in `<li>one<li>two`.
-priv fn ends(new: str, old: str) -> bool {
-    match old {
-        "p" => closes_paragraph(new)
-        "li" => new == "li"
-        "a" => new == "a"
-        "dt" | "dd" => new == "dt" || new == "dd"
-        "td" | "th" => new == "td" || new == "th" || new == "tr" || new == "tbody"
-        "tr" => new == "tr" || new == "tbody"
-        "option" => new == "option"
-        _ => false
-    }
-}
-
 priv fn node(name: str, text: str, attrs: Vec<reader.html.Attr>, parent: u64, depth: u64) -> Node {
     Node { name: name.clone(), text: text.clone(), attrs: attrs.clone(), parent, depth, last: 0, chars: 0, own_chars: 0, link_chars: 0, commas: 0, has_h1: false, skipped: false, score: 0.0, prose: 0.0 }
 }
@@ -95,13 +58,13 @@ priv fn build(html: str) -> Vec<Node> {
                 if name == "html" || name == "body" || name == "head" { continue }
                 let open = at
                 while open != 0 {
-                    if ends(name, nodes[open].name) {
+                    if reader.html.ends(name, nodes[open].name) {
                         at = nodes[open].parent
-                    } else if !is_inline(nodes[open].name) { break }
+                    } else if !reader.html.is_inline(nodes[open].name) { break }
                     open = nodes[open].parent
                 }
                 nodes.push(node(name, "", attrs, at, nodes[at].depth + 1))
-                if !is_void(name) && nodes[at].depth < MAX_DEPTH { at = nodes.len() - 1 }
+                if !reader.html.is_void(name) && nodes[at].depth < MAX_DEPTH { at = nodes.len() - 1 }
             }
             .Close { name } => {
                 let open = at
@@ -110,7 +73,7 @@ priv fn build(html: str) -> Vec<Node> {
                         at = nodes[open].parent
                         break
                     }
-                    if is_inline(name) && !is_inline(nodes[open].name) { break }
+                    if reader.html.is_inline(name) && !reader.html.is_inline(nodes[open].name) { break }
                     open = nodes[open].parent
                 }
             }
@@ -150,7 +113,7 @@ priv fn measure(mut nodes: Vec<Node>) {
         nodes[p].chars += nodes[i].chars
         nodes[p].commas += nodes[i].commas
         nodes[p].link_chars += nodes[i].link_chars
-        if nodes[i].name.is_empty() || is_inline(nodes[i].name) { nodes[p].own_chars += nodes[i].chars }
+        if nodes[i].name.is_empty() || reader.html.is_inline(nodes[i].name) { nodes[p].own_chars += nodes[i].chars }
         if nodes[i].last > nodes[p].last { nodes[p].last = nodes[i].last }
         if nodes[i].has_h1 { nodes[p].has_h1 = true }
     }
@@ -315,7 +278,7 @@ priv fn write(nodes: Vec<Node>, root: u64, mut out: std.bytes.Bytes) {
                 out.push_str("\"")
             }
             out.push_str(">")
-            if !is_void(nodes[i].name) { open.push(i) }
+            if !reader.html.is_void(nodes[i].name) { open.push(i) }
         }
         i += 1
     }

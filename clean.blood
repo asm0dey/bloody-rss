@@ -1,0 +1,254 @@
+/// Makes HTML from strangers safe to show. The output is written anew from a short list of tags and attributes, and
+/// every text and value is escaped, so nothing of the input is copied through.
+namespace reader.clean
+
+const MAX_DEPTH: u64 = 100
+const SNIPPET: u64 = 200
+
+pub struct Cleaned { html: str, text: str, first_image: str }
+
+struct Writer { out: std.bytes.Bytes, text: str, open: Vec<str>, ignored: u64, first_image: str }
+
+/// Relative links count from `base`, the address of the article.
+pub fn clean(input: str, base: str) -> Cleaned {
+    let w = Writer { out: std.bytes.Bytes.new(), text: "", open: [], ignored: 0, first_image: "" }
+    // Inside an element that is dropped with its content: its name, and how many of the same name are open.
+    let dropping = ""
+    let nested: u64 = 0
+    let linked = false
+    for token in reader.html.tokenize(input) {
+        if !dropping.is_empty() {
+            match token {
+                .Open { name, attrs, self_closing } => {
+                    if name == dropping && !self_closing { nested += 1 }
+                    if name == "source" && !linked && (dropping == "video" || dropping == "audio") {
+                        linked = write_player(mut w, attrs, base)
+                    }
+                }
+                .Close { name } => {
+                    if name == dropping { nested -= 1 }
+                    if nested == 0 { dropping = "" }
+                }
+                .Text { .. } => {}
+            }
+            continue
+        }
+        match token {
+            .Text { text } => {
+                html.escape_text_into(text.replace("\0", ""), mut w.out)
+                w.text.push(text)
+            }
+            .Open { name, attrs, self_closing } => {
+                if is_dropped(name) {
+                    if name == "iframe" || name == "video" || name == "audio" { linked = write_player(mut w, attrs, base) }
+                    if !self_closing || name != "svg" && name != "math" {
+                        dropping = name.clone()
+                        nested = 1
+                    }
+                } else {
+                    let tag = plain_name(name)
+                    if is_allowed(tag) { write_open(mut w, tag, attrs, base) }
+                }
+            }
+            .Close { name } => write_close(mut w, plain_name(name))
+        }
+    }
+    close_down_to(mut w, 0)
+    let words = w.text.split_whitespace()
+    Cleaned { html: std.text.from_utf8_lossy(w.out), text: std.text.join(words, " "), first_image: w.first_image.clone() }
+}
+
+/// The start of a text, cut at a word.
+pub fn snippet(text: str) -> str {
+    if std.text.char_count(text) <= SNIPPET { return text.clone() }
+    let end: u64 = 0
+    let count: u64 = 0
+    let last_space: u64 = 0
+    for (at, c) in text.char_indices() {
+        if count == SNIPPET - 1 {
+            end = at
+            break
+        }
+        if c == ' ' { last_space = at }
+        count += 1
+    }
+    let cut = if last_space > 0 { last_space } else { end }
+    let start: str = text[..cut].clone()
+    "$start…"
+}
+
+pub fn is_allowed(name: str) -> bool {
+    match name {
+        "a" | "abbr" | "b" | "blockquote" | "br" | "caption" | "cite" | "code" | "col" | "colgroup" | "dd" | "del" | "details" | "dfn" | "div" | "dl" | "dt" | "em" | "figcaption" | "figure" => true
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "i" | "img" | "ins" | "kbd" | "li" | "mark" | "ol" | "p" | "pre" | "q" | "s" | "samp" | "small" | "span" | "strong" | "sub" | "summary" | "sup" => true
+        "table" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "u" | "ul" | "var" => true
+        _ => false
+    }
+}
+
+/// These go together with everything inside them.
+priv fn is_dropped(name: str) -> bool {
+    match name {
+        "script" | "style" | "svg" | "math" | "form" | "iframe" | "object" | "noscript" | "noembed" | "noframes" | "xmp" | "template" => true
+        "textarea" | "select" | "button" | "title" | "head" | "audio" | "video" | "canvas" => true
+        _ => false
+    }
+}
+
+/// Sections become plain blocks, so that their texts do not run together.
+priv fn plain_name(name: str) -> str {
+    match name {
+        "address" | "article" | "aside" | "center" | "footer" | "header" | "main" | "nav" | "section" => "div"
+        _ => name.clone()
+    }
+}
+
+priv fn write_open(mut w: Writer, name: str, attrs: Vec<reader.html.Attr>, base: str) {
+    if name == "img" {
+        write_image(mut w, attrs, base)
+        return
+    }
+    let i = w.open.len()
+    let keep = i
+    while i > 0 {
+        i -= 1
+        if reader.html.ends(name, w.open[i]) {
+            keep = i
+        } else if !reader.html.is_inline(w.open[i]) { break }
+    }
+    close_down_to(mut w, keep)
+    if !reader.html.is_inline(name) { w.text.push(" ") }
+    if !reader.html.is_void(name) {
+        if w.open.len() >= MAX_DEPTH {
+            w.ignored += 1
+            return
+        }
+        w.open.push(name.clone())
+    }
+    w.out.push_str("<")
+    w.out.push_str(name)
+    for a in attrs {
+        match (name, a.name) {
+            ("a", "href") => {
+                let href = link(a.value, base)
+                if !href.is_empty() {
+                    write_attr(mut w.out, "href", href)
+                    write_attr(mut w.out, "target", "_blank")
+                    write_attr(mut w.out, "rel", "noopener noreferrer")
+                }
+            }
+            ("a", "title") => write_attr(mut w.out, "title", a.value)
+            ("td" | "th", "colspan" | "rowspan") | ("ol", "start") => {
+                if is_number(a.value) { write_attr(mut w.out, a.name, a.value) }
+            }
+            _ => {}
+        }
+    }
+    w.out.push_str(">")
+}
+
+priv fn write_close(mut w: Writer, name: str) {
+    if reader.html.is_void(name) || !is_allowed(name) { return }
+    if w.ignored > 0 {
+        w.ignored -= 1
+        return
+    }
+    let i = w.open.len()
+    while i > 0 {
+        i -= 1
+        if w.open[i] == name {
+            close_down_to(mut w, i)
+            return
+        }
+        if reader.html.is_inline(name) && !reader.html.is_inline(w.open[i]) { return }
+    }
+}
+
+priv fn close_down_to(mut w: Writer, depth: u64) {
+    while w.open.len() > depth {
+        let .Ok(name) = try w.open.pop() else { return }
+        if !reader.html.is_inline(name) { w.text.push(" ") }
+        w.out.push_str("</")
+        w.out.push_str(name)
+        w.out.push_str(">")
+    }
+}
+
+priv fn write_attr(mut out: std.bytes.Bytes, name: str, value: str) {
+    out.push_str(" ")
+    out.push_str(name)
+    out.push_str("=\"")
+    html.escape_attr_into(value.replace("\0", ""), mut out)
+    out.push_str("\"")
+}
+
+priv fn write_image(mut w: Writer, attrs: Vec<reader.html.Attr>, base: str) {
+    let src = web_link(reader.html.value(attrs, "src"), base)
+    let width = reader.html.value(attrs, "width")
+    let height = reader.html.value(attrs, "height")
+    if src.is_empty() || is_dot(width) && is_dot(height) { return }
+    if src.starts_with("http://") {
+        let rest: str = src[7..].clone()
+        src = "https://$rest"
+    }
+    if w.first_image.is_empty() { w.first_image = src.clone() }
+    w.out.push_str("<img")
+    write_attr(mut w.out, "src", src)
+    for name in ["alt", "title"] {
+        let text = reader.html.value(attrs, name)
+        if !text.is_empty() { write_attr(mut w.out, name, text) }
+    }
+    if is_number(width) { write_attr(mut w.out, "width", width) }
+    if is_number(height) { write_attr(mut w.out, "height", height) }
+    write_attr(mut w.out, "loading", "lazy")
+    write_attr(mut w.out, "referrerpolicy", "no-referrer")
+    w.out.push_str(">")
+}
+
+/// A link in place of an embedded player. Returns whether there was an address to link to.
+priv fn write_player(mut w: Writer, attrs: Vec<reader.html.Attr>, base: str) -> bool {
+    let src = web_link(reader.html.value(attrs, "src"), base)
+    if src.is_empty() { return false }
+    for start in ["https://www.youtube.com/embed/", "https://www.youtube-nocookie.com/embed/"] {
+        if src.starts_with(start) {
+            let rest: str = src[start.len()..].clone()
+            let id = rest.split("?").get_cloned(0) ?? ""
+            src = "https://www.youtube.com/watch?v=$id"
+        }
+    }
+    write_open(mut w, "a", [reader.html.Attr { name: "href", value: src.clone() }], base)
+    html.escape_text_into(src, mut w.out)
+    w.text.push(" $src ")
+    write_close(mut w, "a")
+    true
+}
+
+/// The whole address behind `href`, or nothing if it is not a web or mail address.
+priv fn link(href: str, base: str) -> str {
+    let given = std.text.trim_bytes(href, { c => c <= ' ' })
+    if given.is_empty() { return "" }
+    let resolved: Option<std.url.Url> = try std.url.resolve(base, given)
+    let alone: Option<std.url.Url> = if resolved is .Some(_) { .None } else { try std.url.parse(given) }
+    let found = if resolved is .Some(_) { resolved } else { alone }
+    let .Some(u) = found else { return "" }
+    match u.scheme {
+        "http" | "https" | "mailto" => u.href()
+        _ => ""
+    }
+}
+
+/// Like `link`, without mail addresses.
+pub fn web_link(href: str, base: str) -> str {
+    let address = link(href, base)
+    if address.starts_with("mailto:") { "" } else { address }
+}
+
+priv fn is_dot(size: str) -> bool { size == "0" || size == "1" }
+
+priv fn is_number(s: str) -> bool {
+    if s.is_empty() || s.len() > 5 { return false }
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { return false }
+    }
+    true
+}

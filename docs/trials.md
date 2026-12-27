@@ -49,3 +49,9 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
   write-ahead log into the main file during the copy. Test it before relying on it.
 - The tokenizer is not a sanitiser's only defence: browsers treat some elements (`xmp`, `noembed`, `svg` contents)
   differently. The sanitiser must rebuild and escape everything it lets through, from a list of allowed names.
+
+## Part 2: the feed engine
+
+- **Sanitiser:** 12,535 random documents gave only allowed tags and attributes, and cleaning twice changed nothing.
+  61 attack cases and the 61 saved pages were cleaned and loaded in Chromium, offline: 65,889 elements, no script ran,
+  no element, attribute or address outside the lists.
