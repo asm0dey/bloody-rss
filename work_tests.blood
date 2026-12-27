@@ -151,3 +151,19 @@ test "settings come from the environment" {
         assert settings() is .Err(_)
     }
 }
+
+test "the pause ends when a feed becomes due" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.MemoryWith(memory()) } {
+        let start = std.sys.Clock.now()
+        pause(false)?
+        assert std.sys.Clock.now() - start == 15_000_000_000
+        follow(1, "http://good.test/x")?
+        let due = now() + 4
+        let _ = sql"UPDATE feeds SET next_check = $due".exec()?
+        pause(false)?
+        assert std.sys.Clock.now() - start == 19_000_000_000
+        // Something could not be stored: the same feeds are still due and must wait.
+        pause(true)?
+        assert std.sys.Clock.now() - start == 319_000_000_000
+    }
+}

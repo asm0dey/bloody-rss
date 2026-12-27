@@ -240,3 +240,134 @@ test "a page of fifty articles is small" {
         }
     }
 }
+
+/// Every address that changes something, with a form that it accepts.
+priv fn changes() -> Vec<(str, str)> {
+    [("/read", "id=1&value=1"), ("/star", "id=1&value=1"), ("/read-all", "place=all&upto=9"), ("/refresh", "")]
+}
+
+const ORIGIN: str = "Origin: https://news.example\r\n"
+
+/// Everything that a change can change.
+priv fn state() -> i64 needs { sql.Db } fails { sql.Error } {
+    count("SELECT (SELECT count(*) FROM unread) + 100 * (SELECT count(*) FROM starred) + 10000 * (SELECT count(*) FROM feeds WHERE next_check = 99999999999) AS n")?
+}
+
+test "only forms of this site change something" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    sql.exec_script("UPDATE feeds SET next_check = 99999999999")?
+                    let before = state()?
+                    for c in changes() {
+                        for origin in ["", "Origin: null\r\n", "Origin: https://evil.example\r\n", "Origin: http://news.example\r\n", "Origin: https://news.example.evil.example\r\n", "Origin: \r\n"] {
+                            assert http.call(.Post, c.0, "${signed("ann")}$origin", c.1).status == 403
+                        }
+                        assert http.call(.Post, c.0, ORIGIN, c.1).status == 403
+                        assert http.call(.Get, c.0, "${signed("ann")}$ORIGIN").status == 405
+                        assert state()? == before
+                    }
+                    for c in changes() {
+                        let r = http.call(.Post, c.0, "${signed("ann")}$ORIGIN", "${c.1}&back=/feed/1?show=all")
+                        assert r.status == 303
+                        assert r.header("Location") == .Some("/feed/1?show=all")
+                        assert http.call(.Post, c.0, "${signed("ann")}${ORIGIN}X-Pane: feeds\r\n", c.1).status == 204
+                    }
+                    assert state()? == 101
+                }
+            }
+        }
+    }
+}
+
+test "a change only leads back to this site" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    for back in ["", "//evil.example", "https://evil.example", "/%5Cevil.example", "%5C%5Cevil.example", "javascript:alert(1)", "all", "/%09/evil.example", "/a%0D%0ASet-Cookie: a=b", "%ff"] {
+                        let r = http.call(.Post, "/read", "${signed("ann")}$ORIGIN", "id=1&value=1&back=$back")
+                        assert r.status == 303
+                        assert r.header("Location") == .Some("/all")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "broken forms change nothing" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let before = state()?
+                    for c in [("/read", ""), ("/read", "id=1"), ("/read", "value=1"), ("/read", "id=1&value=2"), ("/read", "id=x&value=1"), ("/read", "id=1&id=x&value=1"), ("/star", "id=1"), ("/star", "value=1"), ("/star", "id=%ff&value=1"),
+                        ("/read-all", "place=all"), ("/read-all", "upto=9"), ("/read-all", "place=feed/x&upto=9"), ("/read-all", "place=feed&upto=9"), ("/read-all", "place=nothing/1&upto=9"), ("/read-all", "place=all&upto=x"), ("/refresh", "feed=x")] {
+                        assert http.call(.Post, c.0, "${signed("ann")}$ORIGIN", c.1).status == 400
+                    }
+                    assert state()? == before
+                    assert http.call(.Get, "/all", signed("ann")).status == 200
+                    // Gone since the page was made.
+                    assert http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=99&value=1").status == 303
+                    assert body(http.call(.Get, "/all/article/99", signed("ann"))).contains("This article is gone. Reader deletes old articles that you have read.")
+                }
+            }
+        }
+    }
+}
+
+test "a page has the buttons for its place" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let html = body(http.call(.Get, "/folder/1/article/1", signed("ann")))
+                    assert html.contains("name=\"place\" value=\"folder/1\"") && html.contains("name=\"upto\" value=\"2\"")
+                    assert html.contains("name=\"back\" value=\"/folder/1/article/1\"")
+                    assert html.contains("Mark as read") && html.contains("Add star") && html.contains("Refresh feeds")
+                    let _ = http.call(.Post, "/read", "${signed("ann")}$ORIGIN", "id=1&value=1")
+                    let _ = http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=1&value=1")
+                    let after = body(http.call(.Get, "/all/article/1", signed("ann")))
+                    assert after.contains("Keep unread") && after.contains("Remove star")
+                    // Without a subscription there is no read mark to keep.
+                    sql.exec_script("DELETE FROM subscriptions WHERE user_id = 1 AND feed_id = 1")?
+                    assert !body(http.call(.Get, "/all/article/1", signed("ann"))).contains("Keep unread")
+                }
+            }
+        }
+    }
+}
+
+test "a locked database is only a short trouble" {
+    let folder = "build/test-locked"
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        std.sys.Fs.make_dir_all(folder)?
+        for end in ["", "-wal", "-shm"] { let _: Option<()> = try std.sys.Fs.remove("$folder/t.db$end") }
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.Open("$folder/t.db", sql.sqlite.OpenOptions { trusted: true }) } {
+                let _ = sql.migrate(reader.store.migrations())?
+                set_up()?
+                let status = sql.tx_write { mut tx: sql.Tx =>
+                    let _ = tx.exec(sql"DELETE FROM starred")?
+                    provide { sql.sqlite.Open("$folder/t.db", sql.sqlite.OpenOptions { trusted: true, busy_ms: 50 }) } {
+                        provide { Web(site(), "v1") } {
+                            let r = http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=1&value=1")
+                            assert body(r).contains("Reader is busy. Try again in a moment.")
+                            r.status
+                        }
+                    }
+                }?
+                assert status == 503
+                provide { Web(site(), "v1") } {
+                    assert http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=1&value=1").status == 303
+                }
+            }
+        }
+    }
+}

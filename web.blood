@@ -13,6 +13,11 @@ const FOLDER: u32 = 11
 const FEED: u32 = 12
 /// Added to the three above for an article in that list.
 const ARTICLE: u32 = 10
+/// From here on, addresses that change something.
+const READ: u32 = 30
+const STAR: u32 = 31
+const READ_ALL: u32 = 32
+const REFRESH: u32 = 33
 
 pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -25,6 +30,10 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Get, "/all/article/{entry}", ALL + ARTICLE)?
         b.add(.Get, "/folder/{id}/article/{entry}", FOLDER + ARTICLE)?
         b.add(.Get, "/feed/{id}/article/{entry}", FEED + ARTICLE)?
+        b.add(.Post, "/read", READ)?
+        b.add(.Post, "/star", STAR)?
+        b.add(.Post, "/read-all", READ_ALL)?
+        b.add(.Post, "/refresh", REFRESH)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -39,16 +48,89 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         try {
             let admin = !settings.dev_user.is_empty() || is_admin(settings, req.header("Remote-Groups") ?? "")
             let user = reader.account.visit(name, req.header("Remote-Name") ?? "", admin, reader.work.now())?
-            answer(req, user, version)?
+            answer(req, user, settings, version)?
         } catch { e => failure(e) }
     }
 }
 
-priv fn answer(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db } fails { sql.Error } {
-    match req.route_id {
-        HOME => go("/all")
-        _ => read(req, user, version)?
+priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if req.route_id == HOME { return go("/all") }
+    if req.route_id < READ { return read(req, user, version)? }
+    let form = match change(req, settings) {
+        .Ok(form) => form
+        .Err(answer) => return answer
     }
+    if !act(req.route_id, user, form)? { return sentence(400, "Reader did not understand this form. Go back and try again.") }
+    if req.header("X-Pane") is .Some(_) { return http.Response.empty(204) }
+    go(back(form))
+}
+
+/// The form of a request that changes something. Every such request passes here: a browser says in `Origin` which site
+/// a form is on, so other sites cannot use the sign-in of a visitor.
+priv fn change(req: http.Request, settings: reader.serve.Settings) -> Result<Vec<(str, str)>, http.Response> {
+    if req.header("Origin") != .Some(settings.url.clone()) { return .Err(sentence(403, "This form did not come from Reader.")) }
+    .Ok(http.Form.parse(std.text.from_utf8_lossy(req.body_bytes())))
+}
+
+/// False if the form is not complete.
+priv fn act(route: u32, user: reader.account.User, form: [(str, str)]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let on: Option<bool> = match field(form, "value") {
+        "1" => .Some(true)
+        "0" => .Some(false)
+        _ => .None
+    }
+    match route {
+        READ => {
+            let ids: Vec<i64> = []
+            for pair in form {
+                if pair.0 == "id" { ids.push(number(.Some(pair.1.clone()))) }
+            }
+            let .Some(on) = on else { return false }
+            if ids.is_empty() || ids.contains(0) { return false }
+            reader.library.set_read(user.id, ids, on)?
+        }
+        STAR => {
+            let id = number(.Some(field(form, "id")))
+            let .Some(on) = on else { return false }
+            if id == 0 { return false }
+            reader.library.set_starred(user.id, id, on)?
+        }
+        READ_ALL => {
+            let upto = number(.Some(field(form, "upto")))
+            let .Some(place) = place_of(field(form, "place")) else { return false }
+            if upto == 0 { return false }
+            reader.library.read_all(user.id, place, upto)?
+        }
+        _ => {
+            let feed = number(.Some(field(form, "feed")))
+            if feed == 0 && !field(form, "feed").is_empty() { return false }
+            let _ = reader.library.refresh(user.id, if feed == 0 { .None } else { .Some(feed) }, reader.work.now())?
+        }
+    }
+    true
+}
+
+priv fn field(form: [(str, str)], key: str) -> str { http.Form.get_cloned(form, key) ?? "" }
+
+/// `all`, `folder/7` or `feed/7`.
+priv fn place_of(text: str) -> Option<reader.library.Place> {
+    if text == "all" { return .Some(.Everything) }
+    let parts = text.split("/")
+    let id = number(parts.get_cloned(1))
+    if parts.len() != 2 || id == 0 { return .None }
+    match parts[0] {
+        "folder" => .Some(.Folder { id })
+        "feed" => .Some(.Feed { id })
+        _ => .None
+    }
+}
+
+/// The page that a form was on, if it is one of this site.
+priv fn back(form: [(str, str)]) -> str {
+    let path = field(form, "back")
+    // Only what this site itself puts into its addresses, so nothing that a browser could read as another host.
+    let plain = std.bytes.of_str(path).all({ b => b > 32 && b < 127 && b != '\\' })
+    if path.starts_with("/") && !path.starts_with("//") && plain { path } else { "/all" }
 }
 
 /// A list, or an article in its list.
@@ -71,7 +153,7 @@ priv fn read(req: http.Request, user: reader.account.User, version: str) -> http
     let article: Option<reader.library.Article> = if opened { reader.library.article(user.id, id)? } else { .None }
     if opened && article is .None { return missing(user, version, "This article is gone. Reader deletes old articles that you have read.") }
     let pane: reader.page.Pane = if opened { .Article } else if http.Form.get_cloned(query, "pane") == .Some("feeds") { .Feeds } else { .List }
-    let f = reader.page.Frame { user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?, view, pane, opened: id, version: version.clone() }
+    let f = reader.page.Frame { user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?, view, pane, opened: id, newest: reader.library.newest()?, version: version.clone() }
     let after = cursor(http.Form.get_cloned(query, "after") ?? "")
     match (req.header("X-Pane") ?? "", article) {
         ("feeds", _) => page(200, reader.page.feeds_pane(f))

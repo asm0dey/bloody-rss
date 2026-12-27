@@ -7,7 +7,7 @@ priv fn shelf(id: i64, name: str, folder: str) -> reader.library.Shelf {
 }
 
 priv fn frame(shelves: Vec<reader.library.Shelf>) -> Frame {
-    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, version: "v1" }
+    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, newest: 9, version: "v1" }
 }
 
 priv fn a_line(title: str) -> reader.library.Line {
@@ -15,7 +15,7 @@ priv fn a_line(title: str) -> reader.library.Line {
 }
 
 priv fn an_article(title: str, link: str) -> reader.library.Article {
-    reader.library.Article { id: 1, feed_id: 1, feed: title.clone(), title: title.clone(), author: title.clone(), link: link.clone(), audio: link.clone(), published: 0, minutes: 2, html: "<p>x</p>", unread: 1, starred: 0 }
+    reader.library.Article { id: 1, feed_id: 1, feed: title.clone(), title: title.clone(), author: title.clone(), link: link.clone(), audio: link.clone(), published: 0, minutes: 2, html: "<p>x</p>", unread: 1, starred: 0, followed: 1 }
 }
 
 const BAD: str = "<script>alert(1)</script>\"'><img src=x>"

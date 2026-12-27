@@ -177,11 +177,26 @@ pub fn forever(settings: Settings) needs { std.sys.Fs, std.sys.Process, std.sys.
                         std.sys.Stdio.eprintln("reader work: $e")
                         true
                     } }
-                    // After a database error a longer pause, so that no site is asked again and again for nothing.
-                    std.sys.Clock.sleep(std.time.seconds(if broken { 300 } else { 15 }))
+                    try { pause(broken)? } catch { e => {
+                        std.sys.Stdio.eprintln("reader work: $e")
+                        std.sys.Clock.sleep(std.time.seconds(300))
+                    } }
                 }
             }
         }
+    }
+}
+
+/// Between two rounds. A feed that becomes due, such as a new one, ends it.
+priv fn pause(broken: bool) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    // After a database error no site is asked again and again for nothing.
+    if broken {
+        std.sys.Clock.sleep(std.time.seconds(300))
+        return
+    }
+    for _ in 0..15 {
+        std.sys.Clock.sleep(std.time.seconds(1))
+        if !reader.store.due(now(), 1)?.is_empty() { return }
     }
 }
 

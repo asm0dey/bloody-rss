@@ -134,3 +134,79 @@ test "the articles before and after" {
         assert beside(1, view(.Everything, .All), 99)? == (.None, .None)
     }
 }
+
+priv fn numbers(query: str) -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join(sql.query_as<Number>(query, [])?.map({ n => "${n.n}" }), " ")
+}
+
+const UNREAD: str = "SELECT entry_id AS n FROM unread WHERE user_id = 1 ORDER BY 1"
+const UNREAD_2: str = "SELECT entry_id AS n FROM unread WHERE user_id = 2 ORDER BY 1"
+const STARRED: str = "SELECT entry_id AS n FROM starred WHERE user_id = 1 ORDER BY 1"
+
+test "marking twice is the same as once" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        for _ in 0..2 {
+            set_read(1, [2, 6], true)?
+            assert numbers(UNREAD)? == "3"
+        }
+        for _ in 0..2 {
+            set_read(1, [6, 1, 99], false)?
+            assert numbers(UNREAD)? == "1 3 6"
+        }
+        assert shown(1, .Everything, .Unread)? == "6 3 1"
+        for _ in 0..2 {
+            set_starred(1, 3, true)?
+            set_starred(1, 99, true)?
+            assert numbers(STARRED)? == "1 3 4"
+        }
+        for _ in 0..2 {
+            set_starred(1, 3, false)?
+            assert numbers(STARRED)? == "1 4"
+        }
+        set_read(1, [], true)?
+        assert numbers(UNREAD_2)? == "4 5"
+    }
+}
+
+test "nobody marks the articles of others" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        set_read(2, [1, 2, 3], false)?
+        set_read(2, [2, 3, 6], true)?
+        set_starred(2, 1, true)?
+        read_all(2, .Folder { id: 1 }, 99)?
+        read_all(2, .Feed { id: 1 }, 99)?
+        assert numbers(UNREAD_2)? == "4 5"
+        assert numbers(UNREAD)? == "2 3 6"
+        assert numbers("SELECT entry_id AS n FROM starred WHERE user_id = 2")? == "5"
+    }
+}
+
+test "all as read, up to what the page showed and only in its place" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        read_all(1, .Folder { id: 1 }, 5)?
+        assert numbers(UNREAD)? == "2 6"
+        read_all(1, .Feed { id: 2 }, 5)?
+        assert numbers(UNREAD)? == "6"
+        read_all(1, .Everything, 5)?
+        assert numbers(UNREAD)? == "6"
+        read_all(1, .Everything, 6)?
+        assert numbers(UNREAD)? == ""
+        assert numbers(UNREAD_2)? == "4 5"
+    }
+}
+
+test "a refresh asks each site at most every five minutes" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        sql.exec_script("UPDATE feeds SET next_check = 5000, checked_at = 1000; UPDATE feeds SET checked_at = 1200 WHERE id = 3")?
+        assert refresh(2, .Some(1), 1_300)? == 0
+        assert refresh(1, .Some(1), 1_299)? == 0
+        assert refresh(1, .Some(1), 1_300)? == 1
+        assert refresh(1, .None, 1_300)? == 1
+        assert refresh(1, .None, 1_300)? == 0
+        assert numbers("SELECT next_check AS n FROM feeds ORDER BY id")? == "1300 1300 5000"
+    }
+}

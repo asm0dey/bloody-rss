@@ -13,6 +13,8 @@ pub struct Frame {
     pane: Pane
     /// The article that is open, or 0.
     opened: i64
+    /// The newest article when this page was made.
+    newest: i64
     version: str
 }
 
@@ -21,6 +23,9 @@ const RIGHT: str = "M5 12h14M13 6l6 6-6 6"
 const BACK: str = "M15 5l-7 7 7 7"
 const OUT: str = "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"
 const MENU: str = "M4 7h16M4 12h16M4 17h10"
+const CHECKS: str = "M3 12.5l5 5L17 8M12 16.5l1.5 1.5L22 9"
+const REFRESH: str = "M20 11a8 8 0 0 0-14.5-4L3 9.5M3 4v5.5h5.5M4 13a8 8 0 0 0 14.5 4L21 14.5M21 20v-5.5h-5.5"
+const STAR: str = "M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4 6.4 20.4l1.1-6.3L3 9.7l6.2-.9z"
 const WARNING: str = "M12 4L2.8 19.5h18.4zM12 10v4.5M12 17v.2"
 
 priv fn icon(path: str) -> html.Html {
@@ -31,6 +36,14 @@ priv fn icon(path: str) -> html.Html {
 priv fn icon_link(name: str, class: str, href: str, picture: html.Html) -> html.Html {
     html"<a class=\"round $class\" href=\"$href\" aria-label=\"$name\" title=\"$name\">$picture</a>"
 }
+
+/// A button that changes something. The answer leads back to this page.
+priv fn button(f: Frame, action: str, fields: [(str, str)], inside: html.Html) -> html.Html {
+    let back = if f.opened > 0 { article_url(f, f.opened) } else { place_url(f, f.view.place) }
+    html"<form method=\"post\" action=\"$action\">${html.each(fields, { x => html"<input type=\"hidden\" name=\"${x.0}\" value=\"${x.1}\">" })}<input type=\"hidden\" name=\"back\" value=\"$back\">$inside</form>"
+}
+
+priv fn round_button(name: str, picture: html.Html) -> html.Html { html"<button class=\"round\" aria-label=\"$name\" title=\"$name\">$picture</button>" }
 
 pub fn whole(f: Frame, lines: [reader.library.Line], article: Option<reader.library.Article>, beside: (Option<i64>, Option<i64>)) -> html.Html {
     let title = match article {
@@ -128,7 +141,7 @@ pub fn feeds_pane(f: Frame) -> html.Html {
         let bad = if s.errors > 0 { html"<span class=\"warn\" role=\"img\" aria-label=\"This feed has a problem\" title=\"This feed has a problem\">${icon(WARNING)}</span>" } else { html"" }
         rows.push(row(f, .Feed { id: s.feed_id }, s.feed, if folder == 0 { "place loose" } else { "place" }, bad))
     }
-    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div></div><div class=\"places\">$rows</div>"
+    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div>${button(f, "/refresh", [], round_button("Refresh feeds", icon(REFRESH)))}</div><div class=\"places\">$rows</div>"
 }
 
 priv fn row(f: Frame, place: reader.library.Place, name: str, class: str, extra: html.Html) -> html.Html {
@@ -157,7 +170,8 @@ pub fn list_pane(f: Frame, lines: [reader.library.Line]) -> html.Html {
         let here = if filter(t.1) == filter(f.view.show) { html.attr("aria-current", "true") } else { html.attr("data-tab", "") }
         html"<a href=\"$url\" $here>${t.0}</a>"
     })
-    html"<header class=\"bar\">${icon_link("Show feeds", "menu", "${address(f.view.place)}?pane=feeds", icon(MENU))}<div class=\"grow\"><h1>${heading(f)}</h1><small>${unread_in(f, f.view.place)} unread</small></div></header>
+    let place = address(f.view.place).trim_matches("/")
+    html"<header class=\"bar\">${icon_link("Show feeds", "menu", "${address(f.view.place)}?pane=feeds", icon(MENU))}<div class=\"grow\"><h1>${heading(f)}</h1><small>${unread_in(f, f.view.place)} unread</small></div>${button(f, "/read-all", [("place", place), ("upto", "${f.newest}")], round_button("Mark all as read", icon(CHECKS)))}</header>
 <nav class=\"tabs\" aria-label=\"Show\">$tabs</nav>
 <div class=\"lines\">${if lines.is_empty() { empty(f) } else { more(f, lines) }}</div>"
 }
@@ -211,13 +225,26 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
         .None => html"<span class=\"round next\"></span>"
     }
     let original = if web_address(a.link) { html"<a class=\"round open\" href=\"${a.link}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"Open original\" title=\"Open original\">${icon(OUT)}</a>" } else { html"" }
+    let read = if a.followed == 0 {
+        // Read marks belong to a subscription.
+        html""
+    } else if a.unread == 1 {
+        button(f, "/read", [("id", "${a.id}"), ("value", "1")], html"<button class=\"mark\">Mark as read</button>")
+    } else {
+        button(f, "/read", [("id", "${a.id}"), ("value", "0")], html"<button class=\"mark\">Keep unread</button>")
+    }
+    let star = if a.starred == 1 {
+        button(f, "/star", [("id", "${a.id}"), ("value", "0")], html"<button class=\"round star on\" aria-label=\"Remove star\" title=\"Remove star\">${icon(STAR)}</button>")
+    } else {
+        button(f, "/star", [("id", "${a.id}"), ("value", "1")], html"<button class=\"round star\" aria-label=\"Add star\" title=\"Add star\">${icon(STAR)}</button>")
+    }
     let audio = if web_address(a.audio) { html"<p><a href=\"${a.audio}\" target=\"_blank\" rel=\"noopener noreferrer\">Audio file</a></p>" } else { html"" }
     let author = if a.author.trim().is_empty() { "" } else { ", ${a.author}" }
     html"<a class=\"up\" href=\"${place_url(f, f.view.place)}\">${icon(BACK)}${heading(f)}</a>
 <article data-id=\"${a.id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span>${a.feed}$author</span></div>
 <h2 tabindex=\"-1\">${name_of(a.title, "")}</h2><div class=\"soft\">${time(a.published)}, ${a.minutes} min read</div>
 <div class=\"text\">${html.Html.raw_trusted(a.html.clone())}</div>$audio</article>
-<div class=\"tools\">$previous$next$original</div>"
+<div class=\"tools\">$previous$next$read$star$original</div>"
 }
 
 priv fn web_address(link: str) -> bool { link.starts_with("https://") || link.starts_with("http://") }
