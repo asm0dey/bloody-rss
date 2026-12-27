@@ -1,0 +1,89 @@
+namespace reader.html
+
+/// Tokens as one line: `<p class=[a]>`, `</p>`, `"text"`.
+fn line(input: str) -> str {
+    let out = ""
+    for t in tokenize(input) {
+        match t {
+            .Open { name, attrs, self_closing } => {
+                out.push("<$name")
+                for a in attrs { out.push(" ${a.name}=[${a.value}]") }
+                out.push(if self_closing { "/>" } else { ">" })
+            }
+            .Close { name } => out.push("</$name>")
+            .Text { text } => out.push("\"$text\"")
+        }
+    }
+    out
+}
+
+test "tags, attributes and text" {
+    assert line("<P CLASS=a>x</P>") == "<p class=[a]>\"x\"</p>"
+    assert line("<a href='1' href=\"2\">") == "<a href=[1]>"
+    assert line("<br/><img src=a/b alt><hr / >") == "<br/><img src=[a/b] alt=[]><hr>"
+    assert line("<a\n\tHref = \"x y\"\rid='q'>") == "<a href=[x y] id=[q]>"
+    assert line("<a x=\"1\"y='>'>z") == "<a x=[1] y=[>]>\"z\""
+    assert line("</P class=a>") == "</p>"
+    assert line("Привет <b>мир</b>") == "\"Привет \"<b>\"мир\"</b>"
+}
+
+test "entities are decoded" {
+    assert line("a &amp; b &#x41; &#1080; &nbsp;") == "\"a & b A и \u{a0}\""
+    assert line("&bogus; &#0; &#xD800;") == "\"&bogus; \u{fffd} \u{fffd}\""
+    assert line("<a href='?a=1&copy=2&amp;b'>") == "<a href=[?a=1&copy=2&b]>"
+    assert line("&lt;script&gt;") == "\"<script>\""
+}
+
+test "a lone angle bracket is text" {
+    assert line("1 < 2") == "\"1 < 2\""
+    assert line("a <") == "\"a <\""
+    assert line("<3 <<b>") == "\"<3 <\"<b>"
+}
+
+test "scripts and other raw elements run to their own closing tag" {
+    assert line("<script>if (a<b) \"</p>\"</script>x") == "<script>\"if (a<b) \"</p>\"\"</script>\"x\""
+    assert line("<style>a&lt;b</STYLE >x") == "<style>\"a&lt;b\"</style>\"x\""
+    assert line("<title>a &amp; <b></title>x") == "<title>\"a & <b>\"</title>\"x\""
+    assert line("<textarea></textareas></textarea>") == "<textarea>\"</textareas>\"</textarea>"
+    assert line("<script>a<b>c") == "<script>\"a<b>c\""
+    assert line("<script/>a<b></script>") == "<script/>\"a<b>\"</script>"
+}
+
+test "comments, doctypes and instructions are dropped" {
+    assert line("<!-- <b> --><!doctype html>x") == "\"x\""
+    assert line("<?xml version='1'?></ >a<!-->b<!--->c<!---->d") == "\"abcd\""
+    assert line("a<!-- never closed <b>") == "\"a\""
+}
+
+test "a tag cut off by the end is dropped" {
+    for s in ["<img src=\"a", "<a href=\"x>", "<a", "<a b", "<a b=", "</a", "<a /"] { assert line(s) == "" }
+}
+
+test "a page cannot make one tag with endless attributes slow" {
+    let s = "<a"
+    for i in 0..200_000 { s.push(" a$i=1") }
+    s.push(">")
+    let from = std.perf.now_ns()
+    let tokens = tokenize(s)
+    assert std.perf.now_ns() - from < 1_000_000_000
+    let .Open { attrs, .. } = tokens[0] else {
+        assert false
+        return
+    }
+    assert attrs.len() == 100
+}
+
+test "any input is tokenized without a trap" (seed: u64, mut t: std.Tape) {
+    let raw = std.draw.bytes_biased(mut t, 300, std.bytes.of_str("<>\"'&/=!-; \nscriptSTYLE#x"), 90)
+    for token in tokenize(std.text.from_utf8_lossy(raw)) {
+        let name = match token {
+            .Open { name, .. } | .Close { name } => name.clone()
+            .Text { text } => {
+                assert text != ""
+                "text"
+            }
+        }
+        assert name != ""
+        for b in std.bytes.of_str(name) { assert !(b >= 'A' && b <= 'Z') && b != ' ' && b != '<' }
+    }
+}

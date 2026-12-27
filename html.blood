@@ -1,0 +1,168 @@
+/// Splits HTML into tags and text. Follows the browser rules closely enough that a sanitiser built on
+/// it sees the same tags a browser would.
+namespace reader.html
+
+/// No real tag has more; a limit keeps the search for repeated attributes cheap.
+const MAX_ATTRS: u64 = 100
+
+pub struct Attr { name: str, value: str }
+
+pub enum Token {
+    Open { name: str, attrs: Vec<Attr>, self_closing: bool }
+    Close { name: str }
+    Text { text: str }
+}
+
+/// Names are lowercase and entities are decoded. Comments, doctypes and a tag cut off by the end are dropped.
+pub fn tokenize(input: str) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let text = ""
+    let b = std.bytes.of_str(input)
+    let at: u64 = 0
+    while at < b.len() {
+        let open = find(b, '<', at)
+        let next = if open + 1 < b.len() { b[open + 1] } else { ' ' }
+        let closing = next == '/' && open + 2 < b.len()
+        if open >= b.len() || !(is_letter(next) || closing || next == '!' || next == '?') {
+            // Take the text and the lone bracket apart, so that an entity never spans them.
+            text.push(decode(b[at..open], .Data))
+            if open < b.len() { text.push("<") }
+            at = open + 1
+            continue
+        }
+        text.push(decode(b[at..open], .Data))
+        if !is_letter(next) && !(closing && is_letter(b[open + 2])) {
+            at = skip_comment(b, open)
+            continue
+        }
+        at = if closing { open + 2 } else { open + 1 }
+        let name = lower_name(b, mut at, false)
+        let attrs: Vec<Attr> = []
+        let self_closing = false
+        if !read_attrs(b, mut at, mut attrs, mut self_closing) { break }
+        flush(mut tokens, mut text)
+        if closing {
+            tokens.push(.Close { name })
+            continue
+        }
+        let raw = name == "script" || name == "style"
+        let whole = raw || name == "title" || name == "textarea"
+        let from = at
+        if whole { at = raw_end(b, at, name) }
+        tokens.push(.Open { name, attrs, self_closing })
+        if whole {
+            text.push(if raw { input[from..at].clone() } else { decode(b[from..at], .Data) })
+        }
+    }
+    flush(mut tokens, mut text)
+    tokens
+}
+
+priv fn flush(mut tokens: Vec<Token>, mut text: str) {
+    if !text.is_empty() { tokens.push(.Text { text: text.clone() }) }
+    text = ""
+}
+
+priv fn decode(b: [u8], context: html.DecodeContext) -> str {
+    let out = std.bytes.Bytes.new()
+    html.decode_entities_into(b, context, mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 && c != 11 }
+
+/// The position of `c` at or after `from`, or the length.
+priv fn find(b: [u8], c: u8, from: u64) -> u64 {
+    let i = from
+    while i < b.len() && b[i] != c { i += 1 }
+    i
+}
+
+/// Skips `<!-- -->`, or for `<!`, `<?` and `</` followed by no letter, everything up to `>`.
+priv fn skip_comment(b: [u8], open: u64) -> u64 {
+    if open + 3 < b.len() && b[open + 1] == '!' && b[open + 2] == '-' && b[open + 3] == '-' {
+        // `<!-->` and `<!--->` are whole comments, so the closing dashes may be the opening ones.
+        let i = open + 4
+        while i < b.len() {
+            if b[i] == '>' && b[i - 1] == '-' && b[i - 2] == '-' { return i + 1 }
+            if b[i] == '>' && i >= open + 7 && b[i - 1] == '!' && b[i - 2] == '-' && b[i - 3] == '-' { return i + 1 }
+            i += 1
+        }
+        return b.len()
+    }
+    std.num.min(find(b, '>', open) + 1, b.len())
+}
+
+/// Reads a tag or attribute name in lowercase.
+priv fn lower_name(b: [u8], mut at: u64, attribute: bool) -> str {
+    let from = at
+    while at < b.len() && !is_space(b[at]) && b[at] != '/' && b[at] != '>' {
+        if attribute && b[at] == '=' && at > from { break }
+        if !attribute && b[at] == '<' { break }
+        at += 1
+    }
+    let name = std.bytes.Bytes.new()
+    for c in b[from..at] { name.push_byte(std.text.ascii_lower(c)) }
+    std.text.from_utf8_lossy(name)
+}
+
+/// Reads up to and including `>`. Returns false if the input ends first.
+priv fn read_attrs(b: [u8], mut at: u64, mut attrs: Vec<Attr>, mut self_closing: bool) -> bool {
+    while at < b.len() {
+        if is_space(b[at]) {
+            at += 1
+            continue
+        }
+        if b[at] == '>' {
+            at += 1
+            return true
+        }
+        if b[at] == '/' {
+            at += 1
+            self_closing = at < b.len() && b[at] == '>'
+            continue
+        }
+        let name = lower_name(b, mut at, true)
+        while at < b.len() && is_space(b[at]) { at += 1 }
+        let value = ""
+        if at < b.len() && b[at] == '=' {
+            at += 1
+            while at < b.len() && is_space(b[at]) { at += 1 }
+            if at >= b.len() { return false }
+            let from = at
+            if b[at] == '"' || b[at] == '\'' {
+                from = at + 1
+                at = find(b, b[at], from)
+                if at >= b.len() { return false }
+                value = decode(b[from..at], .Attribute)
+                at += 1
+            } else {
+                while at < b.len() && !is_space(b[at]) && b[at] != '>' { at += 1 }
+                value = decode(b[from..at], .Attribute)
+            }
+        }
+        let keep = attrs.len() < MAX_ATTRS
+        if keep {
+            for a in attrs {
+                if a.name == name { keep = false }
+            }
+        }
+        if keep { attrs.push(Attr { name, value }) }
+    }
+    false
+}
+
+/// Where the closing tag of a `script`, `style`, `title` or `textarea` starts.
+priv fn raw_end(b: [u8], from: u64, name: str) -> u64 {
+    let i = find(b, '<', from)
+    while i < b.len() {
+        let end = i + 2 + name.len()
+        if end < b.len() && b[i + 1] == '/' && std.bytes.eq_ignore_ascii_case(b, i + 2, end, name) {
+            if is_space(b[end]) || b[end] == '/' || b[end] == '>' { return i }
+        }
+        i = find(b, '<', i + 1)
+    }
+    b.len()
+}

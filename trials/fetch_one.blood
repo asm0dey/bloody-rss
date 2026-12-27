@@ -14,7 +14,7 @@ fn show(url: str, etag: str, hosts: [str]) needs { reader.child.Runner, std.sys.
     std.sys.Stdio.eprintln("$url -> $what in ${(std.perf.now_ns() - from) / 1_000_000} ms, $peak")
 }
 
-pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Dns, std.sys.Process, reader.child.Runner } {
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Dns, reader.child.Runner } {
     let a = std.os.args()
     if a.len() > 2 {
         provide { std.sys.Dns.Memory } {
