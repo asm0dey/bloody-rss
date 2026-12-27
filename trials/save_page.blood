@@ -1,0 +1,16 @@
+/// Fetches one address the way the reader will and writes the body to standard output.
+namespace reader.trials.save_page
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Dns, reader.child.Runner } {
+    match reader.fetch.fetch(std.os.args().get_cloned(0) ?? "", "", "", []) {
+        .Ok(r) => {
+            std.sys.Stdio.eprintln("${r.status} ${r.header("content-type")} ${r.final_url}")
+            let written = try std.sys.Stdio.write_out(r.body)
+            if r.status == 200 && (written is .Ok(_)) { 0 } else { 1 }
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("$e")
+            1
+        }
+    }
+}

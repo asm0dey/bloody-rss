@@ -1,0 +1,137 @@
+namespace reader.extract
+
+const TEXT: str = "The committee met on Tuesday, argued for hours, and agreed on almost nothing that anybody could later repeat."
+const MENU: str = "<ul><li><a href=/1>All of the news from the capital today</a></li><li><a href=/2>All of the news from the regions today</a></li><li><a href=/3>Long reads, interviews, reviews and podcasts</a></li></ul>"
+
+fn page(start: str, end: str) -> str {
+    let out = start.clone()
+    for i in 0..5 { out.push("<p>Part $i. $TEXT</p>") }
+    out.push(end)
+    out
+}
+
+fn found(html: str) -> str { main_content(html) ?? "nothing" }
+
+test "an article beside navigation" {
+    let out = found(page("<body><nav>$MENU</nav><article><h1>Title</h1>", "</article><footer>Imprint, $TEXT</footer>"))
+    assert out.contains("Part 0.") && out.contains("Part 4.") && out.contains("<h1>Title</h1>")
+    assert !out.contains("capital") && !out.contains("Imprint")
+}
+
+test "an article in plain divs beside a longer list of links" {
+    let menu = ""
+    for _ in 0..20 { menu.push(MENU) }
+    let out = found(page("<body><div>$menu</div><div class=x>", "</div>").replace("<p>", "<div>").replace("</p>", "</div>"))
+    assert out.contains("Part 0.") && out.contains("Part 4.")
+    assert !out.contains("capital")
+}
+
+test "comments longer than the article" {
+    let comments = ""
+    for i in 0..40 { comments.push("<article class=comment><p>Reply $i. $TEXT</p></article>") }
+    let out = found(page("<body><h1>Title</h1><div class=post>", "</div><div id=comments>$comments</div>"))
+    assert out.contains("Part 0.") && out.contains("Part 4.")
+    assert !out.contains("Reply")
+}
+
+test "a wrapper with an unlucky name is not thrown away" {
+    let out = found(page("<body><div class=has-sidebar><h1>Title</h1><div>", "</div><div class=sidebar>$TEXT</div></div>"))
+    assert out.contains("Part 0.") && out.contains("Part 4.")
+    assert !out.contains("sidebar")
+}
+
+test "pages without an article" {
+    assert main_content("<body>$MENU$MENU$MENU") is .None
+    assert main_content("<body><p>Please enable JavaScript to see this page.</p>") is .None
+    assert main_content("") is .None
+}
+
+test "paragraphs directly in the body" {
+    let out = found(page("<body><nav>$MENU</nav>", ""))
+    assert out.contains("Part 0.") && out.contains("Part 4.") && !out.contains("capital")
+}
+
+test "unclosed tags" {
+    let out = found(page("<body><ul><li><a href=/>Home<li>About</ul><div><p>Lead <b>bold", "").replace("</p>", ""))
+    assert out.contains("Part 0.") && out.contains("Part 4.")
+    assert out.ends_with("</div>")
+}
+
+test "text and attributes stay escaped" {
+    let out = found(page("<article><p title='a\"b'>1 &lt;script&gt; 2</p>", "<script>evil()</script><br><img src='x?a&amp;b'></article>"))
+    assert out.contains("1 &lt;script&gt; 2")
+    assert !out.contains("evil") && !out.contains("</br>") && !out.contains("</img>")
+    assert out.contains("<img src=\"x?a&amp;b\">")
+}
+
+test "letters are counted, not bytes" {
+    let short = "<article><p>Комитет заседал во вторник, спорил несколько часов, и почти ни о чём не договорился в тот день.</p></article>"
+    assert main_content(short) is .None
+}
+
+test "very deep nesting is handled" {
+    let deep = ""
+    for _ in 0..200_000 { deep.push("<div><b>") }
+    assert main_content(page(deep, "</i>")) is .Some(_)
+}
+
+test "random pages never trap" (seed: u64, mut t: std.Tape) {
+    let pieces = ["<div>", "</div>", "<p>", "</p>", "<ul>", "<li>", "</ul>", "<a>", "</a>", "<table><tr><td>", "</table>", "<b>", "</b>", "<article>", "</article>", "<div class=comments>", "<h1>", "</h1>", "<br>", TEXT]
+    let s = ""
+    for _ in 0..t.pick(120) { s.push(pieces[t.pick(pieces.len())]) }
+    let _ = main_content(s)
+}
+
+test "an article split into nested sections" {
+    let s = "<body><h1>Title</h1><main><div class=body>"
+    for i in 0..6 { s.push("<div class=sect><h2>Section $i</h2><div class=inner><div class=par><p>Part $i. $TEXT</p></div><div class=par><p>More $i. $TEXT</p></div></div></div>") }
+    s.push("</div></main><div class=teasers>$MENU</div>")
+    let out = found(s)
+    assert out.contains("Part 0.") && out.contains("More 5.") && out.contains("Section 3")
+    assert !out.contains("capital")
+}
+
+test "bylines, dates, contacts and sign-up boxes are left out" {
+    let out = found(page("<article><h1>Title</h1><div class=post-author>By Ann</div><p class=entry-meta>27 December</p>", "<div class=form-subscribe><p>Get our letter</p></div><div class=reporter-contact>Send a tip</div><div class=articlefooter>Imprint</div></article>"))
+    assert out.contains("Part 0.") && out.contains("Part 4.")
+    for bad in ["Ann", "December", "letter", "tip", "Imprint"] { assert !out.contains(bad) }
+}
+
+test "boxes around a marked article body are not pulled in" {
+    let box = "<div class=box><p>Support this site today. $TEXT</p><p>Join us. $TEXT</p></div>"
+    let out = found(page("<body><div><h1>Title</h1><div class='content e-content'>", "</div>$box</div>"))
+    assert out.contains("Part 0.") && out.contains("Part 4.")
+    assert !out.contains("Support")
+    let named = found(page("<body><div><h1>Title</h1><div itemprop=articleBody>", "</div>$box</div>"))
+    assert named.contains("Part 4.") && !named.contains("Support")
+}
+
+test "a lead between the headline and the body is kept" {
+    let lead = "<p class=lead>In short, the committee met again and nobody can say why, or what for, or when it will end.</p>"
+    let out = found(page("<body><header><h1>Title</h1>$lead<figure><p>A long photo caption that names everybody in the room, from the left to the right side.</p></figure><p>5 min</p></header><div class=text>", "</div>"))
+    let two = found(page("<body><h1>Title</h1>$lead<div><p>Not the lead, but a box about the author of this text and all of their other work so far.</p></div><div class=text>", "</div>"))
+    assert two.contains("In short") && !two.contains("Not the lead")
+    assert out.starts_with("<p class=\"lead\">In short") && out.contains("Part 4.")
+    assert !out.contains("caption") && !out.contains("5 min")
+}
+
+test "topic names in a WordPress article's classes do not matter" {
+    let tail = "</article><div>$TEXT $TEXT $TEXT $TEXT $TEXT $TEXT $TEXT</div>"
+    for topic in ["tag-metal-working", "category-newsletter", "tag-cookie-recipes", "post metal"] {
+        assert found(page("<body><article class='post $topic'><h2>Title</h2>", tail)).contains("Part 4.")
+    }
+}
+
+test "a form around the article is not thrown away, a comment form is" {
+    let rest = "<div>$TEXT $TEXT $TEXT $TEXT $TEXT $TEXT $TEXT $TEXT</div>"
+    let out = found(page("<body><h1>Title</h1><form><div>", "<form><p>Your name and your address, please.</p></form></div></form>$rest"))
+    assert out.contains("Part 0.") && out.contains("Part 4.")
+    let small = found(page("<article>", "<form><p>Your name and your address, please.</p></form></article>"))
+    assert !small.contains("Your name")
+}
+
+test "formulas inside objects stay, sponsor, widget and date lines go" {
+    let out = found(page("<article><p class=post-dateline>26 December</p><div class=sponsored-label>Sponsored by X</div><p>Here <object>x=1</object> holds in every case that we know.</p>", "<div class=textwidget>No ads</div></article>"))
+    assert out.contains("x=1")
+    for bad in ["26 December", "Sponsored", "No ads"] { assert !out.contains(bad) }
+}

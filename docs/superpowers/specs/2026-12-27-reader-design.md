@@ -73,7 +73,9 @@ One binary with these subcommands:
 
 `work` runs `reader parse` once per changed feed or article page, with a time limit. A trap there loses one refresh of
 one feed: `work` records the error on that feed and continues. If `work` itself exits, `serve`
-restarts it with a growing delay. `serve` and `work` share one SQLite file in WAL mode.
+restarts it with a growing delay. `serve` and `work` share one SQLite file in WAL mode, opened as trusted.
+The search index is a second SQLite file that only `work` writes, because Blood merges the index in one step
+that held the write lock for seconds. After a crash `work` indexes whatever is missing.
 
 Namespaces: `store` (all SQL), `feed` (RSS, Atom, RDF, JSON Feed, dates, encodings), `clean` (the
 sanitiser), `extract` (full articles), `fetch` (curl and address rules), `web` (routes, pages), `sync` (Google Reader protocol), `account`, `transfer` (OPML,
@@ -86,12 +88,13 @@ Miniflux). Each reaches the outside world only through Blood services, so tests 
 - `feeds`: one row per feed address, shared by all users. Address, site link, title, icon, ETag,
   Last-Modified, next check, error count, last error.
 - `entries`: one row per article, shared. Feed, unique key within the feed, link, title, author,
-  published time, sanitised HTML, snippet, first image, audio address, reading time.
+  published time, snippet, first image, audio address, reading time.
+- `entry_body`: entry, sanitised HTML. Its own table, so that lists and searches do not read article text.
 - `folders`: per user. `subscriptions`: user, feed, folder, own title, read-before date, full-article switch.
 - `entry_full`: entry, sanitised full article, or why it could not be fetched. Shared by all users.
 - `entry_state`: user, entry, read, starred, read time. No row means not starred, and unread
   unless the article was published before the subscription's read-before date.
-- `entry_search`: full-text index over title and plain text.
+- `entry_search`, in its own file: full-text index over title and plain text.
 
 Rules:
 
@@ -246,7 +249,8 @@ default. **(call)**
 - Settings by environment: listen address, public URL, data path, proxy secret, admin group, Authelia logout URL,
   allowed private hosts.
 - `/healthz` reports the server, the database and the age of the last worker run.
-- Backup: a daily consistent copy of the database, 7 kept, in the data volume. **(call)**
+- Backup: a daily consistent copy of the database, 7 kept, in the data volume. Blood's SQLite has no online backup,
+  so the copy is made while holding the write lock, then opened and checked. The search index is rebuilt, not backed up. **(call)**
 - Logs go to stderr and never contain passwords, tokens or API keys.
 - `mise` tasks for check, test, build and run, and a `renovate.json` that also covers the Blood pins, as in `wp`.
 

@@ -1,0 +1,35 @@
+/// With no argument: reads a page from standard input and writes its article.
+/// With page names: runs itself on each saved page, with limits, and saves the articles.
+namespace reader.trials.extract_pages
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, reader.child.Runner } {
+    let names = std.os.args()
+    try {
+        if names.is_empty() {
+            let page = std.text.from_utf8_lossy(std.sys.Stdio.read_all_bytes(std.u64.MAX)?)
+            let .Some(article) = reader.extract.main_content(page) else { return 3 }
+            std.sys.Stdio.write_out(std.bytes.of_str(article))?
+            return 0
+        }
+        for name in names {
+            let page = std.sys.Fs.read("trials/private/pages/$name.html")?
+            let from = std.perf.now_ns()
+            let out = reader.child.Runner.run("build/extract_pages", [], page, 10_000, 10_485_760)
+            let ms = (std.perf.now_ns() - from) / 1_000_000
+            let what = match out {
+                .Done { stdout, .. } => {
+                    std.sys.Fs.write("trials/private/out/$name.html", stdout.clone())?
+                    "ok"
+                }
+                .Failed { code: 3, .. } => "none"
+                .Failed { code, stderr } => "FAILED $code $stderr"
+                .TimedOut => "TIMEOUT"
+                .Killed => "KILLED"
+                .TooLarge => "TOO LARGE"
+                .NotStarted { why } => "NOT STARTED $why"
+            }
+            std.sys.Stdio.eprintln("$name\t$what\t$ms")
+        }
+        0
+    } catch { std.sys.IoError { .. } => 1 }
+}
