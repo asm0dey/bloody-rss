@@ -177,7 +177,9 @@ pub fn refresh(user: i64, feed: Option<i64>, now: i64) -> u64 needs { sql.Db } f
         .Some(id) => .Feed { id }
         .None => .Everything
     }
-    sql"UPDATE feeds SET next_check = $now WHERE next_check > $now AND checked_at <= ${now - 300} AND id IN (${feeds_in(user, place)})".exec()?.to_u64()
+    // Somebody who presses "Retry" on a broken feed waits for the answer.
+    let alone = feed is .Some(_)
+    sql"UPDATE feeds SET next_check = $now WHERE next_check > $now AND checked_at <= ${now - 300} + CASE WHEN errors > 0 AND $alone THEN 270 ELSE 0 END AND id IN (${feeds_in(user, place)})".exec()?.to_u64()
 }
 
 /// What `reader find` found at an address. `found` is JSON.
@@ -215,14 +217,52 @@ pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64) -> i64 need
 
 /// `None` if the name is empty or taken.
 pub fn add_folder(user: i64, name: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
-    let clean = folder_name(name)
+    let clean = tidy(name)
     if clean.is_empty() || folder_named(user, clean)? is .Some(_) { return .None }
     let _ = sql"INSERT INTO folders(user_id, name) VALUES($user, $clean)".exec()?
     folder_named(user, clean)?
 }
 
 pub fn folder_named(user: i64, name: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id AS n FROM folders WHERE user_id = $user AND name = ${folder_name(name)}".query_opt<Number>()?.map({ move f => f.n })
+    sql"SELECT id AS n FROM folders WHERE user_id = $user AND name = ${tidy(name)}".query_opt<Number>()?.map({ move f => f.n })
 }
 
-priv fn folder_name(name: str) -> str { reader.clean.shorten(std.text.join(name.split_whitespace(), " "), 200) }
+priv fn tidy(name: str) -> str { reader.clean.shorten(std.text.join(name.split_whitespace(), " "), 200) }
+
+/// False if the name is empty or taken.
+pub fn rename_folder(user: i64, folder: i64, name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let clean = tidy(name)
+    if clean.is_empty() { return false }
+    if folder_named(user, clean)? is .Some(id) && id != folder { return false }
+    let _ = sql"UPDATE folders SET name = $clean WHERE id = $folder AND user_id = $user".exec()?
+    true
+}
+
+/// The feeds in it stay, without a folder.
+pub fn drop_folder(user: i64, folder: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"UPDATE subscriptions SET folder_id = NULL WHERE user_id = $user AND folder_id = $folder")?
+        let _ = tx.exec(sql"DELETE FROM folders WHERE id = $folder AND user_id = $user")?
+    }?
+}
+
+/// An empty title brings the feed's own title back.
+pub fn rename_feed(user: i64, feed: i64, title: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE subscriptions SET title = ${tidy(title)} WHERE user_id = $user AND feed_id = $feed".exec()?
+}
+
+/// Does nothing if the folder is not the user's.
+pub fn move_feed(user: i64, feed: i64, folder: Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let _ = match folder {
+        .Some(id) => sql"UPDATE subscriptions SET folder_id = $id WHERE user_id = $user AND feed_id = $feed AND EXISTS (SELECT 1 FROM folders WHERE id = $id AND user_id = $user)".exec()?
+        .None => sql"UPDATE subscriptions SET folder_id = NULL WHERE user_id = $user AND feed_id = $feed".exec()?
+    }
+}
+
+/// Starred articles stay. `reader.store.clean_up` deletes the feed when nobody follows it any more.
+pub fn unsubscribe(user: i64, feed: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"DELETE FROM unread WHERE user_id = $user AND feed_id = $feed")?
+        let _ = tx.exec(sql"DELETE FROM subscriptions WHERE user_id = $user AND feed_id = $feed")?
+    }?
+}

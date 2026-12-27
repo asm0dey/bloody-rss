@@ -15,6 +15,7 @@ const FEED: u32 = 12
 const ARTICLE: u32 = 10
 const ADD: u32 = 25
 const LOOKUP: u32 = 26
+const FEEDS: u32 = 27
 /// From here on, addresses that change something.
 const READ: u32 = 30
 const STAR: u32 = 31
@@ -22,6 +23,16 @@ const READ_ALL: u32 = 32
 const REFRESH: u32 = 33
 const ASK: u32 = 34
 const SUBSCRIBE: u32 = 35
+const FEED_NAME: u32 = 36
+const FEED_MOVE: u32 = 37
+const FEED_LEAVE: u32 = 38
+const FOLDER_NEW: u32 = 39
+const FOLDER_NAME: u32 = 40
+const FOLDER_DROP: u32 = 41
+
+/// What became of a form.
+@derive(Copy)
+priv enum Outcome { Done, Unclear, Taken }
 
 /// Seconds after which nobody waits for the answer of `reader find` any more.
 const LOOKUP_LATE: i64 = 120
@@ -41,6 +52,13 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Get, "/add/{lookup}", LOOKUP)?
         b.add(.Post, "/add", ASK)?
         b.add(.Post, "/subscribe", SUBSCRIBE)?
+        b.add(.Get, "/settings/feeds", FEEDS)?
+        b.add(.Post, "/feed/{id}/rename", FEED_NAME)?
+        b.add(.Post, "/feed/{id}/move", FEED_MOVE)?
+        b.add(.Post, "/feed/{id}/unsubscribe", FEED_LEAVE)?
+        b.add(.Post, "/folder/new", FOLDER_NEW)?
+        b.add(.Post, "/folder/{id}/rename", FOLDER_NAME)?
+        b.add(.Post, "/folder/{id}/delete", FOLDER_DROP)?
         b.add(.Post, "/read", READ)?
         b.add(.Post, "/star", STAR)?
         b.add(.Post, "/read-all", READ_ALL)?
@@ -68,6 +86,10 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     if req.route_id == HOME { return go("/all") }
     if req.route_id == ADD { return page(200, reader.page.add(user, version, reader.library.folders(user.id)?, .Empty)) }
     if req.route_id == LOOKUP { return looked(req, user, version)? }
+    if req.route_id == FEEDS {
+        let shell = reader.page.Shell { user: user.clone(), version: version.clone(), logout_url: settings.logout_url.clone() }
+        return page(200, reader.page.feeds_page(shell, reader.library.shelves(user.id)?, reader.library.folders(user.id)?))
+    }
     if req.route_id < READ { return read(req, user, version)? }
     let form = match change(req, settings) {
         .Ok(form) => form
@@ -77,7 +99,11 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         let next = if req.route_id == ASK { ask(user, form)? } else { subscribe(user, form)? }
         return if next is .Some(path) { go(path) } else { unclear() }
     }
-    if !act(req.route_id, user, form)? { return unclear() }
+    match act(req.route_id, number(req.param(0)), user, form)? {
+        .Done => {}
+        .Unclear => return unclear()
+        .Taken => return sentence(409, "You already have a folder with this name.")
+    }
     if req.header("X-Pane") is .Some(_) { return http.Response.empty(204) }
     go(back(form))
 }
@@ -130,8 +156,8 @@ priv fn subscribe(user: reader.account.User, form: [(str, str)]) -> Option<str> 
     .Some(if folder is .Some(id) { "/folder/$id" } else { "/all" })
 }
 
-/// False if the form is not complete.
-priv fn act(route: u32, user: reader.account.User, form: [(str, str)]) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+/// `id` is the one in the address, or 0.
+priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) -> Outcome needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let on: Option<bool> = match field(form, "value") {
         "1" => .Some(true)
         "0" => .Some(false)
@@ -143,29 +169,45 @@ priv fn act(route: u32, user: reader.account.User, form: [(str, str)]) -> bool n
             for pair in form {
                 if pair.0 == "id" { ids.push(number(.Some(pair.1.clone()))) }
             }
-            let .Some(on) = on else { return false }
-            if ids.is_empty() || ids.contains(0) { return false }
+            let .Some(on) = on else { return .Unclear }
+            if ids.is_empty() || ids.contains(0) { return .Unclear }
             reader.library.set_read(user.id, ids, on)?
         }
         STAR => {
-            let id = number(.Some(field(form, "id")))
-            let .Some(on) = on else { return false }
-            if id == 0 { return false }
-            reader.library.set_starred(user.id, id, on)?
+            let entry = number(.Some(field(form, "id")))
+            let .Some(on) = on else { return .Unclear }
+            if entry == 0 { return .Unclear }
+            reader.library.set_starred(user.id, entry, on)?
         }
         READ_ALL => {
             let upto = number(.Some(field(form, "upto")))
-            let .Some(place) = place_of(field(form, "place")) else { return false }
-            if upto == 0 { return false }
+            let .Some(place) = place_of(field(form, "place")) else { return .Unclear }
+            if upto == 0 { return .Unclear }
             reader.library.read_all(user.id, place, upto)?
+        }
+        FEED_NAME | FEED_MOVE | FEED_LEAVE | FOLDER_NAME | FOLDER_DROP if id == 0 => return .Unclear
+        FEED_NAME => reader.library.rename_feed(user.id, id, field(form, "name"))?
+        FEED_MOVE => {
+            let chosen = field(form, "folder")
+            let folder = number(.Some(chosen.clone()))
+            if folder == 0 && !chosen.is_empty() { return .Unclear }
+            reader.library.move_feed(user.id, id, if folder == 0 { .None } else { .Some(folder) })?
+        }
+        FEED_LEAVE => reader.library.unsubscribe(user.id, id)?
+        FOLDER_DROP => reader.library.drop_folder(user.id, id)?
+        FOLDER_NEW | FOLDER_NAME => {
+            let name = field(form, "name")
+            if name.trim().is_empty() { return .Unclear }
+            let free = if route == FOLDER_NEW { reader.library.add_folder(user.id, name)? is .Some(_) } else { reader.library.rename_folder(user.id, id, name)? }
+            if !free { return .Taken }
         }
         _ => {
             let feed = number(.Some(field(form, "feed")))
-            if feed == 0 && !field(form, "feed").is_empty() { return false }
+            if feed == 0 && !field(form, "feed").is_empty() { return .Unclear }
             let _ = reader.library.refresh(user.id, if feed == 0 { .None } else { .Some(feed) }, reader.work.now())?
         }
     }
-    true
+    .Done
 }
 
 priv fn field(form: [(str, str)], key: str) -> str { http.Form.get_cloned(form, key) ?? "" }
@@ -192,7 +234,7 @@ priv fn back(form: [(str, str)]) -> str {
 }
 
 /// A list, or an article in its list.
-priv fn read(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db, reader.search.Index } fails { sql.Error } {
+priv fn read(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db, reader.search.Index, std.sys.Clock } fails { sql.Error } {
     let opened = req.route_id >= ALL + ARTICLE
     let place: reader.library.Place = match if opened { req.route_id - ARTICLE } else { req.route_id } {
         FOLDER => .Folder { id: number(req.param(0)) }
@@ -217,7 +259,7 @@ priv fn read(req: http.Request, user: reader.account.User, version: str) -> http
     let matches = if searching { reader.library.found_count(user.id, place, ids)? } else { 0 }
     let f = reader.page.Frame {
         user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?,
-        view, pane, opened: id, newest: reader.library.newest()?, typed, matches, version: version.clone()
+        view, pane, opened: id, newest: reader.library.newest()?, typed, matches, now: reader.work.now(), version: version.clone()
     }
     let part = req.header("X-Pane") ?? ""
     if part == "feeds" { return page(200, reader.page.feeds_pane(f)) }

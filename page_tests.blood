@@ -7,7 +7,7 @@ priv fn shelf(id: i64, name: str, folder: str) -> reader.library.Shelf {
 }
 
 priv fn frame(shelves: Vec<reader.library.Shelf>) -> Frame {
-    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, newest: 9, typed: .None, matches: 0, version: "v1" }
+    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, newest: 9, typed: .None, matches: 0, now: 1_000, version: "v1" }
 }
 
 priv fn a_line(title: str) -> reader.library.Line {
@@ -125,8 +125,42 @@ test "a feed that was never fetched says so, and its page looks again" {
     assert page.contains("Reader is fetching this feed.") && page.contains("http-equiv=\"refresh\"")
     assert !whole(f, [a_line("T")], .None, (.None, .None)).as_str().contains("http-equiv")
     f.shelves[0].errors = 1
+    f.shelves[0].next_check = 5_000
     assert !whole(f, [], .None, (.None, .None)).as_str().contains("http-equiv")
     f.shelves[0].errors = 0
     f.shelves[0].updated_at = 5
     assert !whole(f, [], .None, (.None, .None)).as_str().contains("http-equiv")
+}
+
+test "a feed with a problem says what happened" {
+    let f = frame([shelf(1, "One", "")])
+    f.shelves[0].errors = 2
+    f.shelves[0].last_error = "The site took too <long> to answer."
+    f.shelves[0].next_check = 1_798_099_800
+    assert feeds_pane(f).as_str().contains("This feed has a problem")
+    assert !list_pane(f, []).as_str().contains("took too")
+    f.view.place = .Feed { id: 1 }
+    let never = list_pane(f, []).as_str().to_owned()
+    assert never.contains("The site took too &lt;long&gt; to answer.") && never.contains("Never updated.")
+    assert never.contains("Reader tries again by itself at <time datetime=\"2026-12-24T08:10:00Z\">")
+    assert never.contains("name=\"feed\" value=\"1\"") && never.contains("Retry") && never.contains("href=\"/settings/feeds#feed1\"")
+    f.shelves[0].updated_at = 1_798_099_800
+    assert list_pane(f, []).as_str().contains("Last update: <time")
+    f.now = 1_798_099_800
+    let again = whole(f, [a_line("T")], .None, (.None, .None)).as_str().to_owned()
+    assert again.contains("Reader is trying again now.") && !again.contains("Retry") && again.contains("http-equiv")
+}
+
+test "the page of feeds and folders" {
+    let shell = Shell { user: user(), version: "v1", logout_url: "https://auth.example/logout" }
+    let shelves = [shelf(1, BAD, "Life"), shelf(2, "Two", "")]
+    shelves[1].errors = 1
+    shelves[1].last_error = "Broken."
+    let page = feeds_page(shell, shelves, [reader.library.Folder { id: 1, name: "Life" }, reader.library.Folder { id: 2, name: "Empty" }]).as_str().to_owned()
+    assert !page.contains("<script>alert") && !page.contains("<img src=x")
+    assert page.contains("id=\"feed1\"") && page.contains("action=\"/feed/1/rename\"") && page.contains("action=\"/feed/2/unsubscribe\"")
+    assert page.contains("action=\"/folder/2/delete\"") && page.contains("No folder") && page.contains("Broken.")
+    assert page.contains("<option value=\"1\" selected=\"\">Life</option>")
+    assert page.contains("Empty. Choose this folder next to a feed")
+    assert page.contains("Its articles leave your lists. Articles you starred stay in Starred.")
 }

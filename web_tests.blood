@@ -243,7 +243,8 @@ test "a page of fifty articles is small" {
 
 /// Every address that changes something, with a form that it accepts.
 priv fn changes() -> Vec<(str, str)> {
-    [("/read", "id=1&value=1"), ("/star", "id=1&value=1"), ("/read-all", "place=all&upto=9"), ("/refresh", "")]
+    [("/read", "id=1&value=1"), ("/star", "id=1&value=1"), ("/read-all", "place=all&upto=9"), ("/refresh", ""),
+        ("/feed/1/rename", "name=Uno"), ("/feed/1/move", "folder="), ("/folder/1/rename", "name=New"), ("/folder/new", "name=Newer"), ("/folder/1/delete", ""), ("/feed/2/unsubscribe", "")]
 }
 
 /// Changes that lead to a page of their own.
@@ -255,7 +256,7 @@ const ORIGIN: str = "Origin: https://news.example\r\n"
 
 /// Everything that a change can change.
 priv fn state() -> i64 needs { sql.Db } fails { sql.Error } {
-    count("SELECT (SELECT count(*) FROM unread) + 100 * (SELECT count(*) FROM starred) + 10000 * (SELECT count(*) FROM feeds WHERE next_check = 99999999999) + 1000000 * (SELECT count(*) FROM lookups) + 100000000 * (SELECT count(*) FROM subscriptions) AS n")?
+    count("SELECT (SELECT count(*) FROM unread) + 100 * (SELECT count(*) FROM starred) + 10000 * (SELECT count(*) FROM feeds WHERE next_check = 99999999999) + 1000000 * (SELECT count(*) FROM lookups) + 100000000 * (SELECT count(*) FROM subscriptions) + 1000000000 * (SELECT count(*) FROM folders) + 100000000000 * (SELECT count(*) FROM subscriptions WHERE folder_id = 1) + 1000000000000 * (SELECT count(*) FROM subscriptions WHERE title <> '') AS n")?
 }
 
 test "only forms of this site change something" {
@@ -281,9 +282,11 @@ test "only forms of this site change something" {
                         let r = http.call(.Post, c.0, "${signed("ann")}$ORIGIN", "${c.1}&back=/feed/1?show=all")
                         assert r.status == 303
                         assert r.header("Location") == .Some("/feed/1?show=all")
-                        assert http.call(.Post, c.0, "${signed("ann")}${ORIGIN}X-Pane: feeds\r\n", c.1).status == 204
+                        let again = http.call(.Post, c.0, "${signed("ann")}${ORIGIN}X-Pane: feeds\r\n", c.1).status
+                        assert again == if c.0 == "/folder/new" { 409 } else { 204 }
                     }
-                    assert state()? == 300_000_101
+                    // The second /folder/new finds the name taken.
+                    assert state()? == 1_001_200_000_101
                     for a in additions() {
                         let r = http.call(.Post, a.0, "${signed("ann")}$ORIGIN", a.1)
                         assert r.status == 303
@@ -320,7 +323,7 @@ test "broken forms change nothing" {
                     set_up()?
                     let before = state()?
                     for c in [("/read", ""), ("/read", "id=1"), ("/read", "value=1"), ("/read", "id=1&value=2"), ("/read", "id=x&value=1"), ("/read", "id=1&id=x&value=1"), ("/star", "id=1"), ("/star", "value=1"), ("/star", "id=%ff&value=1"),
-                        ("/read-all", "place=all"), ("/read-all", "upto=9"), ("/read-all", "place=feed/x&upto=9"), ("/read-all", "place=feed&upto=9"), ("/read-all", "place=nothing/1&upto=9"), ("/read-all", "place=all&upto=x"), ("/refresh", "feed=x"), ("/add", ""), ("/add", "address=+"), ("/subscribe", ""), ("/subscribe", "folder=1"), ("/subscribe", "url=file:///etc/passwd"), ("/subscribe", "url=https://e.org/9&url=x"), ("/subscribe", "url=https://e.org/9&folder=x"), ("/subscribe", "url=https://e.org/9&folder=new&new_folder=+")] {
+                        ("/read-all", "place=all"), ("/read-all", "upto=9"), ("/read-all", "place=feed/x&upto=9"), ("/read-all", "place=feed&upto=9"), ("/read-all", "place=nothing/1&upto=9"), ("/read-all", "place=all&upto=x"), ("/refresh", "feed=x"), ("/feed/x/rename", "name=a"), ("/feed/1/move", "folder=x"), ("/folder/new", "name=+"), ("/folder/1/rename", ""), ("/folder/x/delete", ""), ("/add", ""), ("/add", "address=+"), ("/subscribe", ""), ("/subscribe", "folder=1"), ("/subscribe", "url=file:///etc/passwd"), ("/subscribe", "url=https://e.org/9&url=x"), ("/subscribe", "url=https://e.org/9&folder=x"), ("/subscribe", "url=https://e.org/9&folder=new&new_folder=+")] {
                         assert http.call(.Post, c.0, "${signed("ann")}$ORIGIN", c.1).status == 400
                     }
                     assert state()? == before
@@ -444,6 +447,26 @@ test "adding a feed" {
                     // The folder of someone else.
                     assert http.call(.Post, "/subscribe", "${signed("bo")}$ORIGIN", "url=https://x.example/a&folder=1").status == 303
                     assert count("SELECT count(*) AS n FROM subscriptions WHERE user_id = 2 AND folder_id IS NOT NULL")? == 0
+                }
+            }
+        }
+    }
+}
+
+test "folder names are unique" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let form = "${signed("ann")}$ORIGIN"
+                    let r = http.call(.Post, "/folder/new", form, "name=Life")
+                    assert r.status == 409 && body(r).contains("You already have a folder with this name.")
+                    assert http.call(.Post, "/folder/new", form, "name=Two&back=/settings/feeds").header("Location") == .Some("/settings/feeds")
+                    assert http.call(.Post, "/folder/2/rename", form, "name=Life").status == 409
+                    let page = body(http.call(.Get, "/settings/feeds", signed("ann")))
+                    assert page.contains("Feeds and folders") && page.contains("One") && page.contains("Two")
+                    assert !body(http.call(.Get, "/settings/feeds", signed("bo"))).contains("Life")
                 }
             }
         }

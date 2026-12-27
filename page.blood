@@ -19,8 +19,12 @@ pub struct Frame {
     typed: Option<str>
     /// How many articles the search found.
     matches: i64
+    now: i64
     version: str
 }
+
+/// What every page of the settings needs.
+pub struct Shell { user: reader.account.User, version: str, logout_url: str }
 
 const PLUS: str = "M12 5v14M5 12h14"
 const LEFT: str = "M19 12H5M11 6l-6 6 6 6"
@@ -32,6 +36,7 @@ const CHECKS: str = "M3 12.5l5 5L17 8M12 16.5l1.5 1.5L22 9"
 const REFRESH: str = "M20 11a8 8 0 0 0-14.5-4L3 9.5M3 4v5.5h5.5M4 13a8 8 0 0 0 14.5 4L21 14.5M21 20v-5.5h-5.5"
 const STAR: str = "M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4 6.4 20.4l1.1-6.3L3 9.7l6.2-.9z"
 const GLASS: str = "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M16 16l4.5 4.5"
+const GEAR: str = "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5M8 14.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5"
 const WARNING: str = "M12 4L2.8 19.5h18.4zM12 10v4.5M12 17v.2"
 
 priv fn icon(path: str) -> html.Html {
@@ -65,7 +70,7 @@ pub fn whole(f: Frame, lines: [reader.library.Line], article: Option<reader.libr
         .List => "list"
         .Article => "article"
     }
-    let head = if lines.is_empty() && fetching(f) { again() } else { html"" }
+    let head = if lines.is_empty() && fetching(f) || f.opened == 0 && !searching(f) && retrying(f) { again() } else { html"" }
     document(f.user.preferences.theme, f.version, title, head, html"<div class=\"panes on-$pane\"><nav id=\"feeds\" aria-label=\"Subscriptions\">${feeds_pane(f)}</nav>
 <section id=\"list\" aria-label=\"Articles\">${list_pane(f, lines)}</section>
 <main id=\"article\">$sheet</main></div>")
@@ -78,6 +83,25 @@ priv fn again() -> html.Html { html"<meta http-equiv=\"refresh\" content=\"2\">"
 priv fn fetching(f: Frame) -> bool {
     if searching(f) || f.opened > 0 { return false }
     f.shelves.any({ s => f.view.place is .Feed { id } && id == s.feed_id && s.updated_at == 0 && s.errors == 0 })
+}
+
+/// The feed of this list, if it has a problem.
+priv fn broken(f: Frame) -> Option<reader.library.Shelf> {
+    let .Feed { id } = f.view.place else { return .None }
+    for s in f.shelves { if s.feed_id == id && s.errors > 0 { return .Some(s.clone()) } }
+    .None
+}
+
+/// Whether Reader is about to fetch that feed again.
+priv fn retrying(f: Frame) -> bool { broken(f) is .Some(s) && s.next_check <= f.now }
+
+priv fn problem(f: Frame) -> html.Html {
+    let .Some(s) = broken(f) else { return html"" }
+    let last = if s.updated_at > 0 { html"Last update: ${time(s.updated_at)}." } else { html"Never updated." }
+    let next = if retrying(f) { html"Reader is trying again now." } else { html"Reader tries again by itself at ${time(s.next_check)}." }
+    let retry = if retrying(f) { html"" } else { button(f, "/refresh", [("feed", "${s.feed_id}")], html"<button class=\"main\">Retry</button>") }
+    html"<section class=\"trouble\" aria-label=\"Feed problem\"><span class=\"warn\">${icon(WARNING)}</span><div class=\"grow\"><strong>${s.last_error}</strong><small>$last $next</small>
+<div class=\"choices\">$retry<a class=\"edge\" href=\"/settings/feeds#feed${s.feed_id}\">Edit feed</a></div></div></section>"
 }
 
 /// A page with one sentence, for errors.
@@ -169,7 +193,7 @@ pub fn feeds_pane(f: Frame) -> html.Html {
         let bad = if s.errors > 0 { html"<span class=\"warn\" role=\"img\" aria-label=\"This feed has a problem\" title=\"This feed has a problem\">${icon(WARNING)}</span>" } else { html"" }
         rows.push(row(f, .Feed { id: s.feed_id }, s.feed, if folder == 0 { "place loose" } else { "place" }, bad))
     }
-    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div>${button(f, "/refresh", [], round_button("Refresh feeds", icon(REFRESH)))}${icon_link("Add subscription", "add", "/add", icon(PLUS))}</div><div class=\"places\">$rows</div>"
+    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div>${button(f, "/refresh", [], round_button("Refresh feeds", icon(REFRESH)))}${icon_link("Add subscription", "add", "/add", icon(PLUS))}</div><div class=\"places\">$rows</div><a class=\"place gear\" href=\"/settings/feeds\">${icon(GEAR)}Settings</a>"
 }
 
 priv fn row(f: Frame, place: reader.library.Place, name: str, class: str, extra: html.Html) -> html.Html {
@@ -208,7 +232,7 @@ priv fn list_head(f: Frame) -> html.Html {
     let search = icon_link("Search", "glass", "${address(f.view.place)}?q=", icon(GLASS))
     let all_read = button(f, "/read-all", [("place", place), ("upto", "${f.newest}")], round_button("Mark all as read", icon(CHECKS)))
     html"<header class=\"bar\">${menu(f)}<div class=\"grow\"><h1>${heading(f)}</h1><small>${unread_in(f, f.view.place)} unread</small></div>$search$all_read</header>
-<nav class=\"tabs\" aria-label=\"Show\">$tabs</nav>"
+${problem(f)}<nav class=\"tabs\" aria-label=\"Show\">$tabs</nav>"
 }
 
 priv fn menu(f: Frame) -> html.Html { icon_link("Show feeds", "menu", "${address(f.view.place)}?pane=feeds", icon(MENU)) }
@@ -401,6 +425,67 @@ priv fn choices(feeds: Vec<reader.find.Found>, folders: Vec<reader.library.Folde
 <div class=\"field\"><label for=\"folder\">Folder</label><select id=\"folder\" name=\"folder\"><option value=\"\">No folder</option>${Options { folders: folders.clone(), chosen: 0 }}<option value=\"new\">New folder</option></select></div>
 <div class=\"field new-folder\"><label for=\"new-folder\">Name of the new folder</label><input id=\"new-folder\" name=\"new_folder\" maxlength=\"200\"></div>
 <div class=\"ends\"><a class=\"plain\" href=\"/all\">Cancel</a><button class=\"main\">Subscribe</button></div></form>"
+}
+
+/// The frame around the pages of the settings.
+priv fn settings(shell: Shell, path: str, title: str, side: html.Html, content: html.Html) -> html.Html {
+    let links = html.each([("/settings/feeds", "Feeds and folders")], { x =>
+        let here = if x.0 == path { html.attr("aria-current", "page") } else { html.attr("data-page", "") }
+        html"<a class=\"place\" href=\"${x.0}\" $here>${x.1}</a>"
+    })
+    let name = if shell.user.display_name.is_empty() { shell.user.name.clone() } else { shell.user.display_name.clone() }
+    let out = if shell.logout_url.is_empty() { html"" } else { html"<a href=\"${shell.logout_url}\">Sign out</a>" }
+    document(shell.user.preferences.theme, shell.version, title, html"", html"<div class=\"settings\"><nav aria-label=\"Settings\"><a class=\"place back\" href=\"/all\">${icon(BACK)}Back to articles</a><strong>Settings</strong>$links<div class=\"who\"><span>Signed in as $name</span>$out</div></nav>
+<main class=\"sheet\"><header class=\"top\"><h1>$title</h1><div class=\"choices\">$side</div></header>$content</main></div>")
+}
+
+/// A button that first shows `inside`. It is a `<details>`, so it also works without the script.
+priv fn opener(text: str, about: str, close: str, inside: html.Html) -> html.Html {
+    html"<details name=\"open\"><summary><span class=\"shut\">$text<span class=\"hidden\"> $about</span></span><span class=\"open\">$close</span></summary>$inside</details>"
+}
+
+/// A form on the page of feeds and folders.
+priv fn edit(class: str, action: str, inside: html.Html) -> html.Html {
+    html"<form class=\"$class\" method=\"post\" action=\"$action\"><input type=\"hidden\" name=\"back\" value=\"/settings/feeds\">$inside</form>"
+}
+
+priv fn name_form(label: str, action: str, value: str) -> html.Html {
+    edit("naming", action, html"<div class=\"field\"><label for=\"$action\">$label</label><input id=\"$action\" name=\"name\" maxlength=\"200\" value=\"$value\"></div><button class=\"main\">Save name</button>")
+}
+
+priv fn question(action: str, title: str, text: html.Html, yes: str) -> html.Html {
+    edit("question", action, html"<div class=\"grow\"><strong>$title</strong><span>$text</span></div><button class=\"main\">$yes</button>")
+}
+
+pub fn feeds_page(shell: Shell, shelves: [reader.library.Shelf], folders: Vec<reader.library.Folder>) -> html.Html {
+    let groups: Vec<html.Html> = []
+    for d in folders {
+        let list = feed_rows(shelves, d.id, folders)
+        if list.is_empty() { list.push(html"<p class=\"hint\">Empty. Choose this folder next to a feed to move it here.</p>") }
+        let rename = opener("Rename", d.name, "Cancel", name_form("Folder name", "/folder/${d.id}/rename", d.name))
+        let delete = opener("Delete", d.name, "Keep it", question("/folder/${d.id}/delete", "Delete the folder ${d.name}?", html"You stay subscribed to its feeds. They move to No folder.", "Delete folder"))
+        groups.push(html"<section class=\"group\"><div class=\"head\"><h2>${d.name}</h2>$rename$delete</div>$list</section>")
+    }
+    let loose = feed_rows(shelves, 0, folders)
+    if !loose.is_empty() { groups.push(html"<section class=\"group\"><div class=\"head\"><h2>No folder</h2></div>$loose</section>") }
+    if groups.is_empty() { groups.push(html"<p class=\"hint\">You have no feeds yet.</p>") }
+    let new = opener("New folder", "", "Cancel", edit("naming", "/folder/new", html"<div class=\"field\"><label for=\"new\">Folder name</label><input id=\"new\" name=\"name\" maxlength=\"200\" required></div><button class=\"main\">Add folder</button>"))
+    settings(shell, "/settings/feeds", "Feeds and folders", html"<a class=\"main\" href=\"/add\">Add subscription</a>", html"<div class=\"new\">$new</div>$groups")
+}
+
+priv fn feed_rows(shelves: [reader.library.Shelf], folder: i64, folders: Vec<reader.library.Folder>) -> Vec<html.Html> {
+    let rows: Vec<html.Html> = []
+    for s in shelves { if s.folder_id == folder { rows.push(feed_row(s, folders)) } }
+    rows
+}
+
+priv fn feed_row(s: reader.library.Shelf, folders: Vec<reader.library.Folder>) -> html.Html {
+    let bad = if s.errors > 0 { html"<small class=\"problem\">${s.last_error}</small>" } else { html"" }
+    let none = if s.folder_id == 0 { html.attr("selected", "") } else { html.attr("data-none", "") }
+    let to = edit("move", "/feed/${s.feed_id}/move", html"<select name=\"folder\" aria-label=\"Folder for ${s.feed}\"><option value=\"\" $none>No folder</option>${Options { folders: folders.clone(), chosen: s.folder_id }}</select><button class=\"edge unscripted\">Move</button>")
+    let rename = opener("Rename", s.feed, "Cancel", name_form("Your name for this feed", "/feed/${s.feed_id}/rename", s.feed))
+    let leave = opener("Unsubscribe", "from ${s.feed}", "Keep it", question("/feed/${s.feed_id}/unsubscribe", "Unsubscribe from ${s.feed}?", html"Its articles leave your lists. Articles you starred stay in Starred.", "Unsubscribe"))
+    html"<div class=\"feed\" id=\"feed${s.feed_id}\">${badge(s.feed_id, s.feed)}<div class=\"grow\"><strong>${s.feed}</strong><small class=\"url\">${s.url}</small>$bad</div>$to$rename$leave</div>"
 }
 
 /// Folders inside a `<select>`, where the template package takes no pieces of HTML.

@@ -259,3 +259,62 @@ test "lookups belong to one user" {
         assert lookup(1, id)?.map({ move l => l.address.clone() }) == .Some("e.org")
     }
 }
+
+test "folders are added, renamed and deleted by their own user" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        assert add_folder(1, "  New   one ")? is .Some(_)
+        for bad in ["Life", " Life ", "", "  "] { assert add_folder(1, bad)? is .None }
+        assert add_folder(2, "Life")? is .Some(_)
+        assert rename_folder(1, 1, "Living")?
+        assert rename_folder(1, 1, "Living")?
+        for bad in ["Empty", ""] { assert !rename_folder(1, 1, bad)? }
+        // Folder 3 belongs to user 2.
+        assert rename_folder(1, 3, "Stolen")?
+        assert std.text.join(folders(2)?.map({ f => f.name.clone() }), " ") == "Bo Life"
+        assert rename_folder(1, 1, "é".repeat(300))?
+        assert std.text.char_count(folders(1)?[2].name) <= 200
+        drop_folder(2, 1)?
+        assert numbers("SELECT count(*) AS n FROM subscriptions WHERE folder_id = 1")? == "1"
+        drop_folder(1, 1)?
+        assert numbers("SELECT count(*) AS n FROM folders WHERE id = 1")? == "0"
+        assert numbers("SELECT count(*) AS n FROM subscriptions WHERE user_id = 1 AND folder_id IS NULL")? == "3"
+        assert numbers(UNREAD)? == "2 3 6"
+    }
+}
+
+test "feeds are renamed, moved and left by their own user" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        rename_feed(1, 1, "  Mine  too ")?
+        rename_feed(2, 1, "Not yours")?
+        assert shelves(1)?[0].feed == "Mine too"
+        rename_feed(1, 1, " ")?
+        assert shelves(1)?[0].feed == "One"
+        move_feed(1, 3, .Some(2))?
+        assert numbers("SELECT folder_id AS n FROM subscriptions WHERE user_id = 1 AND feed_id = 3")? == "2"
+        // Folder 3 belongs to user 2, folder 1 to user 1.
+        move_feed(1, 3, .Some(3))?
+        assert numbers("SELECT folder_id AS n FROM subscriptions WHERE user_id = 1 AND feed_id = 3")? == "2"
+        move_feed(2, 3, .Some(1))?
+        assert numbers("SELECT folder_id AS n FROM subscriptions WHERE user_id = 2 AND feed_id = 3")? == "3"
+        move_feed(1, 3, .None)?
+        assert numbers("SELECT count(*) AS n FROM subscriptions WHERE user_id = 1 AND folder_id IS NULL")? == "2"
+        set_read(1, [4, 5], false)?
+        unsubscribe(1, 3)?
+        assert numbers(UNREAD)? == "2 3 6"
+        assert numbers(UNREAD_2)? == "4 5"
+        assert numbers(STARRED)? == "1 4"
+        assert article(1, 4)? is .Some(_)
+        assert shelves(1)?.len() == 2 && shelves(2)?.len() == 1
+    }
+}
+
+test "a feed with a problem can be tried again sooner" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        sql.exec_script("UPDATE feeds SET next_check = 5000, checked_at = 1000, errors = 1")?
+        assert refresh(1, .Some(1), 1_029)? == 0
+        assert refresh(1, .Some(1), 1_030)? == 1
+    }
+}
