@@ -191,3 +191,30 @@ test "an address without a Miniflux ends the check" {
         }
     }
 }
+
+test "articles of a feed that is not followed yet are not in the unread list" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        click("running")?
+        click("stopping")?
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } { let _ = bring_all()? }
+        assert text("SELECT (SELECT count(*) FROM subscriptions) || ' ' || (SELECT count(*) > 0 FROM unread) AS t")? == "0 1"
+        assert reader.library.list(1, reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, .None)?.is_empty()
+    }
+}
+
+priv fn read_there(id: str, published: i64) -> reader.miniflux.Entry {
+    let key = reader.store.imported_key(id)
+    reader.miniflux.Entry { hash: key.replace("miniflux:", ""), unread: false, starred: false, item: reader.feed.Item { key, other_key: "", link: "", title: id.clone(), author: "", published: .Some(published), html: "<p>x</p>", text: "x", snippet: "x", image: "", audio: "", minutes: 1 } }
+}
+
+test "a feed that fails in Miniflux and that Reader has: what was read there stays read" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url, checked_at, body_at) VALUES(9, 'https://d.test/f', 1000, 1000); INSERT INTO subscriptions(user_id, feed_id) VALUES(2, 9);
+            INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(1, 9, 'k1', '', 'k1', '', 5000, '', '', '', 1, '', 0, 0, 0), (2, 9, 'k2', '', 'k2', '', 6000, '', '', '', 1, '', 0, 0, 0), (3, 9, 'k3', '', 'k3', '', 7000, '', '', '', 1, '', 0, 0, 0)")?
+        let batch: Vec<reader.miniflux.Entry> = [read_there("old", 100), read_there("k1", 5000), read_there("k2", 6000)]
+        reader.store.bring(1, 9, batch, false, true, 9000)?
+        follow(1, reader.miniflux.Feed { id: 4, url: "https://d.test/f", title: "Bikes", folder: "", checked_at: 8000, failing: true, crawler: false, obstacle: "" }, newest(0, batch, 9000))?
+        // Miniflux never saw the third.
+        assert text("SELECT group_concat(e.title, ' ') || ' ' || (SELECT read_before FROM subscriptions WHERE user_id = 1) AS t FROM unread u JOIN entries e ON e.id = u.entry_id WHERE u.user_id = 1")? == "k3 6001"
+    }
+}

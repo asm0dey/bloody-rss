@@ -382,3 +382,27 @@ test "a feed with many imported articles is saved quickly" {
         assert count("SELECT count(*) AS n FROM entries WHERE key LIKE 'miniflux:%'")? == 4500
     }
 }
+
+test "everything that came after Miniflux's last check is unread, also more than twenty articles" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a')")?
+        bring(1, 1, [entry("one", "One", NOW - 500, false, false)], false, true, NOW)?
+        // The second user follows the feed as a new one.
+        sql.exec_script("INSERT INTO subscriptions(user_id, feed_id, read_before) VALUES(1, 1, ${NOW - 400}), (2, 1, 0)")?
+        let items: Vec<reader.feed.Item> = [item("one", "One", .Some(NOW - 500))]
+        for n in 0i64..30 { items.push(item("n$n", "N$n", .Some(NOW - 300 + n))) }
+        save(1, feed(items), "", "", 0, NOW)?
+        assert count("SELECT count(*) AS n FROM unread WHERE user_id = 1")? == 30
+        assert count("SELECT count(*) AS n FROM unread WHERE user_id = 2")? == 20
+    }
+}
+
+test "articles without a date do not all turn unread after an import" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a'); INSERT INTO subscriptions(user_id, feed_id, read_before) VALUES(1, 1, ${NOW - 400})")?
+        let items: Vec<reader.feed.Item> = []
+        for n in 0i64..30 { items.push(item("n$n", "N$n", .None)) }
+        save(1, feed(items), "", "", 0, NOW)?
+        assert count("SELECT count(*) AS n FROM unread WHERE user_id = 1")? == 20
+    }
+}

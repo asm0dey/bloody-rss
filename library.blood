@@ -74,7 +74,8 @@ priv fn ids(user: i64, view: View, after: Option<Cursor>, rising: bool, limit: i
     let feeds = feeds_in(user, view.place)
     let source = match (view.show, view.place) {
         (.All, _) => sql"SELECT id, published FROM entries WHERE feed_id IN ($feeds)"
-        (.Unread, .Everything) => sql"SELECT entry_id AS id, published FROM unread WHERE user_id = $user"
+        // An import brings the marks before it follows the feed. The plus keeps SQLite on the index by date.
+        (.Unread, .Everything) => sql"SELECT entry_id AS id, published FROM unread WHERE user_id = $user AND +feed_id IN ($feeds)"
         (.Unread, _) => sql"SELECT entry_id AS id, published FROM unread WHERE user_id = $user AND feed_id IN ($feeds)"
         // Also those of feeds that the user has left.
         (.Starred, .Everything) => sql"SELECT entry_id AS id, published FROM starred WHERE user_id = $user"

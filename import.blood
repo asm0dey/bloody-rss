@@ -104,10 +104,10 @@ pub fn run(id: i64, source: reader.miniflux.Source, settings: reader.work.Settin
     let in_a_row: u64 = 0
     for f in feeds {
         match articles(id, user, f, source, settings)? {
-            .Whole => {
+            .Whole { newest } => {
                 in_a_row = 0
                 // Last, so that an import that stops halfway starts this feed again as a new one.
-                if f.obstacle.is_empty() { follow(user, f)? }
+                if f.obstacle.is_empty() { follow(user, f, newest)? }
             }
             .Stopped => return
             .Broken { why } => {
@@ -135,12 +135,20 @@ priv fn allowed(id: i64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Err
 
 priv fn state(id: i64) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT state FROM imports WHERE id = $id".query_opt<State>()?.map({ move s => s.state.clone() }) ?? "stopped" }
 
-enum Ended { Whole, Stopped, Broken { why: str } }
+/// The date of the newest article so far. One from the future counts as from now.
+priv fn newest(before: i64, entries: [reader.miniflux.Entry], now: i64) -> i64 {
+    let last = before
+    for e in entries { last = std.num.max(last, std.num.min(e.item.published ?? 0, now)) }
+    last
+}
+
+enum Ended { Whole { newest: i64 }, Stopped, Broken { why: str } }
 
 /// All articles of one feed, or the starred ones of a feed that Reader cannot follow.
 priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.miniflux.Source, settings: reader.work.Settings) -> Ended needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
     let skipped = !f.obstacle.is_empty()
     let after: i64 = 0
+    let last: i64 = 0
     while true {
         if state(id)? != "running" {
             abandon(id, "stopped", "")?
@@ -153,10 +161,11 @@ priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.min
         let feed = if skipped && batch.entries.is_empty() { 0 } else { feed_id(f)? }
         if feed > 0 { reader.store.bring(user, feed, batch.entries, f.crawler, !skipped, reader.work.now())? }
         let _ = sql"UPDATE imports SET done = done + ${(batch.entries.len() + batch.lost).to_i64()}, lost = lost + ${batch.lost.to_i64()} WHERE id = $id".exec()?
-        if !batch.more { return .Whole }
+        last = newest(last, batch.entries, reader.work.now())
+        if !batch.more { return .Whole { newest: last } }
         after = batch.last
     }
-    .Whole
+    .Whole { newest: last }
 }
 
 priv fn feed_id(f: reader.miniflux.Feed) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -165,12 +174,12 @@ priv fn feed_id(f: reader.miniflux.Feed) -> i64 needs { sql.Db } fails { sql.Err
 }
 
 /// Subscribes as in Miniflux. A subscription that is there already stays as it is.
-priv fn follow(user: i64, f: reader.miniflux.Feed) needs { sql.Db } fails { sql.Error } {
+priv fn follow(user: i64, f: reader.miniflux.Feed, newest: i64) needs { sql.Db } fails { sql.Error } {
     let feed = feed_id(f)?
     let folder = if f.folder.is_empty() { 0 } else { reader.library.folder_named(user, f.folder)? ?? 0 }
     sql.tx_write { mut tx: sql.Tx =>
         // What Miniflux has seen is not new. A failing feed was last seen when its newest article came.
-        let seen = tx.query_one<Number>(sql"SELECT coalesce(CASE WHEN ${if f.failing { 1i64 } else { 0i64 }} THEN (SELECT max(published) + 1 FROM entries WHERE feed_id = $feed AND key >= 'miniflux:' AND key < 'miniflux;') END, ${f.checked_at}) AS n")?.n
+        let seen = if f.failing && newest > 0 { newest + 1 } else { f.checked_at }
         let new = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id, folder_id, title, read_before, full_articles)
             VALUES($user, $feed, nullif($folder, 0), ${f.title}, $seen, ${if f.crawler { 1i64 } else { 0i64 }})")?
         if new > 0 {

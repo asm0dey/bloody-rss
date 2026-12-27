@@ -118,11 +118,13 @@ pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str,
                 }
                 let _ = tx.exec(sql"INSERT OR IGNORE INTO entry_full(entry_id, state, html, minutes, why, asked) SELECT id, 'done', $html, $minutes, $why, $now FROM entries WHERE feed_id = $feed_id AND key = ${f.key}")?
             }
-            // Ids grow with time, so the newest articles of a new feed have the highest ones.
+            // Ids grow with time, so the newest articles of a new feed have the highest ones. After an import (`read_before`) all newer ones
+            // are unread, but not those without a date, which got the date of today.
             let old = tx.query_one<Number>(sql"SELECT CASE WHEN (SELECT body_at FROM feeds WHERE id = $feed_id) = 0 THEN max(${known.n}, (SELECT max(id) FROM entries) - $FIRST_UNREAD) ELSE ${known.n} END AS n")?
             let _ = tx.exec(sql"INSERT INTO unread(user_id, entry_id, feed_id, published)
                 SELECT s.user_id, e.id, e.feed_id, e.published FROM entries e JOIN subscriptions s ON s.feed_id = e.feed_id
-                WHERE e.feed_id = $feed_id AND e.id > ${old.n} AND e.published >= s.read_before")?
+                WHERE e.feed_id = $feed_id AND e.id > ${known.n} AND e.published >= s.read_before
+                  AND (e.id > ${old.n} OR s.read_before > 0 AND e.published < $now)")?
         }
         if feed.partial {
             let _ = tx.exec(sql"UPDATE feeds SET title = coalesce(nullif(${feed.title}, ''), title), etag = '', last_modified = '', next_check = $next_check, checked_at = $now, updated_at = $now, errors = 0, last_error = '' WHERE id = $feed_id")?
