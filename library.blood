@@ -151,22 +151,26 @@ struct Beside { before: i64, after: i64 }
 /// The highest article id. "Mark all as read" goes up to the one that existed when the page was made.
 pub fn newest() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT coalesce(max(id), 0) AS n FROM entries".query_one<Number>()?.n }
 
-/// Ids of articles that the user does not follow are ignored.
-pub fn set_read(user: i64, ids: Vec<i64>, read: bool) needs { sql.Db } fails { sql.Error } {
+/// Ids of articles that the user does not follow are ignored. False if nothing could be kept unread.
+pub fn set_read(user: i64, ids: Vec<i64>, read: bool) -> bool needs { sql.Db } fails { sql.Error } {
     let list = std.json.encode(ids)
     if read {
         let _ = sql"DELETE FROM unread WHERE user_id = $user AND entry_id IN (SELECT value FROM json_each($list))".exec()?
     } else {
         let _ = sql"INSERT OR IGNORE INTO unread(user_id, entry_id, feed_id, published) SELECT $user, e.id, e.feed_id, e.published FROM json_each($list) j JOIN entries e ON e.id = j.value JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id".exec()?
+        return sql"SELECT count(*) AS n FROM json_each($list) j JOIN unread u ON u.user_id = $user AND u.entry_id = j.value".query_one<Number>()?.n > 0
     }
+    true
 }
 
-pub fn set_starred(user: i64, id: i64, starred: bool) needs { sql.Db } fails { sql.Error } {
+/// False if the article cannot get a star, because it is gone or its feed is not followed.
+pub fn set_starred(user: i64, id: i64, starred: bool) -> bool needs { sql.Db } fails { sql.Error } {
     if starred {
         let _ = sql"INSERT OR IGNORE INTO starred(user_id, entry_id, published) SELECT $user, e.id, e.published FROM entries e JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id WHERE e.id = $id".exec()?
-    } else {
-        let _ = sql"DELETE FROM starred WHERE user_id = $user AND entry_id = $id".exec()?
+        return sql"SELECT count(*) AS n FROM starred WHERE user_id = $user AND entry_id = $id".query_one<Number>()?.n > 0
     }
+    let _ = sql"DELETE FROM starred WHERE user_id = $user AND entry_id = $id".exec()?
+    true
 }
 
 /// Marks what is in a place as read. Articles newer than `upto` arrived after the page was made and stay unread.

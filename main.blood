@@ -36,8 +36,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             .Err(why) => why
             .Ok(settings) => provide { std.tasks.PoolTasks } {
                 try {
-                    reader.serve.run(settings)?
-                    return 0
+                    if reader.serve.run(settings)? { return 0 }
+                    "the web server failed"
                 } catch {
                     std.sys.IoError { .. } => "the port or a folder cannot be used"
 

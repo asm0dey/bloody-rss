@@ -36,7 +36,7 @@ const REMOVE: u32 = 43
 
 /// What became of a form.
 @derive(Copy)
-priv enum Outcome { Done, Unclear, Taken }
+priv enum Outcome { Done, Unclear, Taken, Gone }
 
 /// Seconds after which nobody waits for the answer of `reader find` any more.
 const LOOKUP_LATE: i64 = 120
@@ -122,6 +122,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         .Done => {}
         .Unclear => return unclear()
         .Taken => return sentence(409, "You already have a folder with this name.")
+        .Gone => return missing(user, version, "Your change was not saved. The article is gone, or you no longer follow its feed.")
     }
     if req.header("X-Pane") is .Some(_) { return http.Response.empty(204) }
     go(back(form))
@@ -200,13 +201,13 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             }
             let .Some(on) = on else { return .Unclear }
             if ids.is_empty() || ids.contains(0) { return .Unclear }
-            reader.library.set_read(user.id, ids, on)?
+            if !reader.library.set_read(user.id, ids, on)? { return .Gone }
         }
         STAR => {
             let entry = number(.Some(field(form, "id")))
             let .Some(on) = on else { return .Unclear }
             if entry == 0 { return .Unclear }
-            reader.library.set_starred(user.id, entry, on)?
+            if !reader.library.set_starred(user.id, entry, on)? { return .Gone }
         }
         READ_ALL => {
             let upto = number(.Some(field(form, "upto")))
@@ -215,6 +216,9 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             reader.library.read_all(user.id, place, upto)?
         }
         FEED_NAME | FEED_MOVE | FEED_LEAVE | FOLDER_NAME | FOLDER_DROP if id == 0 => return .Unclear
+        // An empty field means something here: the feed's own name, and no folder.
+        FEED_NAME if http.Form.get_cloned(form, "name") is .None => return .Unclear
+        FEED_MOVE if http.Form.get_cloned(form, "folder") is .None => return .Unclear
         FEED_NAME => reader.library.rename_feed(user.id, id, field(form, "name"))?
         FEED_MOVE => {
             let chosen = field(form, "folder")

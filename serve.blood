@@ -73,8 +73,8 @@ priv fn version(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
     std.enc.hex_32(std.hash.blake3(all))[0..12].clone()
 }
 
-/// Serves until SIGTERM or SIGINT.
-pub fn run(settings: Settings) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+/// Serves until SIGTERM or SIGINT. False if the web server failed before that.
+pub fn run(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
     let version = version(settings.static_dir)?
     std.sys.Fs.make_dir_all(settings.work.data)?
     provide { sql.sqlite.Open("${settings.work.data}/search.db", sql.sqlite.OpenOptions { trusted: true }) } {
@@ -88,19 +88,19 @@ pub fn run(settings: Settings) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, st
                 defer signals.close() ?? ()
                 std.sys.Stdio.eprintln("reader serve: ${settings.url} on port ${settings.port}")
                 let stop: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
-                let failure = ""
+                let served = true
                 scope {
                     let work = fork { keep(settings.work.program, "work", stop) }
                     let find = fork { keep(settings.work.program, "find", stop) }
                     provide { reader.web.Web(settings, version) } {
                         let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
-                        if ended is .None { failure = "the web server failed" }
+                        served = ended is .Some(_)
                     }
                     stop.store(true, .Release)
                     std.tasks.Task.join_ok(move work)
                     std.tasks.Task.join_ok(move find)
                 }
-                if !failure.is_empty() { std.sys.Stdio.eprintln("reader serve: $failure") }
+                served
             }
         }
     }

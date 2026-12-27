@@ -374,7 +374,9 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
         button(f, "/read", [("id", "${a.id}"), ("value", "0")], html"<button class=\"mark\">Keep unread</button>")
     }
     let star = if a.starred == 1 {
-        button(f, "/star", [("id", "${a.id}"), ("value", "0")], html"<button class=\"round star on\" aria-label=\"Remove star\" title=\"Remove star\">${icon(STAR)}</button>")
+        // Only the star keeps an article of a feed that the user left.
+        let name = if a.followed == 0 { "Remove star and article" } else { "Remove star" }
+        button(f, "/star", [("id", "${a.id}"), ("value", "0")], html"<button class=\"round star on\" aria-label=\"$name\" title=\"$name\">${icon(STAR)}</button>")
     } else {
         button(f, "/star", [("id", "${a.id}"), ("value", "1")], html"<button class=\"round star\" aria-label=\"Add star\" title=\"Add star\">${icon(STAR)}</button>")
     }

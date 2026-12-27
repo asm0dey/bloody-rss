@@ -1,7 +1,7 @@
 # Running Reader
 
 `mise run build` makes `build/reader`. `reader serve` runs the website and starts the two helpers it needs: `work`, which
-checks feeds, and `find`, which looks for the feeds of a new address. SIGTERM stops all three.
+checks feeds, and `find`, which looks for the feeds of a new address. SIGTERM stops all three, with exit code 0. Any other end has exit code 1.
 
 On your own computer `mise run dev` is enough: everybody is the user `dev`, without a sign-in.
 
@@ -69,4 +69,4 @@ server {
 ## Is it well?
 
 `http://127.0.0.1:8080/healthz` needs no sign-in. It answers 200 with the state of the database and the seconds since the feed
-checker last reported.
+checker last reported, or 503 if the database does not answer or the checker is more than 30 minutes late.
