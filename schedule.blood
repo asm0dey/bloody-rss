@@ -1,0 +1,41 @@
+/// When to check a feed again.
+namespace reader.schedule
+
+const HOUR: i64 = 3_600
+const DAY: i64 = 86_400
+
+/// `errors` counts the failures in a row, the latest one included. `ttl_minutes` is the feed's own wish; the other two are
+/// headers of the answer, or empty.
+pub fn next_check(now: i64, errors: i64, ttl_minutes: i64, cache_control: str, retry_after: str) -> i64 {
+    let wait = HOUR
+    for _ in 0..errors {
+        if wait >= DAY { break }
+        wait = wait * 2
+    }
+    let wishes: Vec<i64> = [capped(ttl_minutes, DAY / 60) * 60, max_age(cache_control), delay(retry_after, now)]
+    for w in wishes {
+        if w > wait { wait = w }
+    }
+    now + capped(wait, DAY)
+}
+
+priv fn capped(n: i64, most: i64) -> i64 { if n > most { most } else { n } }
+
+priv fn whole(s: str) -> Option<i64> { try std.num.parse_i64(s.trim()) }
+
+priv fn max_age(cache_control: str) -> i64 {
+    for part in cache_control.ascii_lower_str().split(",") {
+        let pair = part.trim().split("=")
+        if pair.len() == 2 && pair[0] == "max-age" { return whole(pair[1]) ?? 0 }
+    }
+    0
+}
+
+/// `Retry-After` is a number of seconds or a date.
+priv fn delay(retry_after: str, now: i64) -> i64 {
+    if whole(retry_after) is .Some(n) { return n }
+    match reader.date.parse(retry_after) {
+        .Some(t) => t - now
+        .None => 0
+    }
+}

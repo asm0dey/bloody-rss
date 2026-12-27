@@ -24,10 +24,10 @@ test "anything else is not an address we fetch" {
 
 fn args_for(address: str, etag: str, modified: str) -> str {
     let .Some(t) = parse_target("https://example.com/feed") else { return "none" }
-    std.text.join(curl_args(t, address, etag, modified), "|")
+    std.text.join(curl_args(t, address, etag, modified, 30_000), "|")
 }
 
-const COMMON: str = "-q|--silent|--show-error|--globoff|--noproxy|*|--proto|=http,https|--max-redirs|0|--max-time|30|--max-filesize|10485760|--compressed|--dump-header|/dev/stderr|--suppress-connect-headers|--user-agent|Reader/0.1"
+const COMMON: str = "-q|--silent|--show-error|--globoff|--noproxy|*|--proto|=http,https|--max-redirs|0|--max-time|30.000|--max-filesize|10485760|--compressed|--dump-header|/dev/stderr|--suppress-connect-headers|--user-agent|Reader/0.1"
 
 test "curl gets the pinned address and nothing it could misread" {
     assert args_for("93.184.215.14", "\"a\"", "") == "$COMMON|--connect-to|::93.184.215.14:443|--header|If-None-Match: \"a\"|--url|https://example.com/feed"
@@ -59,6 +59,12 @@ layer FakeCurl: reader.child.Runner {
             "http://moved.test/a/b" => "HTTP/1.1 301 Moved\r\nLocation: ../c?d=1\r\n\r\nold"
             "http://moved.test/c?d=1" => "HTTP/1.1 200 OK\r\n\r\nnew"
             "http://sneaky.test/" => "HTTP/1.1 302 Found\r\nlocation: http://inside.test/admin\r\n\r\n"
+            "http://moved.test/slow" => {
+                let from = std.perf.now_ns()
+                while std.perf.now_ns() - from < 30_000_000 {}
+                "HTTP/1.1 302 Found\r\nLocation: /limit\r\n\r\n"
+            }
+            "http://moved.test/limit" => return .Done { stdout: std.bytes.of_str("${args[11]} $limit_ms"), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
             "http://scheme.test/" => "HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\n\r\n"
             "http://loop.test/" => "HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n"
             "http://inside.test/admin" => "HTTP/1.1 200 OK\r\n\r\nsecret"
@@ -153,5 +159,18 @@ test "curl's failures are told apart" {
         assert fetch("http://big.test/", "", "", []) is .Err(.TooLarge)
         assert fetch("http://down.test/", "", "", []) is .Err(.Network { why: "curl: (7) refused" })
         assert fetch("http://garbage.test/", "", "", []) is .Err(.Network { .. })
+    }
+}
+
+test "the 30 seconds count for all redirects together" {
+    provide { std.sys.Dns.Memory, FakeCurl } {
+        names()
+        let .Ok(r) = fetch("http://moved.test/slow", "", "", []) else {
+            assert false
+            return
+        }
+        let limits = std.text.from_utf8_lossy(r.body).split(" ")
+        assert limits[0] < "29.971"
+        assert limits[0] > "25"
     }
 }

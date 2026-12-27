@@ -1,0 +1,36 @@
+namespace reader.schedule
+
+const NOW: i64 = 1_798_369_200 // Sun, 27 Dec 2026 11:00:00 GMT
+
+priv fn minutes(errors: i64, ttl: i64, cache_control: str, retry_after: str) -> i64 {
+    (next_check(NOW, errors, ttl, cache_control, retry_after) - NOW) / 60
+}
+
+test "a feed is checked every hour, or later if it asks for that" {
+    assert minutes(0, 0, "", "") == 60
+    assert minutes(0, 180, "", "") == 180
+    assert minutes(0, 5, "", "") == 60
+    assert minutes(0, 0, "public, Max-Age=7200", "") == 120
+    assert minutes(0, 0, "", "10800") == 180
+    assert minutes(0, 0, "", "Sun, 27 Dec 2026 15:00:00 GMT") == 240
+    assert minutes(0, 180, "max-age=7200", "60") == 180
+}
+
+test "never later than a day" {
+    assert minutes(0, 1_000_000, "", "") == 1440
+    assert minutes(0, 9_223_372_036_854_775_807, "max-age=99999999999999999999", "9223372036854775807") == 1440
+    assert minutes(0, 0, "", "Sun, 27 Dec 2099 15:00:00 GMT") == 1440
+}
+
+test "failures double the wait" {
+    assert minutes(1, 0, "", "") == 120
+    assert minutes(2, 0, "", "") == 240
+    assert minutes(10, 0, "", "") == 1440
+    assert minutes(1_000_000, 0, "", "") == 1440
+    assert minutes(1, 0, "", "18000") == 300
+}
+
+test "garbage means an hour" {
+    assert minutes(0, -5, "max-age=, max-age=-1, no-store", "soon") == 60
+    assert minutes(0, 0, "max-age=x", "Sun, 27 Dec 1999 15:00:00 GMT") == 60
+}

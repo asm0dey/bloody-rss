@@ -4,6 +4,8 @@ namespace reader.fetch
 
 pub const MAX_BODY: u64 = 10_485_760
 const MAX_REDIRECTS: u64 = 5
+/// For all redirects together.
+const LIMIT_MS: u64 = 30_000
 const CURL_TIMED_OUT: u8 = 28
 const CURL_TOO_LARGE: u8 = 63
 
@@ -60,10 +62,10 @@ pub fn parse_target(url: str) -> Option<Target> {
 }
 
 /// curl's arguments for one request that can only connect to `address`.
-pub fn curl_args(target: Target, address: str, etag: str, last_modified: str) -> Vec<str> {
+pub fn curl_args(target: Target, address: str, etag: str, last_modified: str, limit_ms: u64) -> Vec<str> {
     // `-q` must come first: it stops curl from reading a settings file.
     let args: Vec<str> = []
-    for a in ["-q", "--silent", "--show-error", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-redirs", "0", "--max-time", "30", "--max-filesize", "$MAX_BODY", "--compressed", "--dump-header", "/dev/stderr", "--suppress-connect-headers", "--user-agent", "Reader/0.1"] {
+    for a in ["-q", "--silent", "--show-error", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-redirs", "0", "--max-time", "${limit_ms / 1_000}.${std.text.from_utf8_lossy(std.bytes.of_str("${1_000 + limit_ms % 1_000}")[1..])}", "--max-filesize", "$MAX_BODY", "--compressed", "--dump-header", "/dev/stderr", "--suppress-connect-headers", "--user-agent", "Reader/0.1"] {
         args.push(a.clone())
     }
     let place = if address.contains(":") { "[$address]" } else { address.clone() }
@@ -92,14 +94,17 @@ priv fn is_header_value(s: str) -> bool {
 /// Fetches `url`, following redirects and checking every step. Hosts in `private_hosts` may have private addresses.
 pub fn fetch(url: str, etag: str, last_modified: str, private_hosts: [str]) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
     let next = url.clone()
+    let start = std.perf.now_ns()
     for _ in 0..=MAX_REDIRECTS {
         let .Some(target) = parse_target(next) else { return .Err(.BadUrl) }
         let address = match checked_address(target.host, private_hosts) {
             .Ok(a) => a
             .Err(e) => return .Err(e)
         }
-        let args = curl_args(target, address, etag, last_modified)
-        let outcome = reader.child.Runner.run("curl", args, [], 35_000, MAX_BODY)
+        let spent = (std.perf.now_ns() - start) / 1_000_000
+        if spent >= LIMIT_MS { return .Err(.TimedOut) }
+        let args = curl_args(target, address, etag, last_modified, LIMIT_MS - spent)
+        let outcome = reader.child.Runner.run("curl", args, [], LIMIT_MS - spent + 1_000, MAX_BODY)
         if failure(outcome) is .Some(e) { return .Err(e.clone()) }
         let .Done { stdout: page, stderr: head } = outcome else { return .Err(.TimedOut) }
         let .Some(response) = parse_response(head, page, target.url) else {

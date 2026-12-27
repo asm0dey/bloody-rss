@@ -1,0 +1,192 @@
+/// Keeps feeds up to date: fetches the ones that are due, stores them and feeds the search index.
+namespace reader.work
+
+const AT_ONCE: u64 = 8
+/// From one host in one round, so that a slow host cannot hold up all others.
+const PER_HOST: u64 = 5
+const PER_ROUND: i64 = 200
+
+pub struct Settings { data: str, private_hosts: Vec<str>, program: str }
+
+@derive(Eq, Show, Copy)
+pub struct Round { checked: u64, broken: bool }
+
+enum Found {
+    New { feed: reader.feed.Feed, etag: str, last_modified: str }
+    Same
+    Bad { why: str }
+}
+
+struct Answer { due: reader.store.Due, found: Found, cache_control: str, retry_after: str }
+
+/// The hosts in a list with commas, spelled as `parse_target` spells them, or a message.
+pub fn private_hosts(list: str) -> Result<Vec<str>, str> {
+    let hosts: Vec<str> = []
+    for part in list.split(",") {
+        let host = part.trim()
+        if host.is_empty() { continue }
+        let bare_six = !host.starts_with("[") && host.split(":").len() > 2
+        let .Some(target) = reader.fetch.parse_target(if bare_six { "http://[$host]/" } else { "http://$host/" }) else {
+            return .Err("READER_PRIVATE_HOSTS: \"$host\" is not a host name")
+        }
+        hosts.push(target.host.clone())
+    }
+    .Ok(hosts)
+}
+
+/// Checks the feeds that are due. `broken` means that something could not be stored.
+pub fn round(settings: Settings) -> Round needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
+    let groups = by_host(reader.store.due(now(), PER_ROUND)?)
+    let checked: u64 = 0
+    for g in groups { checked += g.len() }
+    let broken = false
+    // Only this thread uses the database. The workers wait when it cannot keep up.
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.new(AT_ONCE)
+    scope {
+        let crawl = fork {
+            let _ = std.tasks.for_n_bounded(groups.len(), AT_ONCE, { i =>
+                for due in groups[i] { let _ = answers.send(check(due, settings)) }
+            })
+        }
+        for _ in 0..checked {
+            let .Ok(answer) = try answers.recv() else { break }
+            try { store(answer)? } catch { e => {
+                broken = true
+                log(answer.due, "not stored: $e")
+            } }
+        }
+        std.tasks.Task.join_ok(move crawl)
+    }
+    std.sync.Channel.release(move answers)
+    Round { checked, broken }
+}
+
+pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// One group for each host, so that a host gets one request at a time.
+priv fn by_host(feeds: Vec<reader.store.Due>) -> Vec<Vec<reader.store.Due>> {
+    let hosts: Map<str, u64> = Map.new()
+    let groups: Vec<Vec<reader.store.Due>> = []
+    for due in feeds {
+        let host = match reader.fetch.parse_target(due.url) {
+            .Some(t) => t.host.clone()
+            .None => ""
+        }
+        let known: Option<u64> = hosts.get_cloned(host)
+        match known {
+            .Some(i) => if groups[i].len() < PER_HOST { groups[i].push(due.clone()) }
+            .None => {
+                hosts.insert(host, groups.len())
+                groups.push([due.clone()])
+            }
+        }
+    }
+    groups
+}
+
+/// Fetches and reads one feed. Touches no database.
+priv fn check(due: reader.store.Due, settings: Settings) -> Answer needs { reader.child.Runner, std.sys.Dns } {
+    let r = match reader.fetch.fetch(due.url, due.etag, due.last_modified, settings.private_hosts) {
+        .Ok(r) => r
+        .Err(e) => return Answer { due: due.clone(), found: .Bad { why: reason(e) }, cache_control: "", retry_after: "" }
+    }
+    let found: Found = match r.status {
+        304 => .Same
+        ok if ok >= 200 && ok < 300 => match reader.parse.in_child(settings.program, r.body, r.header("content-type"), r.final_url) {
+            .Ok(feed) => .New { feed, etag: r.header("etag"), last_modified: r.header("last-modified") }
+            .Err(why) => .Bad { why }
+        }
+        s => .Bad { why: refusal(s) }
+    }
+    Answer { due: due.clone(), found, cache_control: r.header("cache-control"), retry_after: r.header("retry-after") }
+}
+
+priv fn store(a: Answer) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    let t = now()
+    match a.found {
+        .New { feed, etag, last_modified } => {
+            reader.store.save(a.due.id, feed, etag, last_modified, reader.schedule.next_check(t, 0, feed.ttl_minutes.to_i64(), a.cache_control, a.retry_after), t)?
+        }
+        .Same => reader.store.unchanged(a.due.id, reader.schedule.next_check(t, 0, a.due.ttl_minutes, a.cache_control, a.retry_after))?
+        .Bad { why } => {
+            log(a.due, why)
+            reader.store.failed(a.due.id, why, reader.schedule.next_check(t, a.due.errors + 1, a.due.ttl_minutes, a.cache_control, a.retry_after))?
+        }
+    }
+}
+
+/// Without the query, which can hold a password.
+priv fn log(due: reader.store.Due, message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("feed ${due.id} ${due.url.split("?").get_cloned(0) ?? ""}: $message")
+}
+
+priv fn reason(e: reader.fetch.FetchFailure) -> str {
+    match e {
+        .BadUrl => "This is not a web address."
+        .Refused { .. } => "This address is on a private network."
+        .NoAddress { host } => "The host $host was not found."
+        .TooManyRedirects => "The site redirects too many times."
+        .TimedOut => "The site took too long to answer."
+        .TooLarge => "This feed is too large."
+        .Network { why } => "The site could not be reached: $why."
+    }
+}
+
+priv fn refusal(status: u16) -> str {
+    match status {
+        404 | 410 => "The site says that this feed does not exist ($status)."
+        401 | 403 => "The site refuses access ($status)."
+        429 => "The site asks us to come back later (429)."
+        s if s >= 500 => "The site has a problem ($status)."
+        _ => "The site gave an unexpected answer ($status)."
+    }
+}
+
+/// Reads `READER_DATA` and `READER_PRIVATE_HOSTS`, or says what is wrong with them.
+pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
+    let .Some(data) = std.sys.Env.var_non_empty("READER_DATA") else {
+        return .Err("READER_DATA is not set: it is the folder for the databases")
+    }
+    match private_hosts(std.sys.Env.var_non_empty("READER_PRIVATE_HOSTS") ?? "") {
+        .Ok(hosts) => .Ok(Settings { data, private_hosts: hosts, program: "/proc/self/exe" })
+        .Err(why) => .Err(why)
+    }
+}
+
+/// `reader work`: opens both databases and runs rounds until the process is stopped, which is safe at any moment.
+pub fn forever(settings: Settings) needs { std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(settings.data)?
+    provide { sql.sqlite.Open("${settings.data}/search.db", sql.sqlite.OpenOptions { trusted: true }) } {
+        let _ = sql.migrate(reader.search.migrations())?
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live } {
+                let _ = sql.migrate(reader.store.migrations())?
+                std.sys.Stdio.eprintln("reader work: started")
+                let cleaned: i64 = 0
+                while true {
+                    let broken = try { turn(settings, mut cleaned)? } catch { e => {
+                        std.sys.Stdio.eprintln("reader work: $e")
+                        true
+                    } }
+                    // After a database error a longer pause, so that no site is asked again and again for nothing.
+                    std.sys.Clock.sleep(std.time.seconds(if broken { 300 } else { 15 }))
+                }
+            }
+        }
+    }
+}
+
+/// Whether something could not be stored.
+priv fn turn(settings: Settings, mut cleaned: i64) -> bool needs { sql.Db, reader.search.Index, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
+    let broken = round(settings)?.broken
+    if now() - cleaned >= 86_400 {
+        reader.store.clean_up(now())?
+        cleaned = now()
+    }
+    // A rebuild of the whole index takes several turns, so that feeds are not left waiting.
+    for _ in 0..20 {
+        if reader.search.catch_up()? == 0 { break }
+    }
+    reader.store.heartbeat(now())?
+    broken
+}
