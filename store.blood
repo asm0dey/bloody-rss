@@ -1,0 +1,120 @@
+/// All SQL for the main database. Times are Unix seconds.
+namespace reader.store
+
+const DAY_SECONDS: i64 = 86_400
+
+pub fn migrations() -> Vec<sql.Migration> { [sql.Migration { version: 1, name: "first", up: FIRST }] }
+
+const FIRST: str = "
+CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL DEFAULT '', preferences TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE feeds(id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, link TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '', next_check INTEGER NOT NULL DEFAULT 0,
+  errors INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', body_at INTEGER NOT NULL DEFAULT 0, orphaned_at INTEGER);
+CREATE INDEX feeds_due ON feeds(next_check);
+CREATE TABLE folders(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, UNIQUE(user_id, name));
+CREATE TABLE subscriptions(user_id INTEGER NOT NULL, feed_id INTEGER NOT NULL, folder_id INTEGER, title TEXT NOT NULL DEFAULT '',
+  read_before INTEGER NOT NULL DEFAULT 0, full_articles INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, feed_id));
+CREATE INDEX subscriptions_feed ON subscriptions(feed_id);
+CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT, feed_id INTEGER NOT NULL, key TEXT NOT NULL, link TEXT NOT NULL,
+  title TEXT NOT NULL, author TEXT NOT NULL, published INTEGER NOT NULL, snippet TEXT NOT NULL, image TEXT NOT NULL, audio TEXT NOT NULL,
+  minutes INTEGER NOT NULL, hash TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, revision INTEGER NOT NULL,
+  UNIQUE(feed_id, key));
+CREATE INDEX entries_published ON entries(feed_id, published);
+CREATE INDEX entries_revision ON entries(revision, id);
+CREATE TABLE entry_body(entry_id INTEGER PRIMARY KEY, html TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE entry_state(user_id INTEGER NOT NULL, entry_id INTEGER NOT NULL, read INTEGER NOT NULL, starred INTEGER NOT NULL,
+  read_at INTEGER, PRIMARY KEY(user_id, entry_id));
+CREATE INDEX entry_state_entry ON entry_state(entry_id);
+CREATE TABLE deleted_entries(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+CREATE TABLE revision(value INTEGER NOT NULL);
+INSERT INTO revision(value) VALUES(0);
+CREATE TABLE worker(id INTEGER PRIMARY KEY, last_run INTEGER NOT NULL);
+"
+
+@derive(sql.Row)
+pub struct Due { id: i64, url: str, etag: str, last_modified: str, errors: i64 }
+
+@derive(sql.Row, Copy)
+struct Number { n: i64 }
+
+@derive(std.Json)
+struct Stored { hash: str, item: reader.feed.Item }
+
+/// Feeds to check now, the longest waiting first. A feed that nobody follows is never checked.
+pub fn due(now: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, url, etag, last_modified, errors FROM feeds WHERE next_check <= $now AND EXISTS(SELECT 1 FROM subscriptions WHERE feed_id = feeds.id) ORDER BY next_check, id LIMIT $limit".query_as<Due>()?
+}
+
+/// Stores a fetched feed. A changed article keeps its id, its date and its read marks.
+pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str, next_check: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    let rows = std.json.encode(feed.items.map({ i => Stored { hash: fingerprint(i), item: i.clone() } }))
+    sql.tx_write { mut tx: sql.Tx =>
+        // Blood's SQLite only uses the index for a join with a materialised table, not with json_each itself.
+        let changed = tx.query_one<Number>(sql"WITH j(key, hash) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.hash' FROM json_each($rows))
+            SELECT count(*) AS n FROM j LEFT JOIN entries e ON e.feed_id = $feed_id AND e.key = j.key WHERE e.hash IS NOT j.hash")?
+        if changed.n > 0 { let _ = tx.exec(sql"UPDATE revision SET value = value + 1")? }
+        // Oldest first, so that ids grow with time.
+        let _ = tx.exec(sql"INSERT INTO entries(feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision)
+            SELECT $feed_id, value ->> '$$.item.key', value ->> '$$.item.link', value ->> '$$.item.title', value ->> '$$.item.author',
+              min(coalesce(value ->> '$$.item.published', $now), $now), value ->> '$$.item.snippet', value ->> '$$.item.image', value ->> '$$.item.audio',
+              value ->> '$$.item.minutes', value ->> '$$.hash', $now, $now, (SELECT value FROM revision)
+            FROM json_each($rows) WHERE true ORDER BY 6, json_each.key DESC
+            ON CONFLICT(feed_id, key) DO UPDATE SET link = excluded.link, title = excluded.title, author = excluded.author, snippet = excluded.snippet,
+              image = excluded.image, audio = excluded.audio, minutes = excluded.minutes, hash = excluded.hash, last_seen = excluded.last_seen,
+              revision = CASE WHEN entries.hash = excluded.hash THEN entries.revision ELSE excluded.revision END")?
+        if changed.n > 0 {
+            let _ = tx.exec(sql"INSERT INTO entry_body(entry_id, html, text)
+                WITH j(key, html, text) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.item.html', value ->> '$$.item.text' FROM json_each($rows))
+                SELECT e.id, j.html, j.text FROM j JOIN entries e ON e.feed_id = $feed_id AND e.key = j.key WHERE e.revision = (SELECT value FROM revision)
+                ON CONFLICT(entry_id) DO UPDATE SET html = excluded.html, text = excluded.text")?
+        }
+        let _ = tx.exec(sql"UPDATE feeds SET title = ${feed.title}, link = ${feed.link}, etag = $etag, last_modified = $last_modified, next_check = $next_check, body_at = $now, errors = 0, last_error = '' WHERE id = $feed_id")?
+    }?
+}
+
+/// What makes an article a changed article.
+priv fn fingerprint(i: reader.feed.Item) -> str {
+    let parts: Vec<str> = [i.link.clone(), i.title.clone(), i.author.clone(), i.html.clone(), i.image.clone(), i.audio.clone()]
+    std.enc.hex_32(std.hash.blake3(std.bytes.of_str(std.json.encode(parts))))
+}
+
+/// The server said that the feed has not changed.
+pub fn unchanged(feed_id: i64, next_check: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE feeds SET next_check = $next_check, errors = 0, last_error = '' WHERE id = $feed_id".exec()?
+}
+
+/// `why` is a sentence for the user. The articles stay.
+pub fn failed(feed_id: i64, why: str, next_check: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE feeds SET next_check = $next_check, errors = errors + 1, last_error = $why WHERE id = $feed_id".exec()?
+}
+
+/// Deletes feeds that nobody has followed for 30 days, and articles that left their feed 90 days ago, or 180 days if
+/// somebody has not read them. An article still in its feed stays, or it would come back as unread. Starred ones stay too.
+pub fn clean_up(now: i64) needs { sql.Db } fails { sql.Error } {
+    let month = now - 30 * DAY_SECONDS
+    let read = now - 90 * DAY_SECONDS
+    let unread = now - 180 * DAY_SECONDS
+    sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL WHERE orphaned_at IS NOT NULL AND id IN (SELECT feed_id FROM subscriptions)")?
+        let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = $now WHERE orphaned_at IS NULL AND id NOT IN (SELECT feed_id FROM subscriptions)")?
+        let _ = tx.exec(sql"DELETE FROM feeds WHERE orphaned_at <= $month AND NOT EXISTS(SELECT 1 FROM entries e JOIN entry_state x ON x.entry_id = e.id WHERE e.feed_id = feeds.id AND x.starred = 1)")?
+        let gone = tx.exec(sql"INSERT INTO deleted_entries(id, revision)
+            SELECT e.id, (SELECT value + 1 FROM revision) FROM entries e LEFT JOIN feeds f ON f.id = e.feed_id
+            WHERE f.id IS NULL OR e.last_seen < f.body_at AND e.last_seen <= $read
+              AND NOT EXISTS(SELECT 1 FROM entry_state x WHERE x.entry_id = e.id AND x.starred = 1)
+              AND (e.last_seen <= $unread OR e.id NOT IN (
+                SELECT u.id FROM entries u JOIN subscriptions s ON s.feed_id = u.feed_id LEFT JOIN entry_state x ON x.user_id = s.user_id AND x.entry_id = u.id
+                WHERE u.last_seen <= $read AND coalesce(x.read, u.published < s.read_before) = 0))")?
+        if gone > 0 {
+            let _ = tx.exec(sql"UPDATE revision SET value = value + 1")?
+            let _ = tx.exec(sql"DELETE FROM entry_body WHERE entry_id IN (SELECT id FROM deleted_entries)")?
+            let _ = tx.exec(sql"DELETE FROM entry_state WHERE entry_id IN (SELECT id FROM deleted_entries)")?
+            let _ = tx.exec(sql"DELETE FROM entries WHERE id IN (SELECT id FROM deleted_entries)")?
+        }
+    }?
+}
+
+/// Tells `/healthz` that the worker is alive.
+pub fn heartbeat(now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO worker(id, last_run) VALUES(1, $now) ON CONFLICT(id) DO UPDATE SET last_run = excluded.last_run".exec()?
+}

@@ -1,0 +1,161 @@
+namespace reader.store
+
+const DAY: i64 = 86_400
+const NOW: i64 = 1_800_000_000
+
+@derive(sql.Row, Copy)
+struct Count { n: i64 }
+
+@derive(sql.Row)
+struct Text { t: str }
+
+priv fn count(query: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.query_one<Count>(query, [])?.n }
+
+priv fn text(query: str) -> str needs { sql.Db } fails { sql.Error } { sql.query_one<Text>(query, [])?.t }
+
+priv fn item(key: str, title: str, published: Option<i64>) -> reader.feed.Item {
+    reader.feed.Item { key: key.clone(), link: "https://e.org/$key", title: title.clone(), author: "", published, html: "<p>$title</p>", text: title.clone(), snippet: title.clone(), image: "", audio: "", minutes: 1 }
+}
+
+priv fn feed(items: Vec<reader.feed.Item>) -> reader.feed.Feed { reader.feed.Feed { title: "T", link: "https://e.org/", ttl_minutes: 0, items: items.clone() } }
+
+/// Feed 1 with subscribers 1 and 2, and feed 2 with none.
+priv fn set_up() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo'); INSERT INTO feeds(id, url) VALUES(1, 'https://e.org/1'), (2, 'https://e.org/2'); INSERT INTO subscriptions(user_id, feed_id, read_before) VALUES(1, 1, 0), (2, 1, 0)")?
+}
+
+priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: migrations() } }
+
+test "the same feed twice changes nothing" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(1, feed([item("a", "A", .Some(NOW - 10)), item("b", "B", .Some(NOW - 20))]), "v1", "yesterday", NOW + 60, NOW)?
+        assert text("SELECT group_concat(id || key || revision, ' ') AS t FROM (SELECT * FROM entries ORDER BY id)")? == "1b1 2a1"
+        assert text("SELECT group_concat(html, '') AS t FROM entry_body")? == "<p>B</p><p>A</p>"
+        save(1, feed([item("a", "A", .Some(NOW - 10)), item("b", "B", .Some(NOW - 20))]), "v2", "", NOW + 99, NOW + 60)?
+        assert text("SELECT group_concat(id || key || revision, ' ') AS t FROM (SELECT * FROM entries ORDER BY id)")? == "1b1 2a1"
+        assert count("SELECT value AS n FROM revision")? == 1
+        assert count("SELECT min(last_seen) AS n FROM entries")? == NOW + 60
+        assert text("SELECT title || link || etag || last_modified || next_check || ' ' || body_at AS t FROM feeds WHERE id = 1")? == "Thttps://e.org/v2${NOW + 99} ${NOW + 60}"
+    }
+}
+
+test "a changed article keeps its id, date and read mark" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(1, feed([item("a", "A", .Some(NOW - 10)), item("b", "B", .Some(NOW - 20))]), "", "", 0, NOW)?
+        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) VALUES(1, 2, 1, 0)")?
+        save(1, feed([item("a", "A2", .Some(NOW)), item("b", "B", .Some(NOW - 20))]), "", "", 0, NOW)?
+        assert text("SELECT group_concat(id || title || revision, ' ') AS t FROM (SELECT * FROM entries ORDER BY id)")? == "1B1 2A22"
+        assert count("SELECT published AS n FROM entries WHERE id = 2")? == NOW - 10
+        assert text("SELECT html AS t FROM entry_body WHERE entry_id = 2")? == "<p>A2</p>"
+        assert count("SELECT read AS n FROM entry_state")? == 1
+    }
+}
+
+test "missing and future dates become now" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(1, feed([item("a", "A", .None), item("b", "B", .Some(NOW + 9 * DAY))]), "", "", 0, NOW)?
+        save(1, feed([item("a", "A", .None), item("b", "B", .Some(NOW + 9 * DAY))]), "", "", 0, NOW + 100)?
+        assert count("SELECT count(*) AS n FROM entries WHERE published = $NOW")? == 2
+    }
+}
+
+test "due feeds have a subscriber and the oldest comes first" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        sql.exec_script("INSERT INTO feeds(id, url, next_check, etag) VALUES(3, 'c', 50, 'x'), (4, 'd', 40, ''), (5, 'e', 101, ''); UPDATE feeds SET next_check = 60 WHERE id < 3; INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 3), (2, 3), (1, 4), (1, 5)")?
+        let ids: Vec<i64> = due(100, 10)?.map({ d => d.id })
+        assert ids == [4, 3, 1]
+        assert due(100, 1)?.len() == 1
+        assert due(100, 10)?[1].etag == "x"
+    }
+}
+
+test "failures are counted until a check succeeds" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(1, feed([item("a", "A", .None)]), "v1", "", 0, NOW)?
+        failed(1, "No answer.", 5)?
+        failed(1, "Gone.", 6)?
+        assert text("SELECT errors || last_error || next_check || etag AS t FROM feeds WHERE id = 1")? == "2Gone.6v1"
+        assert count("SELECT count(*) AS n FROM entries")? == 1
+        unchanged(1, 7)?
+        assert text("SELECT errors || last_error || next_check || etag AS t FROM feeds WHERE id = 1")? == "07v1"
+    }
+}
+
+test "an article still in the feed never expires" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(1, feed([item("a", "A", .None)]), "", "", 0, NOW)?
+        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) VALUES(1, 1, 1, 0), (2, 1, 1, 0)")?
+        unchanged(1, 0)?
+        clean_up(NOW + 365 * DAY)?
+        assert count("SELECT count(*) AS n FROM entries")? == 1
+        assert count("SELECT value AS n FROM revision")? == 1
+    }
+}
+
+test "articles that left the feed expire when everybody has read them" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        // 1 read by both, 2 starred, 3 unread for user 2, 4 unread and starred; 5 stays in the feed.
+        let all: Vec<reader.feed.Item> = [item("a", "1", .Some(NOW - 5)), item("b", "2", .Some(NOW - 4)), item("c", "3", .Some(NOW - 3)), item("d", "4", .Some(NOW - 2))]
+        save(1, feed(all), "", "", 0, NOW)?
+        save(1, feed([item("e", "5", .Some(NOW))]), "", "", 0, NOW + 1)?
+        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) VALUES(1, 1, 1, 0), (2, 1, 1, 0), (1, 2, 1, 1), (2, 2, 1, 0), (1, 3, 1, 0), (1, 4, 0, 1)")?
+        clean_up(NOW + 89 * DAY)?
+        assert count("SELECT count(*) AS n FROM entries")? == 5
+        clean_up(NOW + 91 * DAY)?
+        assert text("SELECT group_concat(id, ' ') AS t FROM (SELECT id FROM entries ORDER BY id)")? == "2 3 4 5"
+        assert count("SELECT count(*) AS n FROM entry_body")? == 4
+        assert count("SELECT count(*) AS n FROM entry_state WHERE entry_id = 1")? == 0
+        assert text("SELECT id || ' ' || revision AS t FROM deleted_entries")? == "1 3"
+        clean_up(NOW + 181 * DAY)?
+        assert text("SELECT group_concat(id, ' ') AS t FROM (SELECT id FROM entries ORDER BY id)")? == "2 4 5"
+    }
+}
+
+test "articles older than the subscription count as read" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        sql.exec_script("UPDATE subscriptions SET read_before = $NOW")?
+        save(1, feed([item("a", "1", .Some(NOW - 5))]), "", "", 0, NOW)?
+        save(1, feed([item("b", "2", .Some(NOW))]), "", "", 0, NOW + 1)?
+        clean_up(NOW + 91 * DAY)?
+        assert text("SELECT group_concat(key, ' ') AS t FROM entries")? == "b"
+    }
+}
+
+test "a feed nobody follows is deleted after 30 days, unless something is starred" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(2, feed([item("a", "A", .None)]), "", "", 0, NOW)?
+        clean_up(NOW)?
+        assert count("SELECT orphaned_at AS n FROM feeds WHERE id = 2")? == NOW
+        clean_up(NOW + 29 * DAY)?
+        assert count("SELECT count(*) AS n FROM feeds")? == 2
+        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) VALUES(1, 1, 1, 1)")?
+        clean_up(NOW + 31 * DAY)?
+        assert count("SELECT count(*) AS n FROM feeds")? == 2
+        sql.exec_script("INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 2)")?
+        clean_up(NOW + 32 * DAY)?
+        assert count("SELECT count(*) AS n FROM feeds WHERE orphaned_at IS NULL")? == 2
+        sql.exec_script("DELETE FROM subscriptions WHERE feed_id = 2; DELETE FROM entry_state")?
+        clean_up(NOW + 33 * DAY)?
+        clean_up(NOW + 64 * DAY)?
+        assert count("SELECT id AS n FROM feeds")? == 1
+        assert count("SELECT count(*) AS n FROM entries")? == 0
+        assert count("SELECT count(*) AS n FROM deleted_entries")? == 1
+    }
+}
+
+test "the worker's last run is kept" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        heartbeat(5)?
+        heartbeat(6)?
+        assert count("SELECT last_run AS n FROM worker")? == 6
+    }
+}

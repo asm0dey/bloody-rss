@@ -57,3 +57,7 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
   no element, attribute or address outside the lists.
 - **Feed parser:** 43,571 random feeds, no crash. Of the 65 public feeds of part 1, 64 were still feeds. All 64 gave the same
   number of articles as Python's XML parser, each with a title, a link and a date. The slowest took 114 ms.
+- **Database with 100,000 articles of 3 kB (500 MB):** saving 50 articles 7 ms, 20 lookups of due feeds 6 ms, cleanup with nothing
+  to do 66 ms, cleanup that deletes 9,000 articles 0.5 s. The normal SQLite finds no fault in the file.
+  Blood's SQLite uses the index only when `json_each` is first put in a `MATERIALIZED` table; a plain join was 100 times slower.
+  It has no `EXPLAIN` and no temporary tables, and `UPDATE ... WHERE id IN (...)` reads the whole table.
