@@ -28,7 +28,7 @@ It runs as user 10001 without capabilities, and only its volume can be written t
 1. Set the version in `package.blood` and in `compose.yaml`, and commit.
 2. `git tag v0.1.0`, then `git push origin main v0.1.0`.
 
-GitHub then tests everything, tries the image, and pushes that very image as `0.1.0`, `0.1` and `latest`, from version 1 on also as `1`. A tag that differs from `package.blood` stops
+GitHub then tests everything, tries the image, and pushes that very image as `0.1.0`, `0.1` and `latest`, from version 1 on also as `1`. A tag that differs from `package.blood` or `compose.yaml` stops
 at once. `v0.2.0-rc.1` is a candidate: it gets only its own tag. **A released migration must never change again**; a test holds their hashes.
 
 ## Settings

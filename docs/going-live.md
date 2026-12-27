@@ -9,11 +9,11 @@ Reader first gets a trial address. Here it is `reader.asm0dey.site`; any name wi
 On your own computer, in this folder:
 
 ```sh
-git tag v0.1.0
-git push origin main v0.1.0
+git tag v0.1.1
+git push origin main v0.1.1
 ```
 
-**You should see:** on GitHub under "Actions" the run "release" turns green, and the release `v0.1.0` appears. It takes about 4 minutes.
+**You should see:** on GitHub under "Actions" the run "release" turns green, and the release `v0.1.1` appears. It takes about 4 minutes.
 
 ## 2. Start Reader on the server
 

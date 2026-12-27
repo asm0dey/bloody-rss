@@ -8,7 +8,7 @@
 name: reader
 services:
   reader:
-    image: ${READER_IMAGE:-ghcr.io/asm0dey/bloody-rss:0.1.0@sha256:73b440f60f22a63d9d8e32a29bf44220ad9dd592427d97e411cc7fbf5556d564}
+    image: ${READER_IMAGE:-ghcr.io/asm0dey/bloody-rss:0.1.1}
     init: true
     restart: unless-stopped
     env_file: .env

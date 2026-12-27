@@ -4,6 +4,11 @@
   "vulnerabilityAlerts": { "enabled": true },
   "packageRules": [
     {
+      "description": "Our own image: a release sets its version in compose.yaml, and its digest is not known before",
+      "matchPackageNames": ["ghcr.io/asm0dey/bloody-rss"],
+      "enabled": false
+    },
+    {
       "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
       "groupName": "all non-major"
     },
