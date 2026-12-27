@@ -234,10 +234,16 @@ pub fn lookup(user: i64, id: i64) -> Option<Lookup> needs { sql.Db } fails { sql
     sql"SELECT id, address, state, found, why, created FROM lookups WHERE id = $id AND user_id = $user".query_opt<Lookup>()?
 }
 
+/// The id of a feed that somebody follows, or followed not long ago.
+pub fn feed_at(url: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id AS n FROM feeds WHERE url = $url".query_opt<Number>()?.map({ move f => f.n })
+}
+
 /// Returns the feed's id. For a feed that the user already follows only the folder changes.
-pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+/// `title` is shown until the feed is read for the first time.
+pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64, title: str = "") -> i64 needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx: sql.Tx =>
-        let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url) VALUES($url)")?
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url, title) VALUES($url, $title)")?
         let feed = tx.query_one<Number>(sql"SELECT id AS n FROM feeds WHERE url = $url")?.n
         let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL WHERE id = $feed")?
         let added = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id) VALUES($user, $feed)")?
@@ -282,9 +288,10 @@ pub fn drop_folder(user: i64, folder: i64) needs { sql.Db } fails { sql.Error } 
     }?
 }
 
-/// An empty title brings the feed's own title back.
+/// An empty title, or the feed's own, brings the feed's own title back.
 pub fn rename_feed(user: i64, feed: i64, title: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE subscriptions SET title = ${tidy(title)} WHERE user_id = $user AND feed_id = $feed".exec()?
+    let clean = tidy(title)
+    let _ = sql"UPDATE subscriptions SET title = CASE WHEN (SELECT coalesce(nullif(title, ''), url) FROM feeds WHERE id = $feed) IN ($title, $clean) THEN '' ELSE $clean END WHERE user_id = $user AND feed_id = $feed".exec()?
 }
 
 /// Does nothing if the folder is not the user's.

@@ -8,10 +8,17 @@ const TAGS: u32 = 4
 const IDS: u32 = 5
 const CONTENTS: u32 = 6
 const EDIT_TAG: u32 = 7
+const EDIT_FEED: u32 = 8
+const ADD_FEED: u32 = 9
+const RENAME_TAG: u32 = 10
+const DROP_TAG: u32 = 11
 
 const LABEL: str = "user/-/label/"
 const STATE: str = "user/-/state/com.google/"
 const ITEM: str = "tag:google.com,2005:reader/item/"
+
+/// How often to look whether `reader find` is done, every 200 ms. Apps give up after 30 seconds.
+const LOOKS: i64 = 100
 
 const MOST_IDS: i64 = 10_000
 /// Their texts must fit into memory together.
@@ -69,6 +76,10 @@ struct Item {
 @derive(std.Json)
 struct Items { items: Vec<Item> }
 
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Added { num_results: i64, query: str, @std.Json(omit_empty) stream_id: str, @std.Json(omit_empty) stream_name: str, @std.Json(omit_empty) error: str }
+
 pub layer Sync(settings: reader.serve.Settings): http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Post, "/accounts/ClientLogin", LOGIN)?
@@ -78,6 +89,10 @@ pub layer Sync(settings: reader.serve.Settings): http.App needs { sql.Db, std.sy
         b.add(.Get, "/reader/api/0/stream/items/ids", IDS)?
         b.add(.Post, "/reader/api/0/stream/items/contents", CONTENTS)?
         b.add(.Post, "/reader/api/0/edit-tag", EDIT_TAG)?
+        b.add(.Post, "/reader/api/0/subscription/edit", EDIT_FEED)?
+        b.add(.Post, "/reader/api/0/subscription/quickadd", ADD_FEED)?
+        b.add(.Post, "/reader/api/0/rename-tag", RENAME_TAG)?
+        b.add(.Post, "/reader/api/0/disable-tag", DROP_TAG)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -106,6 +121,10 @@ priv fn answer(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock
         IDS => item_ids(user.id, http.Form.parse(std.text.from_utf8_lossy(req.query())))?
         CONTENTS => contents(user.id, all(form, "i"))?
         EDIT_TAG => edit_tag(user.id, form)?
+        EDIT_FEED => edit_feed(user.id, form)?
+        ADD_FEED => add_feed(user.id, (http.Form.get_cloned(form, "quickadd") ?? "").trim(), now)?
+        RENAME_TAG => rename_tag(user.id, http.Form.get_cloned(form, "s") ?? "", http.Form.get_cloned(form, "dest") ?? "")?
+        DROP_TAG => drop_tag(user.id, http.Form.get_cloned(form, "s") ?? "")?
         _ => http.Response.json(200, Tags { tags: reader.library.folders(user.id)?.map({ d => Tag { id: "$LABEL${d.name}", kind: "folder" } }) })
     }
 }
@@ -200,6 +219,76 @@ priv fn edit_tag(user: i64, form: [(str, str)]) -> http.Response needs { sql.Db 
         if tags.contains("starred") { let _ = reader.library.set_starred(user, ids, on)? }
     }
     ok()
+}
+
+/// The name of a folder in `user/-/label/NAME`.
+priv fn label(id: str) -> Option<str> {
+    let .Some(name) = after(id, "label") else { return .None }
+    if name.trim().is_empty() { .None } else { .Some(name) }
+}
+
+priv fn edit_feed(user: i64, form: [(str, str)]) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(feed) = feed_id(http.Form.get_cloned(form, "s") ?? "") else { return bad("Unknown feed") }
+    match http.Form.get_cloned(form, "ac") ?? "" {
+        "unsubscribe" => {
+            reader.library.unsubscribe(user, feed)?
+            return ok()
+        }
+        "edit" => {}
+        _ => return bad("Unknown action")
+    }
+    let into = http.Form.get_cloned(form, "a").map({ move a => label(a) })
+    if into is .Some(.None) { return bad("Unknown folder") }
+    let .Some(shelf) = reader.library.shelves(user)?.find({ s => s.feed_id == feed }) else { return http.Response.text(404, "Not Found") }
+    let title = http.Form.get_cloned(form, "t") ?? ""
+    if !title.trim().is_empty() { reader.library.rename_feed(user, feed, title)? }
+    if into is .Some(.Some(name)) {
+        let _ = reader.library.add_folder(user, name)?
+        reader.library.move_feed(user, feed, reader.library.folder_named(user, name)?)?
+    } else if label(http.Form.get_cloned(form, "r") ?? "") == .Some(shelf.folder) {
+        reader.library.move_feed(user, feed, .None)?
+    }
+    ok()
+}
+
+priv fn rename_tag(user: i64, from: str, to: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(old) = label(from) else { return bad("Unknown folder") }
+    let .Some(new) = label(to) else { return bad("Unknown folder") }
+    let .Some(folder) = reader.library.folder_named(user, old)? else { return http.Response.text(404, "Not Found") }
+    if reader.library.rename_folder(user, folder, new)? { ok() } else { http.Response.text(409, "Conflict") }
+}
+
+priv fn drop_tag(user: i64, id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(name) = label(id) else { return bad("Unknown folder") }
+    if reader.library.folder_named(user, name)? is .Some(folder) { reader.library.drop_folder(user, folder)? }
+    ok()
+}
+
+/// Apps expect the feed in the answer, so this waits for `reader find`. Other phones wait meanwhile, the website does not.
+priv fn add_feed(user: i64, address: str, now: i64) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if address.is_empty() { return bad("No address") }
+    if reader.library.feed_at(address)? is .Some(_) { return follow(user, address, now)? }
+    let lookup = reader.library.ask(user, address, now)?
+    for _ in 0..LOOKS {
+        std.sys.Clock.sleep(std.time.millis(200))
+        let .Some(l) = reader.library.lookup(user, lookup)? else { break }
+        if l.state != "done" { continue }
+        let .Ok(found) = try std.json.decode<Vec<reader.find.Found>>(l.found) else { break }
+        if found.is_empty() { return not_added(address, l.why) }
+        return follow(user, found[0].url, now, found[0].title)?
+    }
+    not_added(address, "This took too long. Try again.")
+}
+
+priv fn not_added(address: str, why: str) -> http.Response {
+    http.Response.json(200, Added { num_results: 0, query: address.clone(), stream_id: "", stream_name: "", error: why.clone() })
+}
+
+/// A feed that the user follows already stays where it is.
+priv fn follow(user: i64, url: str, now: i64, title: str = "") -> http.Response needs { sql.Db } fails { sql.Error } {
+    if !reader.library.shelves(user)?.any({ s => s.url == url }) { let _ = reader.library.subscribe(user, url, .None, now, title)? }
+    let .Some(shelf) = reader.library.shelves(user)?.find({ s => s.url == url }) else { return not_added(url, "Try again.") }
+    http.Response.json(200, Added { num_results: 1, query: url.clone(), stream_id: "feed/${shelf.feed_id}", stream_name: shelf.feed.clone(), error: "" })
 }
 
 /// Articles that are gone or not the user's are left out.

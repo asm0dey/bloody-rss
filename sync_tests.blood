@@ -244,3 +244,99 @@ test "read marks and stars" {
         }
     }
 }
+
+@derive(sql.Row)
+struct Text { t: str }
+
+/// The user's feeds as "id name folder", in the order of the ids.
+priv fn feeds(user: i64) -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join(sql"SELECT s.feed_id || ' ' || s.title || ' ' || coalesce(d.name, '-') AS t FROM subscriptions s LEFT JOIN folders d ON d.id = s.folder_id WHERE s.user_id = $user ORDER BY s.feed_id".query_as<Text>()?.map({ r => r.t.clone() }), ", ")
+}
+
+test "a phone app renames, moves and leaves feeds" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let (ann, bo) = set_up()?
+            sql.exec_script("UPDATE folders SET name = 'News' WHERE id = 1")?
+            assert send(ann, "subscription/edit", "ac=edit&s=feed/1&t=Mine&a=user/-/label/Sea+%26+%D0%9B%D0%B5%D1%81/2") == 200
+            assert feeds(1)? == "1 Mine Sea & Лес/2, 2  -"
+            // The app always sends a title, also one that the user never changed.
+            assert send(ann, "subscription/edit", "ac=edit&s=feed/1&t=One&a=user/-/label/News") == 200
+            assert send(ann, "subscription/edit", "ac=edit&s=feed/2&t=https://e.org/2&a=user/-/label/News") == 200
+            assert feeds(1)? == "1  News, 2  News"
+            assert send(ann, "subscription/edit", "ac=edit&s=feed/1&t=Mine") == 200
+            assert feeds(1)? == "1 Mine News, 2  News"
+            assert send(ann, "subscription/edit", "ac=edit&s=feed/1&t=&r=user/-/label/Other") == 200
+            assert feeds(1)? == "1 Mine News, 2  News"
+            assert send(ann, "subscription/edit", "ac=edit&s=feed/1&r=user/-/label/News") == 200
+            assert feeds(1)? == "1 Mine -, 2  News"
+            assert send(ann, "subscription/edit", "ac=edit&s=feed/3&t=Hers&a=user/-/label/New") == 404
+            assert reader.library.folder_named(1, "New")? is .None
+            assert send(ann, "subscription/edit", "ac=unsubscribe&s=feed/3") == 200
+            assert feeds(2)? == "3  Bo"
+            assert send(ann, "subscription/edit", "ac=unsubscribe&s=feed/2") == 200
+            assert send(ann, "subscription/edit", "ac=unsubscribe&s=feed/2") == 200
+            assert feeds(1)? == "1 Mine -"
+            for wrong in ["", "ac=edit", "ac=edit&s=x", "ac=x&s=feed/1", "s=feed/1", "ac=edit&s=feed/1&a=x", "ac=edit&s=feed/1&a=user/-/label/", "ac=edit&s=feed/1&a=user/-/label/+"] { assert send(ann, "subscription/edit", wrong) == 400 }
+            assert send(bo, "subscription/edit", "ac=edit&s=feed/1&t=x") == 404
+            assert feeds(1)? == "1 Mine -"
+        }
+    }
+}
+
+test "a phone app renames and deletes folders" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let (ann, bo) = set_up()?
+            sql.exec_script("UPDATE folders SET name = 'News' WHERE id = 1; INSERT INTO folders(user_id, name) VALUES(1, 'Sea')")?
+            let label = "user/-/label"
+            assert send(ann, "rename-tag", "s=$label/News&dest=$label/A/B+%26+C") == 200
+            assert feeds(1)? == "1  A/B & C, 2  -"
+            assert send(ann, "rename-tag", "s=$label/A/B+%26+C&dest=$label/Sea") == 409
+            assert send(ann, "rename-tag", "s=$label/none&dest=$label/x") == 404
+            assert send(bo, "rename-tag", "s=$label/Sea&dest=$label/x") == 404
+            for wrong in ["", "s=$label/Sea", "s=$label/Sea&dest=$label/", "s=$label/Sea&dest=$label/+", "s=x&dest=$label/x"] { assert send(ann, "rename-tag", wrong) == 400 }
+            assert send(bo, "disable-tag", "s=$label/A/B+%26+C") == 200
+            assert feeds(1)? == "1  A/B & C, 2  -"
+            assert send(ann, "disable-tag", "s=$label/A/B+%26+C") == 200
+            assert feeds(1)? == "1  -, 2  -" && feeds(2)? == "3  Bo"
+            assert send(ann, "disable-tag", "s=x") == 400
+        }
+    }
+}
+
+/// Answers every lookup at once, as `reader find` does a little later.
+priv fn finder(found: str, why: str) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("DROP TRIGGER IF EXISTS finder; CREATE TRIGGER finder AFTER INSERT ON lookups BEGIN UPDATE lookups SET state = 'done', found = '$found', why = '$why' WHERE id = NEW.id; END")?
+}
+
+test "a phone app adds a feed" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Clock.Test, Sync(site()) } {
+            let (ann, bo) = set_up()?
+            let add = "$API/subscription/quickadd"
+            finder("[{\"url\":\"https://n.org/feed\",\"title\":\"New\",\"articles\":3},{\"url\":\"https://n.org/other\",\"title\":\"Other\",\"articles\":1}]", "")?
+            assert body(http.call(.Post, add, ann, "quickadd=n.org")) == "{\"numResults\":1,\"query\":\"https://n.org/feed\",\"streamId\":\"feed/4\",\"streamName\":\"New\"}"
+            assert feeds(1)? == "1  Новости / 新聞 & 🦆, 2  -, 4  -"
+            // The app reads the list right away, before the first check of the feed.
+            assert body(http.call(.Get, "$API/subscription/list", ann)).contains("\"id\":\"feed/4\",\"title\":\"New\"")
+            // A feed that is followed already keeps its folder.
+            assert body(http.call(.Post, add, ann, "quickadd=https://e.org/1")).contains("\"streamId\":\"feed/1\"")
+            finder("[{\"url\":\"https://e.org/1\",\"title\":\"One\",\"articles\":3}]", "")?
+            assert body(http.call(.Post, add, ann, "quickadd=e.org")).contains("\"streamId\":\"feed/1\"")
+            assert feeds(1)? == "1  Новости / 新聞 & 🦆, 2  -, 4  -"
+            // A feed that somebody else follows needs no search.
+            finder("[]", "No feed was found at this address.")?
+            assert body(http.call(.Post, add, bo, "quickadd=+https://n.org/feed+")).contains("\"streamId\":\"feed/4\"")
+            assert feeds(2)? == "3  Bo, 4  -"
+            assert body(http.call(.Post, add, ann, "quickadd=x.org")) == "{\"numResults\":0,\"query\":\"x.org\",\"error\":\"No feed was found at this address.\"}"
+            sql.exec_script("DROP TRIGGER finder")?
+            let before = std.sys.Clock.now()
+            assert body(http.call(.Post, add, ann, "quickadd=slow.org")).contains("This took too long. Try again.")
+            let waited = (std.sys.Clock.now() - before) / 1_000_000_000
+            assert waited >= 19 && waited <= 25
+            for wrong in ["", "quickadd=", "quickadd=+"] { assert http.call(.Post, add, ann, wrong).status == 400 }
+            assert feeds(1)? == "1  Новости / 新聞 & 🦆, 2  -, 4  -"
+        }
+    }
+}
