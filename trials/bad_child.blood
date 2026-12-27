@@ -1,0 +1,28 @@
+/// A child process that behaves as badly as it is told to.
+namespace reader.trials.bad_child
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let mode = std.os.args().get_cloned(0) ?? ""
+    try {
+        match mode {
+            "echo" => {
+                let all = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+                std.sys.Stdio.write_out(all)?
+            }
+            "trap" => {
+                let xs: Vec<u64> = [1, 2, 3]
+                let far = mode.len() + 5
+                std.sys.Stdio.eprintln("${xs[far]}")
+            }
+            "hang" => std.sys.Clock.sleep(std.time.seconds(60)),
+            "flood" => {
+                while true { std.sys.Stdio.write_out("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")? }
+            }
+            "flood_errors" => {
+                while true { std.sys.Stdio.eprintln("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") }
+            }
+            _ => {}
+        }
+        0
+    } catch { std.sys.IoError { .. } => 1 }
+}

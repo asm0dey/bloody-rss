@@ -5,7 +5,7 @@
 run = "blood check && blood lint"
 
 [tasks.test]
-run = "blood test"
+run = "mkdir -p build && blood build reader.trials.bad_child.main -o build/bad_child && blood test"
 
 [tasks.build]
 run = "mkdir -p build && blood build reader.main --release -o build/reader"

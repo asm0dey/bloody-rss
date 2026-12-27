@@ -1,0 +1,95 @@
+/// Runs other programs with a time limit and an output limit.
+namespace reader.child
+
+const MAX_STDERR: u64 = 65_536
+const POLL_NS: u64 = 20_000_000
+
+pub enum Outcome {
+    Done { stdout: Vec<u8>, stderr: str }
+    Failed { code: u8, stderr: str }
+    Killed
+    TimedOut
+    TooLarge
+    NotStarted { why: str }
+}
+
+pub service Runner default Runner.Live {
+    /// Starts `program` directly, never through a shell, and waits for it to end.
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> Outcome;
+}
+
+pub layer Runner.Live: Runner needs { std.sys.Process } {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> Outcome {
+        let cmd = std.sys.command(program)
+        for a in args { std.sys.arg(mut cmd, a) }
+        let child = try {
+            std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        } catch { e => return .NotStarted { why: "$e" } }
+
+        let deadline = std.perf.now_ns() + limit_ms * 1_000_000
+        let out = std.bytes.Bytes.new()
+        let err = std.bytes.Bytes.new()
+        if pump(mut child, input, deadline, max_output, mut out, mut err) is .Some(stopped) {
+            std.sys.IoChild.abort(move child)
+            return stopped
+        }
+        let exit = try child.wait_within(left(deadline))
+        std.sys.IoChild.abort(move child)
+        let stderr = std.text.from_utf8_lossy(err)
+        match exit {
+            .Ok(.Some(.Code(0))) => .Done { stdout: std.bytes.Bytes.into_vec(move out), stderr }
+            .Ok(.Some(.Code(code))) => .Failed { code, stderr }
+            .Ok(.None) => .TimedOut
+            _ => .Killed
+        }
+    }
+}
+
+priv fn left(deadline: u64) -> u64 {
+    let now = std.perf.now_ns()
+    if now < deadline { deadline - now } else { 0 }
+}
+
+/// Feeds `input` and collects output until the child closes both streams. Never waits on one stream
+/// while another is full. Returns a reason to stop the child early.
+priv fn pump(mut child: std.sys.IoChild, input: [u8], deadline: u64, max_output: u64, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes) -> Option<Outcome> needs { std.sys.Process } {
+    let sent: u64 = 0
+    let feeding = true
+    let out_open = true
+    let err_open = true
+    while out_open || err_open {
+        let remaining = left(deadline)
+        if remaining == 0 { return .Some(.TimedOut) }
+        if feeding {
+            if sent < input.len() {
+                match try child.write_some(input[sent..]) {
+                    .Ok(n) => sent += n
+                    .Err(e) => if !(e.kind is .WouldBlock) { sent = input.len() }
+                }
+            }
+            if sent >= input.len() {
+                child.close_stdin()
+                feeding = false
+            }
+        }
+        let wait = std.num.min(remaining, if feeding { 1_000_000 } else { POLL_NS })
+        if out_open {
+            out_open = still_open(try child.read_stdout_within(mut out, wait))
+            if out.len() > max_output { return .Some(.TooLarge) }
+        }
+        if err_open {
+            let chunk = std.bytes.Bytes.new()
+            err_open = still_open(try child.read_stderr_within(mut chunk, if out_open { 0 } else { wait }))
+            let room = MAX_STDERR - err.len()
+            err.push_bytes(chunk.view_of()[..std.num.min(room, chunk.len())])
+        }
+    }
+    .None
+}
+
+priv fn still_open(read: Result<u64, std.sys.IoError>) -> bool {
+    match read {
+        .Ok(n) => n > 0
+        .Err(e) => e.kind is .TimedOut
+    }
+}
