@@ -41,7 +41,7 @@ pub fn round(settings: Settings) -> Round needs { sql.Db, reader.child.Runner, s
     for g in groups { checked += g.len() }
     let broken = false
     // Only this thread uses the database. The workers wait when it cannot keep up.
-    let answers: std.sync.Channel<Answer> = std.sync.Channel.new(AT_ONCE)
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.new(1)
     scope {
         let crawl = fork {
             let _ = std.tasks.for_n_bounded(groups.len(), AT_ONCE, { i =>

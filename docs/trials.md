@@ -62,3 +62,11 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
   Blood's SQLite uses the index only when `json_each` is first put in a `MATERIALIZED` table; a plain join was 100 times slower.
   It has no `EXPLAIN` and no temporary tables, and `UPDATE ... WHERE id IN (...)` reads the whole table.
 - **Indexing:** 20,000 articles of 2.5 kB in 15 s (0.75 ms each); the slowest batch of 200 took 0.8 s, without blocking the main database.
+- **The worker on 65 public and 5 hostile feeds:** first round 32 s, because one server never answered; 3,057 articles. In the
+  second round 41 feeds answered "not changed", 23 sent everything again, and no article was wrongly marked as changed.
+  The hanging, 20 MB, gzip bomb, private redirect and broken feeds each got their own error, and all others were stored.
+- **Memory:** 69 MB for ordinary feeds. Two feeds of 5 and 7 MB raised it to 217 MB, above the 200 MB I aimed for.
+  Feeds are at most 10 MB, so eight giant ones at once could need several times that. Not tried.
+- **20 times `kill -9`** at random moments of a full round, against a local copy of the feeds: both files stayed sound, no article
+  was lost or doubled, and after one quiet round every article was in the search index with its latest title.
+- **One processor core:** 65 local feeds in 1.6 s. A database locked at start ends the worker with a message. A full disk was not tried.
