@@ -4,7 +4,7 @@
 |---|---|---|---|
 | 1. Two processes, one database | No error, nothing lost, integrity ok, p95 read under 100 ms | 20,000 commits from two writers at once, then 20 rounds of `kill -9`: 0 lost, 0 half-written, `integrity_check` ok (checked with the real `sqlite3`). p95 read 18 ms, worst 27 ms, while both wrote | **Pass**, with `trusted: true`. `serve` and `work` share the database |
 | 2. Search at 100,000 articles | Known rows found, no error from typed text, p95 under 100 ms, one article indexed in under 20 ms | Only the user's feeds, newest first: p95 36 ms, worst 47 ms. Match counts equal real SQLite's. Indexing one article: p95 2.9 ms. 295 MB articles, 193 MB index | **Pass**, but only with the layout below |
-| 3. Full articles from 30 pages | | | |
+| 3. Full articles from 30 pages | 24 of 30 good, then 7 of 10 on pages never tuned on. Good = start and end present, no unwanted text | First run 15 of 30. After three rounds of tuning 24 of 30. Unseen pages: 4 of 11 after round 2, then **9 of 18** on new sites after round 3. 16 of those 18 contained the whole article; one was lost and one was cut to its author box. No crash, 31 ms at most | **Fail.** Ships experimental and off |
 | 4. Child processes and curl | A bad child or a hostile server never harms the caller | 200 crashes, 20 hangs and 20 floods from one parent: all reported, 0 processes left, 19 MB peak. Slow page stopped at 30 s; 20 MB page and a gzip unpacking to 100 MB stopped at 17 MB of memory; redirect to a private address refused; `127.1`, `0x7f000001`, `localhost` refused; expired certificate refused; a real feed fetched | **Pass** |
 
 ## What part 2 must keep from experiments 1 and 2
@@ -25,3 +25,16 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
 - Typed text: split on spaces, wrap each word in double quotes, double any quote inside, and bind it as a value.
 - Blood's SQLite has no `VACUUM INTO`, so the daily backup needs another way to make a consistent copy.
 - curl is pinned with `--connect-to ::ADDRESS:PORT`, which holds for every spelling of the host.
+
+## What experiment 3 says
+
+- The pages came from 65 public feeds in 10 languages, not from the owner's own feeds: the Miniflux export was not
+  available. 4 sites refused automated requests, 2 pages were not articles, 59 were scored. Rerun with the owner's feeds before
+  turning the switch on by default. `git show` of this branch has the scripts (`trials/score_pages.py`).
+- Most misses are one extra line or box (a newsletter box, a caption, a note about the author), not lost text.
+- The filter on class names is the weak part: it causes both the leftovers and the lost articles. Each word added
+  fixed some sites and broke others, so more words are not the way forward.
+- Both lost articles have one cause: the filter finds its words inside longer names (`promo` in Drupal's
+  `node--promoted`, `share` in `sharepostcontent`). Known and not fixed, because no unseen pages were left to
+  measure a fix. First idea for part 2: never drop an element that holds most of the page's paragraphs.
+- Pages in KOI8-R and Windows-1251 exist and Blood decodes neither, so part 2 needs its own small tables.

@@ -9,7 +9,8 @@ class T(html.parser.HTMLParser):
 
 def squash(s): return "".join(s.split())
 
-key = json.loads((P / "expected.json").read_text())
+key = {}
+for f in P.glob("expected*.json"): key |= json.loads(f.read_text())
 names = sys.argv[1:]
 (P / "out").mkdir(exist_ok=True)
 for f in (P / "out").glob("*.html"): f.unlink()

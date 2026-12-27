@@ -49,7 +49,7 @@ on desktop, phone and in Capy Reader, and has switched the other two services of
 - A runtime trap in a request handler exits the whole server (status 101). Handlers and parsers
   use recoverable operations (`get_view`, `checked_add`, `parse_*`) on any outside data.
 - Blood's HTTPS client speaks TLS 1.3 only and is unaudited, so it is not used.
-- Blood has no HTML parser or sanitiser. This project writes one.
+- Blood decodes HTML entities but has no HTML parser or sanitiser. This project writes one.
 - openresty already fronts both sites and keeps handling public HTTPS. Authelia is the login.
 
 ## Approaches
@@ -130,7 +130,8 @@ Ideas taken from Miniflux: conditional requests, polite scheduling, back-off.
 
 ## Full articles
 
-- Each subscription has a "Fetch full articles" switch, and each article has a "Full article" button.
+- **Experimental in the first version** (see "Try first").
+- Each subscription has a "Fetch full articles" switch, off by default, and each article has a "Full article" button.
 - With the switch on, the worker fetches new articles' pages before the articles appear for that user, so Capy Reader
   gets the full text too. If the page is slow or fails, the article appears with the feed's own text.
 - Pages go through the same address checks, limits and per-host pacing as feeds, then the same sanitiser.
@@ -276,9 +277,13 @@ These could change the design, so the plan starts with them:
 3. Full-article extraction on 30 real pages from the owner's kinds of feeds.
 4. Running curl as a child with a pinned address, and `reader parse` surviving a deliberate trap.
 
-If 1 fails, only `serve` writes, and `work` sends it results over a pipe. If 2 fails, search starts with
-titles only. If 3 is poor, the switch
-ships as experimental and off.
+Results, with numbers in `docs/trials.md`:
+
+1. **Passed.** Both processes write the same database, opened as trusted.
+2. **Passed**, once the search index had its own file and article text its own table.
+3. **Failed.** 9 of 18 unseen pages were clean, though 16 contained the whole article. So the switch and the
+   button ship marked as experimental, and the switch is off for every feed until its user turns it on.
+4. **Passed.**
 
 ## Left to the builder
 
