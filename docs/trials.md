@@ -191,3 +191,6 @@ Release build on the owner's computer, 27 December 2026.
 - **openresty 1.31 and Authelia 4.39** (`trials/proxy/run.sh`): a visitor who sends the sign-in headers or even the secret stays who they are, and eleven odd addresses under the
   phone paths open no page of the website. 10,000 article ids for a phone take 25 kB. Found on the way: uploads of more than 1 MB failed with error 500. A person in a browser
   (`trials/proxy/browser.js`) signs in, adds a feed, reads, stars, searches and signs out at 390 and 1360 px.
+- **As on GitHub:** in a plain Ubuntu 24.04 all 302 tests pass, and the binary built there passes the container trial. It needs `blood pkg fetch`, Clang and lld first.
+- **`docs/going-live.md`,** steps 2 to 6, followed with the commands of the text itself, the real openresty and Authelia and a stand-in for Miniflux: 4 feeds and 1,201 articles came over.
+- Not tried: a run of the workflows on GitHub, the owner's server, and the Capy app on a real phone.
