@@ -1,0 +1,52 @@
+namespace reader.encoding
+
+priv fn with(head: str, bytes: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(head)
+    b.push_bytes(bytes)
+    b
+}
+
+priv fn declared(name: str, bytes: [u8]) -> std.bytes.Bytes { with("<?xml version=\"1.0\" encoding=\"$name\"?>", bytes) }
+
+test "utf-8" { assert to_text([0xD0, 0x9F, 0xD1, 0x80, 0xD0, 0xB8, 0xD0, 0xB2, 0xD0, 0xB5, 0xD1, 0x82], "") == .Some("Привет") }
+test "utf-8 with a mark" { assert to_text([0xEF, 0xBB, 0xBF, 0xD0, 0x9F, 0xD1, 0x80, 0xD0, 0xB8, 0xD0, 0xB2, 0xD0, 0xB5, 0xD1, 0x82], "") == .Some("Привет") }
+test "utf-16 le" { assert to_text([0xFF, 0xFE, 0x1F, 0x04, 0x40, 0x04, 0x38, 0x04, 0x32, 0x04, 0x35, 0x04, 0x42, 0x04], "") == .Some("Привет") }
+test "utf-16 be" { assert to_text([0xFE, 0xFF, 0x04, 0x1F, 0x04, 0x40, 0x04, 0x38, 0x04, 0x32, 0x04, 0x35, 0x04, 0x42], "") == .Some("Привет") }
+
+test "the XML declaration names the encoding" {
+    let cp1251 = to_text(declared("windows-1251", [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]), "") ?? ""
+    let koi8 = to_text(declared("KOI8-R", [0xF0, 0xD2, 0xC9, 0xD7, 0xC5, 0xD4]), "text/xml") ?? ""
+    assert cp1251.ends_with("?>Привет")
+    assert koi8.ends_with("?>Привет")
+}
+
+test "the HTTP charset names the encoding" {
+    assert to_text([0x63, 0x61, 0x66, 0xE9], "text/xml; charset=ISO-8859-1") == .Some("café")
+    assert to_text([0x63, 0x61, 0x66, 0xE9], "text/xml; Charset=\"windows-1252\"; x=y") == .Some("café")
+}
+
+test "a byte order mark wins over HTTP, and HTTP over the declaration" {
+    assert to_text([0xEF, 0xBB, 0xBF, 0xD0, 0x9F], "text/xml; charset=windows-1251") == .Some("П")
+    let text = to_text(declared("koi8-r", [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]), "text/xml; charset=cp1251") ?? ""
+    assert text.ends_with("?>Привет")
+}
+
+test "a wrong utf-8 label gives way to the declaration" {
+    let text = to_text(declared("windows-1251", [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]), "text/xml; charset=utf-8") ?? ""
+    assert text.ends_with("?>Привет")
+}
+
+test "an unknown encoding is refused, and broken utf-8 is repaired" {
+    assert to_text(declared("shift_jis", [0x82]), "") == .None
+    assert to_text([0x61, 0xFF, 0x62], "") == .Some("a\u{FFFD}b")
+    assert to_text([0xFF, 0xFE, 0x00, 0xD8, 0x61], "") == .Some("\u{FFFD}")
+    assert to_text([], "") == .Some("")
+}
+
+test "any bytes are read without a trap" (seed: u64, mut t: std.Tape) {
+    let palette = std.bytes.of_str("<?xml encoding='utf-16windows-1251koi8-r\"=>")
+    let b = std.draw.bytes_biased(mut t, 200, palette, 60)
+    let label = ["", "text/xml;charset=utf-16", "charset=", "charset=koi8-r"][t.pick(4)]
+    assert to_text(b, label) is .Some(_) || label != "charset=koi8-r"
+}

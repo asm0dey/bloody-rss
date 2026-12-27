@@ -1,0 +1,115 @@
+/// Reads the dates that feeds use, including common mistakes.
+namespace reader.date
+
+const DAY: i64 = 86_400
+
+/// Unix seconds. A date without a zone is taken as UTC, and a wrong weekday is ignored.
+pub fn parse(s: str) -> Option<i64> {
+    let words = s.replace(",", " ").split_whitespace()
+    let first = words.get_cloned(0) ?? ""
+    if first.contains("-") { return iso(first, words.get_cloned(1) ?? "", words.get_cloned(2) ?? "") }
+    let at: u64 = if number(first) is .Some(_) { 0 } else { 1 }
+    let year_word = words.get_cloned(at + 2) ?? ""
+    let .Some(day) = number(words.get_cloned(at) ?? "") else { return .None }
+    let .Some(month) = month_number(words.get_cloned(at + 1) ?? "") else { return .None }
+    let .Some(short) = number(year_word) else { return .None }
+    let year = if year_word.len() > 2 { short } else if short < 50 { short + 2000 } else { short + 1900 }
+    at_time(year, month, day, words.get_cloned(at + 3) ?? "", words.get_cloned(at + 4) ?? "")
+}
+
+/// `2026-12-27T10:00:00+03:00`, also with a space instead of the `T` or before the zone.
+priv fn iso(first: str, second: str, third: str) -> Option<i64> {
+    let parts = first.ascii_upper_str().splitn("T", 2)
+    let date = (parts.get_cloned(0) ?? "").split("-")
+    if date.len() != 3 { return .None }
+    let .Some(year) = number(date[0]) else { return .None }
+    let .Some(month) = number(date[1]) else { return .None }
+    let .Some(day) = number(date[2]) else { return .None }
+    let time = if parts.len() == 2 { parts[1].clone() } else { second.ascii_upper_str() }
+    let later = if parts.len() == 2 { second.clone() } else { third.clone() }
+    let cut: Option<u64> = time.find_byte_from(0, { c => c == 'Z' || c == '+' || c == '-' })
+    match cut {
+        .Some(at) => at_time(year, month, day, time[..at], time[at..])
+        .None => at_time(year, month, day, time, later)
+    }
+}
+
+priv fn at_time(year: i64, month: i64, day: i64, time: str, zone: str) -> Option<i64> {
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > month_days(year, month) { return .None }
+    let .Some(seconds) = clock(time) else { return .None }
+    .Some(days(year, month, day) * DAY + seconds - offset(zone))
+}
+
+/// Seconds since midnight. No time at all is midnight.
+priv fn clock(s: str) -> Option<i64> {
+    if s.is_empty() { return .Some(0) }
+    let parts = s.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let .Some(hour) = number(parts[0]) else { return .None }
+    let .Some(minute) = number(parts[1]) else { return .None }
+    // Fractions of a second are dropped.
+    let whole = (parts.get_cloned(2) ?? "0").split(".").get_cloned(0) ?? "0"
+    let .Some(second) = number(whole) else { return .None }
+    if hour > 23 || minute > 59 || second > 60 { return .None }
+    .Some(hour * 3600 + minute * 60 + second)
+}
+
+/// Seconds east of UTC. A zone that is not known counts as UTC.
+priv fn offset(zone: str) -> i64 {
+    let hours: i64 = match zone.ascii_upper_str() {
+        "EDT" => -4
+        "EST" | "CDT" => -5
+        "CST" | "MDT" => -6
+        "MST" | "PDT" => -7
+        "PST" => -8
+        "CET" | "BST" => 1
+        "CEST" | "EET" => 2
+        "MSK" | "EEST" => 3
+        "JST" => 9
+        _ => 0
+    }
+    if hours != 0 { return hours * 3600 }
+    if !zone.starts_with("+") && !zone.starts_with("-") { return 0 }
+    let digits = zone.replace(":", "").replace("+", "").replace("-", "")
+    let .Some(n) = number(digits) else { return 0 }
+    let seconds = if digits.len() <= 2 { n * 3600 } else { n / 100 * 3600 + n % 100 * 60 }
+    if seconds > DAY { 0 } else if zone.starts_with("-") { 0 - seconds } else { seconds }
+}
+
+/// Up to six digits and nothing else, so that no calculation here can overflow.
+priv fn number(s: str) -> Option<i64> {
+    if s.is_empty() || s.len() > 6 { return .None }
+    let n: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_i64()
+    }
+    .Some(n)
+}
+
+/// An English month, short or in full.
+priv fn month_number(s: str) -> Option<i64> {
+    let name = s.ascii_lower_str()
+    let n: i64 = 0
+    for full in ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"] {
+        n += 1
+        if name.len() >= 3 && full.starts_with(name) || n == 9 && name == "sept" { return .Some(n) }
+    }
+    .None
+}
+
+priv fn month_days(year: i64, month: i64) -> i64 {
+    match month {
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+}
+
+/// Days from 1 January 1970. Years start in March here, so that a leap day is the last day.
+priv fn days(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month > 2 { year } else { year - 1 }
+    let m = if month > 2 { month - 3 } else { month + 9 }
+    365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468
+}
