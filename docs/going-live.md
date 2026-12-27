@@ -49,11 +49,12 @@ Still in `reader` on the server. This fills in the address and the secret:
 
 ```sh
 . ./.env
+chmod 600 reader.conf reader-sync.conf
 sed -i "s/news\.example/reader.asm0dey.site/g; s/PROXY_SECRET/$READER_PROXY_SECRET/g" reader.conf reader-sync.conf
 ```
 
 1. Move `reader.conf` to your sites and `reader-sync.conf` to `snippets/`, owned by root and with mode 600.
-2. Compare the `include` lines in `reader.conf` with your other sites that use Authelia. Yours may have other names.
+2. Compare the `listen` and `include` lines in `reader.conf` with your other sites that use Authelia. Yours may differ. If they send visitors from port 80 to https in the same file, do that here too.
 3. In Authelia, add a rule for `reader.asm0dey.site` with the policy of your other sites, not `bypass`. Restart Authelia.
 4. `openresty -t`, then `openresty -s reload`.
 
@@ -98,9 +99,11 @@ For a few days, as you like. Then import once more as in step 4: it brings what 
 
 ## 8. Switch
 
-1. On the server in `reader`: `docker compose exec reader /app/reader backup`.
+1. On the server in `reader`, a backup outside the container:
+   `docker compose cp "reader:$(docker compose exec -T reader /app/reader backup)" before-switch.db`
 2. In `.env`: `READER_URL=https://news.asm0dey.site`. Then `docker compose up -d --wait`.
-3. In openresty: put `news.asm0dey.site` into `server_name` of `reader.conf`, and take Nextflux's site out. Keep its file.
+3. In openresty: put `news.asm0dey.site` into `server_name` of `reader.conf`, and take Nextflux's site out. Keep its file. If it also sends visitors from port 80
+   to https, `reader.conf` needs that part now.
 4. The site `miniflux.news.asm0dey.site` gets `return 302 https://news.asm0dey.site/;` as its only location. Not 301: browsers never forget that one, and you may want to go back.
 5. Authelia: the same policy for `news.asm0dey.site`. Restart Authelia, `openresty -t`, `openresty -s reload`.
 6. In Capy Reader: sign in again with `https://news.asm0dey.site`. What you read and starred is on the server.

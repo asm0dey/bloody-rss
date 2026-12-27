@@ -1,7 +1,7 @@
 # Runs all of Reader: the website, phone sync and the updates of feeds. For a server: docs/going-live.md.
 #
 # Start:    cp .env.example .env, fill it in, then: docker compose up -d --wait
-# Upgrade:  docker compose exec reader /app/reader backup
+# Upgrade:  make a backup as in docs/running.md, "In a container",
 #           change the version below, then: docker compose up -d --wait
 #
 # The version is exact, so that nothing changes by itself.

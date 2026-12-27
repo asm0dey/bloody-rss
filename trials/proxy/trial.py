@@ -54,6 +54,8 @@ ours = lambda r: "Reader" in r.text or r.status == 200  # a page or a file of Re
 for path in ("/", "/all", "/healthz", "/static/reader.css", "/settings", "/nothing"):
     r = call(NEWS, "GET", path)
     check(f"without a sign-in {path} leads to Authelia", r.status == 302 and r.where.startswith(f"https://{AUTH}:8443/?rd=") and not ours(r), r)
+six = subprocess.run(["docker", "exec", container, "/usr/bin/curl", "-sk", "--resolve", f"{NEWS}:443:[::1]", "-w", "%{http_code} %{redirect_url}", "-o", "/dev/null", f"https://{NEWS}/"], capture_output=True, text=True).stdout
+check("a visitor with IPv6 gets this site, not another one", six.startswith(f"302 https://{AUTH}:8443/?rd="), six)
 r = call(NEWS, "POST", "/subscribe", {"url": "http://feeds:8099/boats.xml"}, OWN)
 check("a form without a sign-in does nothing", r.status in (302, 303) and AUTH in r.where, r)
 

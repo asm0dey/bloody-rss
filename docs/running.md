@@ -12,7 +12,9 @@ On your own computer `mise run dev` is enough: everybody is the user `dev`, with
 It runs as user 10001 without capabilities, and only its volume can be written to. The website is on `127.0.0.1:8080` and phone sync on `127.0.0.1:8081` of the server.
 
 - **Start:** `cp .env.example .env`, `chmod 600 .env`, fill it in, then `docker compose up -d --wait`.
-- **Upgrade:** `docker compose exec reader /app/reader backup`, change the version in `compose.yaml`, then `docker compose up -d --wait`. A new version changes the database by itself.
+- **Upgrade:** make a backup outside the container, change the version in `compose.yaml`, then `docker compose up -d --wait`. A new version changes the database by itself.
+  The backup, named after the version you leave, so that a second upgrade on the same day does not replace it:
+  `docker compose cp "reader:$(docker compose exec -T reader /app/reader backup)" before-0.1.0.db`
 - **Go back to the version before:** change the version back. If Reader does not start and the log says that a newer version changed the database, go back to the
   backup too (see "Backups"). What was read since then is lost.
 - **What a version number says:** the first number goes up when you must change something on the server, the second when there is something new, the third for fixes only.
@@ -124,6 +126,8 @@ docker run --rm -v reader_reader-data:/data --user 10001 alpine sh -c \
   'cd /data && rm -f reader.db-* search.db* && cp backups/reader-2026-12-27.db reader.db'
 docker compose up -d --wait
 ```
+
+For a backup outside the container, such as `before-0.1.0.db`, first `docker compose cp before-0.1.0.db reader:/data/backups/`, and use that name above.
 
 ## Is it well?
 
