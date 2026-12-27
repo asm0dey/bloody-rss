@@ -207,6 +207,26 @@ async (first) => {
     check('feeds cover the list', await page.isVisible('#feeds') && !await page.isVisible('#list'))
   })
 
+  await part('app passwords', async () => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: B })
+    await page.goto(B + '/settings')
+    const before = await page.locator('.app').count()
+    await page.fill('#app', 'My phone')
+    await page.click('text=Create password')
+    const password = await page.textContent('.fresh code')
+    check('an app password looks like one', /^([a-z2-9]{4}-){4}[a-z2-9]{4}$/.test(password), password)
+    await page.click('.copy')
+    await page.waitForSelector('.copy:text-is("Copied")')
+    check('it is copied', await page.evaluate(() => navigator.clipboard.readText()) === password)
+    await page.click('.fresh >> text=Done')
+    await page.waitForURL(B + '/settings')
+    check('it is shown only once', await page.locator('.fresh').count() === 0 && await page.locator('.app').count() === before + 1)
+    await page.locator('.app', { hasText: 'My phone' }).locator('summary').click()
+    await page.click('.app details[open] button')
+    await page.waitForLoadState()
+    check('it is revoked', await page.locator('.app').count() === before)
+  })
+
   check('no errors in the console', noise.length === 0, noise)
   await context.close()
 

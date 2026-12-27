@@ -569,3 +569,44 @@ test "a mark that cannot be kept is not answered as kept" {
         }
     }
 }
+
+test "app passwords in the settings" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    let bo = signed("bo")
+                    let empty = body(http.call(.Get, "/settings", ann))
+                    assert empty.contains("<h1>Reading and apps</h1>") && empty.contains("App passwords") && empty.contains("https://news.example") && empty.contains("<dd>ann</dd>")
+                    assert http.call(.Post, "/settings/apps", ann, "name=Phone").status == 403
+                    assert http.call(.Post, "/settings/apps", "${ann}Origin: https://evil.example\r\n", "name=Phone").status == 403
+                    assert count("SELECT count(*) AS n FROM app_passwords")? == 0
+                    let r = http.call(.Post, "/settings/apps", "$ann$ORIGIN", "name=My+%3Cphone%3E")
+                    assert r.status == 200 && r.header("Cache-Control") == .Some("no-store")
+                    let made = body(r)
+                    assert made.contains("Copy it now. Reader shows it only once.") && made.contains("Password for My &lt;phone&gt;")
+                    let password = made.split("<code>")[1].split("</code>")[0].clone()
+                    assert reader.account.by_app_password(password, 1_798_099_800)?.map({ move u => u.name }) == .Some("ann")
+                    let later = body(http.call(.Get, "/settings", ann))
+                    assert !later.contains(password) && !later.contains("<code>") && later.contains("My &lt;phone&gt;") && later.contains("Last used")
+                    assert later.contains("action=\"/app/1/revoke\"") && later.contains("Revoke, the app stops syncing")
+                    assert !body(http.call(.Get, "/settings", bo)).contains("&lt;phone")
+                    // A password without a name works too.
+                    assert body(http.call(.Post, "/settings/apps", "$bo$ORIGIN", "name=")).contains("Password for App")
+                    assert body(http.call(.Get, "/settings", bo)).contains("Never used")
+                    let _ = http.call(.Post, "/app/1/revoke", "$bo$ORIGIN", "back=/settings")
+                    assert http.call(.Post, "/app/1/revoke", ann, "back=/settings").status == 403
+                    assert http.call(.Post, "/app/x/revoke", "$ann$ORIGIN", "back=/settings").status == 400
+                    assert count("SELECT count(*) AS n FROM app_passwords")? == 2
+                    let gone = http.call(.Post, "/app/1/revoke", "$ann$ORIGIN", "back=/settings")
+                    assert gone.status == 303 && gone.header("Location") == .Some("/settings")
+                    assert reader.account.by_app_password(password, 0)? is .None
+                    assert count("SELECT count(*) AS n FROM app_passwords")? == 1
+                    assert http.call(.Get, "/settings/apps", ann).header("Location") == .Some("/settings")
+                }
+            }
+        }
+    }
+}

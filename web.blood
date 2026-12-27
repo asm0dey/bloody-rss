@@ -13,6 +13,7 @@ const FOLDER: u32 = 11
 const FEED: u32 = 12
 /// Added to the three above for an article in that list.
 const ARTICLE: u32 = 10
+const APPS: u32 = 24
 const ADD: u32 = 25
 const LOOKUP: u32 = 26
 const FEEDS: u32 = 27
@@ -33,6 +34,8 @@ const FOLDER_NAME: u32 = 40
 const FOLDER_DROP: u32 = 41
 const PREFERENCES: u32 = 42
 const REMOVE: u32 = 43
+const NEW_APP: u32 = 44
+const REVOKE: u32 = 45
 
 /// What became of a form.
 @derive(Copy)
@@ -41,7 +44,7 @@ priv enum Outcome { Done, Unclear, Taken, Gone }
 /// Seconds after which nobody waits for the answer of `reader find` any more.
 const LOOKUP_LATE: i64 = 120
 
-pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/healthz", HEALTH)?
         b.add(.Get, "/static/*path", STATIC)?
@@ -60,6 +63,10 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Get, "/settings/feeds", FEEDS)?
         b.add(.Get, "/settings/people", PEOPLE)?
         b.add(.Post, "/settings", PREFERENCES)?
+        // For somebody who loads the page with a new password again.
+        b.add(.Get, "/settings/apps", APPS)?
+        b.add(.Post, "/settings/apps", NEW_APP)?
+        b.add(.Post, "/app/{id}/revoke", REVOKE)?
         b.add(.Post, "/people/{id}/remove", REMOVE)?
         b.add(.Post, "/feed/{id}/rename", FEED_NAME)?
         b.add(.Post, "/feed/{id}/move", FEED_MOVE)?
@@ -86,12 +93,19 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
             let admin = !settings.dev_user.is_empty() || is_admin(settings, req.header("Remote-Groups") ?? "")
             let user = reader.account.visit(name, req.header("Remote-Name") ?? "", admin, reader.work.now())?
             answer(req, user, settings, version)?
-        } catch { e => failure(e) }
+        } catch {
+            std.os.Errno { .. } => {
+                std.sys.Stdio.eprintln("reader serve: no random numbers")
+                sentence(500, "Something went wrong in Reader. The log says more.")
+            }
+            e => failure(e)
+        }
     }
 }
 
-priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.search.Index, std.sys.Clock } fails { sql.Error } {
+priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     if req.route_id == HOME { return go("/all") }
+    if req.route_id == APPS { return go("/settings") }
     if req.route_id == ADD { return page(200, reader.page.add(user, version, reader.library.folders(user.id)?, .Empty)) }
     if req.route_id == LOOKUP { return looked(req, user, version)? }
     // Other people do not learn that there is such a page.
@@ -101,7 +115,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         return page(200, match req.route_id {
             FEEDS => reader.page.feeds_page(shell, reader.library.shelves(user.id)?, reader.library.folders(user.id)?)
             PEOPLE => reader.page.people_page(shell, reader.account.people()?, number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "remove")))
-            _ => reader.page.settings_page(shell)
+            _ => reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, "")
         })
     }
     if req.route_id < READ { return read(req, user, version)? }
@@ -117,6 +131,12 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         let .Some(p) = preferences(form) else { return unclear() }
         reader.account.save_preferences(user.id, p)?
         return go("/settings")
+    }
+    if req.route_id == NEW_APP {
+        // The password is only in this answer, so there is no redirect.
+        let password = reader.account.new_app_password(user.id, field(form, "name"), reader.work.now())?
+        let shell = reader.page.Shell { user: user.clone(), version: version.clone(), logout_url: settings.logout_url.clone() }
+        return page(200, reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, password))
     }
     match act(req.route_id, number(req.param(0)), user, form)? {
         .Done => {}
@@ -215,10 +235,11 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             if upto == 0 { return .Unclear }
             reader.library.read_all(user.id, place, upto)?
         }
-        FEED_NAME | FEED_MOVE | FEED_LEAVE | FOLDER_NAME | FOLDER_DROP if id == 0 => return .Unclear
+        FEED_NAME | FEED_MOVE | FEED_LEAVE | FOLDER_NAME | FOLDER_DROP | REVOKE if id == 0 => return .Unclear
         // An empty field means something here: the feed's own name, and no folder.
         FEED_NAME if http.Form.get_cloned(form, "name") is .None => return .Unclear
         FEED_MOVE if http.Form.get_cloned(form, "folder") is .None => return .Unclear
+        REVOKE => reader.account.revoke(user.id, id)?
         FEED_NAME => reader.library.rename_feed(user.id, id, field(form, "name"))?
         FEED_MOVE => {
             let chosen = field(form, "folder")

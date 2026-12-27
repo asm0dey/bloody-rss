@@ -439,7 +439,7 @@ priv fn choices(feeds: Vec<reader.find.Found>, folders: Vec<reader.library.Folde
 
 /// The frame around the pages of the settings.
 priv fn settings(shell: Shell, path: str, title: str, side: html.Html, content: html.Html) -> html.Html {
-    let pages: Vec<(str, str)> = [("/settings", "Reading"), ("/settings/feeds", "Feeds and folders")]
+    let pages: Vec<(str, str)> = [("/settings", "Reading and apps"), ("/settings/feeds", "Feeds and folders")]
     if shell.user.admin { pages.push(("/settings/people", "People")) }
     let links = html.each(pages, { x =>
         let here = if x.0 == path { html.attr("aria-current", "page") } else { html.attr("data-page", "") }
@@ -501,7 +501,8 @@ priv fn feed_row(s: reader.library.Shelf, folders: Vec<reader.library.Folder>) -
 }
 
 /// Every button sends all preferences, with its own one changed.
-pub fn settings_page(shell: Shell) -> html.Html {
+/// `fresh` is the app password that was just made, the last one of `apps`, or empty.
+pub fn settings_page(shell: Shell, address: str, apps: [reader.account.AppPassword], fresh: str) -> html.Html {
     let p = shell.user.preferences
     let order = if p.oldest_first { "oldest" } else { "newest" }
     let scroll = if p.read_on_scroll { "on" } else { "" }
@@ -511,8 +512,23 @@ pub fn settings_page(shell: Shell) -> html.Html {
     let keys = html.each([("j / k", "Next, previous"), ("s", "Star"), ("m", "Read or unread"), ("v", "Open original"), ("r", "Refresh"), ("Shift + A", "Mark all as read"), ("/", "Search"), ("?", "Show this list")], { k =>
         html"<div><dt><kbd>${k.0}</kbd></dt><dd>${k.1}</dd></div>"
     })
-    settings(shell, "/settings", "Reading", html"", html"<div>${choice("Theme", "System follows your device.", theme)}${choice("Article order", "Applies to every list.", orders)}${choice("Mark as read while scrolling", "Articles become read when they leave the top of the list.", switch)}</div>
+    settings(shell, "/settings", "Reading and apps", html"", html"<div>${choice("Theme", "System follows your device.", theme)}${choice("Article order", "Applies to every list.", orders)}${choice("Mark as read while scrolling", "Articles become read when they leave the top of the list.", switch)}</div>
+${app_passwords(shell, address, apps, fresh)}
 <section id=\"keys\"><h2>Keyboard shortcuts</h2><dl class=\"keys\">$keys</dl></section>")
+}
+
+priv fn app_passwords(shell: Shell, address: str, apps: [reader.account.AppPassword], fresh: str) -> html.Html {
+    let new = if fresh.is_empty() || apps.is_empty() { html"" } else {
+        html"<div class=\"fresh\" id=\"fresh\" role=\"status\"><strong>Password for ${apps[apps.len() - 1].name}</strong><div class=\"choices\"><code>$fresh</code><button type=\"button\" class=\"main copy\" hidden>Copy</button><a class=\"plain\" href=\"/settings\">Done</a></div><p>Copy it now. Reader shows it only once.</p></div>"
+    }
+    let rows = html.each(apps, { a =>
+        let used = if a.last_used == 0 { html"Never used" } else { html"Last used ${time(a.last_used)}" }
+        let sure = html"<form method=\"post\" action=\"/app/${a.id}/revoke\">${hidden("back", "/settings")}<button class=\"main\">Revoke, the app stops syncing</button></form>"
+        html"<div class=\"app\"><div class=\"grow\"><strong>${a.name}</strong><small>$used</small></div>${opener("Revoke", a.name, "Keep", sure)}</div>"
+    })
+    html"<section class=\"apps\" id=\"apps\"><div><h2>App passwords</h2><p class=\"soft\">Phone apps such as Capy Reader sign in with these. In the app, choose a Google Reader account and enter the address, your user name and one app password.</p></div>
+<dl><div><dt>Address</dt><dd>$address</dd></div><div><dt>User name</dt><dd>${shell.user.name}</dd></div></dl>$new<div>$rows</div>
+<form method=\"post\" action=\"/settings/apps#fresh\"><div class=\"field\"><label for=\"app\">Name of the new app or device</label><div class=\"pair\"><input id=\"app\" name=\"name\" maxlength=\"100\"><button class=\"edge\">Create password</button></div></div></form></section>"
 }
 
 priv fn choice(title: str, text: str, control: html.Html) -> html.Html {

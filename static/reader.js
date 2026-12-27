@@ -22,6 +22,13 @@
 
   // The button next to a folder choice is only needed after a change.
   document.addEventListener('change', (e) => { if (e.target.matches('.move select')) e.target.form.classList.add('changed') })
+
+  // Browsers only let a page copy over https, or on this computer.
+  const copy = one('.copy')
+  if (copy && navigator.clipboard) {
+    copy.hidden = false
+    copy.addEventListener('click', () => navigator.clipboard.writeText(one('.fresh code').textContent).then(() => { copy.textContent = 'Copied' }, () => { copy.hidden = true }))
+  }
   if (!panes) return
 
   const say = document.body.appendChild(document.createElement('div'))

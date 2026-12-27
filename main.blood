@@ -2,7 +2,7 @@ namespace reader
 
 pub fn usage() -> str { "usage: reader serve | work | find | sync | parse\n" }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 4 && args[0] == "parse" && args[1] == "feed" {
         let body = std.sys.Stdio.read_all_bytes(reader.fetch.MAX_BODY)?
