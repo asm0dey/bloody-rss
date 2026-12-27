@@ -930,3 +930,44 @@ test "the password of a feed in the settings" {
         }
     }
 }
+
+test "connecting Karakeep" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    let form = "$ann$ORIGIN"
+                    let off = body(http.call(.Get, "/settings", ann))
+                    assert off.contains("Saves the link of an article to your own Karakeep.") && off.contains("Address of your Karakeep") && off.contains(">Connect</button>")
+                    for path in ["/settings/karakeep", "/settings/karakeep/remove"] { assert http.call(.Post, path, ann, "address=keep.test&key=s3cret").status == 403 }
+                    for bad in ["address=keep.test&key=", "address=&key=s3cret"] { assert http.call(.Post, "/settings/karakeep", form, bad).status == 400 }
+                    for bad in ["https://u:pw@keep.test", "file:///etc", "two words"] {
+                        let r = http.call(.Post, "/settings/karakeep", form, "address=$bad&key=s3cret")
+                        assert r.status == 400 && body(r).contains("This is not a web address.") && !body(r).contains("pw@") && !body(r).contains("s3cret")
+                    }
+                    assert count("SELECT count(*) AS n FROM karakeep")? == 0
+                    let r = http.call(.Post, "/settings/karakeep", form, "address=+keep.test/&key=+s3cret+")
+                    assert r.status == 303 && r.header("Location") == .Some("/settings#karakeep")
+                    let row = sql.query_one<Sealed>("SELECT key AS login FROM karakeep WHERE user_id = 1 AND address = 'https://keep.test'", [])?.login
+                    assert reader.karakeep.opened(key(), 1, "https://keep.test", row) == "s3cret"
+                    let wait = body(http.call(.Get, "/settings", ann))
+                    assert wait.contains("Checking\u{2026}") && wait.contains("data-again") && wait.contains("http-equiv") && !wait.contains("s3cret")
+                    reader.karakeep.finish_check(1, row, .Err("Karakeep refused this API key."))?
+                    let failed = body(http.call(.Get, "/settings", ann))
+                    assert failed.contains("Karakeep refused this API key.") && failed.contains("value=\"https://keep.test\"") && !failed.contains("data-again")
+                    let _ = http.call(.Post, "/settings/karakeep", form, "address=keep.test&key=s3cret")
+                    sql.exec_script("UPDATE karakeep SET state = 'done'")?
+                    let on = body(http.call(.Get, "/settings", ann))
+                    assert on.contains("Connected") && on.contains("https://keep.test") && on.contains("Disconnect") && !on.contains("Address of your Karakeep") && !on.contains("s3cret")
+                    assert !body(http.call(.Get, "/settings", signed("bo"))).contains("keep.test")
+                    let _ = http.call(.Post, "/settings/karakeep/remove", "${signed("bo")}$ORIGIN", "")
+                    assert count("SELECT count(*) AS n FROM karakeep")? == 1
+                    assert http.call(.Post, "/settings/karakeep/remove", form, "").header("Location") == .Some("/settings#karakeep")
+                    assert count("SELECT count(*) AS n FROM karakeep")? == 0
+                }
+            }
+        }
+    }
+}

@@ -45,6 +45,8 @@ const START: u32 = 49
 const STOP: u32 = 50
 const UPLOAD: u32 = 51
 const FEED_PASSWORD: u32 = 52
+const CONNECT: u32 = 53
+const DISCONNECT: u32 = 54
 
 const MAX_FILE: u64 = 1_048_576
 /// Larger ones get a sentence too, up to this size.
@@ -79,6 +81,8 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         // For somebody who loads the page with a new password again.
         b.add(.Get, "/settings/apps", APPS)?
         b.add(.Post, "/settings/apps", NEW_APP)?
+        b.add(.Post, "/settings/karakeep", CONNECT)?
+        b.add(.Post, "/settings/karakeep/remove", DISCONNECT)?
         b.add(.Post, "/app/{id}/revoke", REVOKE)?
         b.add(.Post, "/people/{id}/remove", REMOVE)?
         b.add(.Post, "/feed/{id}/rename", FEED_NAME)?
@@ -157,7 +161,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
                 reader.page.feeds_page(shell, shelves, reader.library.folders(user.id)?, names)
             }
             PEOPLE => reader.page.people_page(shell, reader.account.people()?, number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "remove")))
-            _ => reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, "")
+            _ => reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, "", reader.karakeep.of(user.id)?)
         })
     }
     if req.route_id < READ { return read(req, user, version)? }
@@ -182,10 +186,26 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         reader.account.save_preferences(user.id, p)?
         return go("/settings")
     }
+    if req.route_id == DISCONNECT {
+        reader.karakeep.disconnect(user.id)?
+        return go("/settings#karakeep")
+    }
+    if req.route_id == CONNECT {
+        let typed = field(form, "address").trim()
+        let api_key = field(form, "key").trim()
+        if typed.is_empty() || api_key.is_empty() || typed.len() > 2_000 || api_key.len() > 2_000 { return unclear() }
+        let .Some(address) = reader.fetch.base(typed) else {
+            // Nothing of it is kept or shown, because it may hold a password.
+            let wrong = reader.karakeep.Connection { address: "", state: "done", why: "This is not a web address." }
+            return page(400, reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, "", .Some(wrong)))
+        }
+        reader.karakeep.connect(user.id, address, reader.karakeep.sealed(settings.work.key, user.id, address, api_key)?)?
+        return go("/settings#karakeep")
+    }
     if req.route_id == NEW_APP {
         // The password is only in this answer, so there is no redirect.
         let password = reader.account.new_app_password(user.id, field(form, "name"), reader.work.now())?
-        return page(200, reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, password))
+        return page(200, reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, password, reader.karakeep.of(user.id)?))
     }
     if req.route_id >= CHECK && req.route_id <= STOP {
         let id = number(.Some(field(form, "id")))

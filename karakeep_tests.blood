@@ -1,0 +1,84 @@
+namespace reader.karakeep
+
+const KEY: str = "ak2_s3cret"
+
+/// The key must come through stdin.
+layer Site: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        for a in args { assert program == "curl" && !a.contains("s3cret") }
+        let url = args[args.len() - 1]
+        let json = "200 OK\r\nContent-Type: application/json; charset=utf-8"
+        let (status, body) = match url {
+            "https://keep.test/api/v1/users/me" | "https://sub.test/keep/api/v1/users/me" | "http://nas.test:3000/api/v1/users/me" =>
+                if std.text.from_utf8_lossy(input) == "Authorization: Bearer $KEY\n" { (json, "{\"id\":\"1\"}") } else { ("401 Unauthorized", "Unauthorized") }
+            "https://page.test/api/v1/users/me" => ("200 OK\r\nContent-Type: text/html", "<html>")
+            "https://moved.test/api/v1/users/me" => ("301 Moved\r\nLocation: https://keep.test/api/v1/users/me", "")
+            "https://login.test/api/v1/users/me" => ("302 Found\r\nLocation: /login", "")
+            "https://ill.test/api/v1/users/me" => ("503 Unavailable", "")
+            _ => ("404 Not Found", "")
+        }
+        .Done { stdout: std.bytes.of_str(body), stderr: "HTTP/1.1 $status\r\n\r\n" }
+    }
+}
+
+priv fn key() -> reader.secret.Key { reader.secret.key("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") ?? reader.secret.Key { id: "", bytes: [] } }
+
+priv fn settings() -> reader.work.Settings { reader.work.Settings { data: "", private_hosts: ["nas.test"], program: "reader", key: key() } }
+
+priv fn said(address: str, secret: str = KEY) -> str needs { reader.child.Runner, std.sys.Dns } {
+    match check(address, secret, settings()) {
+        .Ok(_) => "ok"
+        .Err(why) => why
+    }
+}
+
+test "whether there is a Karakeep, and whether it knows the key" {
+    provide { std.sys.Dns.Memory, Site } {
+        for host in ["keep", "sub", "page", "moved", "login", "ill", "old"] { std.sys.DnsTable.set("$host.test", ["93.184.215.14"]) }
+        for host in ["nas", "inside"] { std.sys.DnsTable.set("$host.test", ["10.0.0.1"]) }
+        assert said("https://keep.test") == "ok"
+        assert said("https://sub.test/keep") == "ok"
+        assert said("http://nas.test:3000") == "ok"
+        for wrong in ["other", "", "a b", "a\nX-Evil: 1", "ключ"] { assert said("https://keep.test", wrong) == "Karakeep refused this API key." }
+        let none = "There is no Karakeep at this address."
+        for host in ["page", "old", "login"] { assert said("https://$host.test") == none }
+        assert said("https://moved.test") == "This address leads to https://keep.test. Enter that one."
+        assert said("https://ill.test") == "The site has a problem (503)."
+        assert said("https://inside.test") == "This address is on a private network."
+        assert said("https://nowhere.test") == "The host nowhere.test was not found."
+    }
+}
+
+priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
+
+priv fn state(user: i64) -> str needs { sql.Db } fails { sql.Error } { if of(user)? is .Some(c) { "${c.address} ${c.state} ${c.why}" } else { "none" } }
+
+@derive(sql.Row)
+struct Text { t: str }
+
+test "a connection holds its key only sealed, and only while it works" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let first = sealed(key(), 1, "https://keep.test", KEY)?
+        connect(1, "https://keep.test", first)?
+        assert state(1)? == "https://keep.test new " && !connected(1)?
+        assert state(2)? == "none" && !connected(2)?
+        assert sql.query_one<Text>("SELECT key AS t FROM karakeep", [])?.t == first && !first.contains("s3cret")
+        assert opened(key(), 1, "https://keep.test/", first) == KEY
+        assert opened(key(), 2, "https://keep.test", first) == "" && opened(key(), 1, "http://keep.test", first) == ""
+        finish_check(1, first, .Ok(()))?
+        assert state(1)? == "https://keep.test done " && connected(1)? && !connected(2)?
+        // An answer about an older key changes nothing.
+        let second = sealed(key(), 1, "https://new.test", KEY)?
+        connect(1, "https://new.test", second)?
+        assert !connected(1)?
+        finish_check(1, first, .Err("old"))?
+        assert state(1)? == "https://new.test new "
+        finish_check(1, second, .Err("Karakeep refused this API key."))?
+        assert state(1)? == "https://new.test done Karakeep refused this API key." && !connected(1)?
+        assert sql.query_one<Text>("SELECT key AS t FROM karakeep", [])?.t == ""
+        connect(2, "https://keep.test", "x")?
+        disconnect(1)?
+        assert state(1)? == "none" && state(2)? == "https://keep.test new "
+        disconnect(1)?
+    }
+}

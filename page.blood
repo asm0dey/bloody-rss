@@ -572,7 +572,7 @@ priv fn password_form(s: reader.library.Shelf, name: str) -> html.Html {
 
 /// Every button sends all preferences, with its own one changed.
 /// `fresh` is the app password that was just made, the last one of `apps`, or empty.
-pub fn settings_page(shell: Shell, address: str, apps: [reader.account.AppPassword], fresh: str) -> html.Html {
+pub fn settings_page(shell: Shell, address: str, apps: [reader.account.AppPassword], fresh: str, keep: Option<reader.karakeep.Connection>) -> html.Html {
     let p = shell.user.preferences
     let order = if p.oldest_first { "oldest" } else { "newest" }
     let scroll = if p.read_on_scroll { "on" } else { "" }
@@ -584,7 +584,26 @@ pub fn settings_page(shell: Shell, address: str, apps: [reader.account.AppPasswo
     })
     settings(shell, "/settings", "Reading and apps", html"", html"<div>${choice("Theme", "System follows your device.", theme)}${choice("Article order", "Applies to every list.", orders)}${choice("Mark as read while scrolling", "Articles become read when they leave the top of the list.", switch)}</div>
 ${app_passwords(shell, address, apps, fresh)}
-<section id=\"keys\"><h2>Keyboard shortcuts</h2><dl class=\"keys\">$keys</dl></section>")
+${karakeep(keep)}
+<section id=\"keys\"><h2>Keyboard shortcuts</h2><dl class=\"keys\">$keys</dl></section>", keep is .Some(k) && k.state != "done")
+}
+
+priv fn karakeep(keep: Option<reader.karakeep.Connection>) -> html.Html {
+    let (still, now) = match keep {
+        .Some(k) if k.state != "done" => (html.attr("data-again", ""), html"<div class=\"app\"><div class=\"grow\"><strong role=\"status\">Checking\u{2026}</strong><small>${k.address}</small></div>${disconnect("Cancel")}</div>")
+        .Some(k) if k.why.is_empty() => (html.attr("data-still", ""), html"<div class=\"app\"><div class=\"grow\"><strong>Connected</strong><small>${k.address}</small></div>${disconnect("Disconnect")}</div>")
+        .Some(k) => (html.attr("data-still", ""), karakeep_form(k.address, k.why))
+        .None => (html.attr("data-still", ""), karakeep_form("", ""))
+    }
+    html"<section class=\"apps\" id=\"karakeep\"><div><h2>Karakeep</h2><p class=\"soft\">Saves the link of an article to your own Karakeep. The button is next to the star of an article, the key is b.</p></div><div id=\"keep\" $still>$now</div></section>"
+}
+
+priv fn disconnect(text: str) -> html.Html { html"<form method=\"post\" action=\"/settings/karakeep/remove\"><button class=\"edge\">$text</button></form>" }
+
+priv fn karakeep_form(address: str, why: str) -> html.Html {
+    let trouble = if why.is_empty() { html"" } else { html"<p class=\"problem noted\" role=\"alert\">${icon(WARNING)}<span>$why</span></p>" }
+    html"<form class=\"keep\" method=\"post\" action=\"/settings/karakeep\"><div class=\"field\"><label for=\"karakeep-address\">Address of your Karakeep</label><input id=\"karakeep-address\" name=\"address\" inputmode=\"url\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"https://\" maxlength=\"2000\" value=\"$address\" required></div>
+<div class=\"field\"><label for=\"karakeep-key\">API key</label><input id=\"karakeep-key\" name=\"key\" type=\"password\" autocomplete=\"off\" maxlength=\"2000\" aria-describedby=\"karakeep-help\" required><p id=\"karakeep-help\" class=\"soft\">Karakeep makes one under Settings, API Keys. Reader stores it encrypted.</p></div>$trouble<div><button class=\"main\">Connect</button></div></form>"
 }
 
 priv fn app_passwords(shell: Shell, address: str, apps: [reader.account.AppPassword], fresh: str) -> html.Html {

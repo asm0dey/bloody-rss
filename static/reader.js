@@ -38,8 +38,8 @@
     file.addEventListener('change', () => { if (file.files.length) upload.submit() })
   }
 
-  // A running import: only its own part of the page changes.
-  const progress = one('#import')
+  // A running import, or a check of Karakeep: only its own part of the page changes.
+  const progress = one('#import, #keep')
   if (progress?.hasAttribute('data-again')) {
     const heard = document.body.appendChild(Object.assign(document.createElement('p'), { className: 'hidden' }))
     heard.setAttribute('role', 'status')
@@ -47,7 +47,7 @@
       try {
         const r = await fetch(location.pathname, { redirect: 'manual' })
         if (r.ok) {
-          const now = one('#import', new DOMParser().parseFromString(await r.text(), 'text/html'))
+          const now = one('#' + progress.id, new DOMParser().parseFromString(await r.text(), 'text/html'))
           // Somebody may be about to press the button, so it stays while it is the same.
           const focused = progress.contains(document.activeElement), title = one('strong', progress)?.textContent
           progress.innerHTML = now.innerHTML

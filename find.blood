@@ -1,4 +1,4 @@
-/// `reader find`: looks for the feeds of an address that somebody typed. It is a process of its own, because the web
+/// `reader find`: looks for the feeds of an address that somebody typed, gets pages of articles and talks to Karakeep. It is a process of its own, because the web
 /// server must not wait for other sites, and a strange page must not stop it.
 namespace reader.find
 
@@ -12,17 +12,17 @@ const MOST: u64 = 10
 @derive(std.Json)
 pub struct Found { url: str, title: str, articles: u64, private: bool = false }
 
-/// `login` is encrypted, of the user `owner` and for the origin of `site`.
+/// `kind` is `look` for a lookup, `page` for the page of an article whose text in the feed is `own`, or `check` for a new
+/// connection to Karakeep. `login` is encrypted, of the user `owner` and for the origin of `site`.
 @derive(sql.Row)
-pub struct Job { id: i64, address: str, own: Option<str>, owner: i64, site: str, login: str }
+pub struct Job { kind: str, id: i64, address: str, own: Option<str>, owner: i64, site: str, login: str }
 
 /// `Asks`: the page at `url` needs a user name and a password, or another one. `why` is a sentence for the user.
 pub enum Looked { Feeds { found: Vec<Found> }, Asks { url: str }, Nothing { why: str } }
 
-/// With `own`, the feed's text of an article, a job is about the page of that article. Without, it is a lookup.
-struct Answer { id: i64, result: Done }
+struct Answer { job: Job, result: Done }
 
-enum Done { Feeds { found: Looked }, Article { page: Result<reader.parse.Page, str> } }
+enum Done { Feeds { found: Looked }, Article { page: Result<reader.parse.Page, str> }, Checked { result: Result<(), str> } }
 
 /// The feeds at an address.
 pub fn look(address: str, pass: Option<reader.fetch.Pass>, settings: reader.work.Settings) -> Looked needs { reader.child.Runner, std.sys.Dns } {
@@ -81,6 +81,7 @@ priv fn read(r: reader.fetch.Response, pass: Option<reader.fetch.Pass>, settings
 }
 
 priv fn work_on(job: Job, settings: reader.work.Settings) -> Done needs { reader.child.Runner, std.sys.Dns } {
+    if job.kind == "check" { return .Checked { result: reader.karakeep.check(job.site, reader.karakeep.opened(settings.key, job.owner, job.site, job.login), settings) } }
     let pass = reader.work.pass(settings.key, job.owner, job.site, job.login)
     match (job.own, pass) {
         (.Some(text), .Ok(p)) => .Article { page: reader.work.full_article(job.address, text, settings, p) }
@@ -90,11 +91,16 @@ priv fn work_on(job: Job, settings: reader.work.Settings) -> Done needs { reader
     }
 }
 
-/// Lookups and articles to work on. The state counts how often one was begun.
+/// What to work on. The state counts how often one was begun.
 priv fn take(limit: u64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
-    let jobs = sql"SELECT id, address, NULL AS own, user_id AS owner, address AS site, login FROM lookups WHERE state IN ('new', 'again') ORDER BY id LIMIT ${limit.to_i64()}".query_as<Job>()?
-    for j in jobs { let _ = sql"UPDATE lookups SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE id = ${j.id}".exec()? }
-    let articles = sql"SELECT x.entry_id AS id, e.link AS address, b.text AS own, coalesce(f.owner, 0) AS owner, f.url AS site, f.login FROM entry_full x JOIN entries e ON e.id = x.entry_id JOIN feeds f ON f.id = e.feed_id JOIN entry_body b ON b.entry_id = e.id
+    let jobs = sql"SELECT 'check' AS kind, user_id AS id, address, NULL AS own, user_id AS owner, address AS site, key AS login FROM karakeep WHERE state IN ('new', 'again') LIMIT ${limit.to_i64()}".query_as<Job>()?
+    for j in jobs { let _ = sql"UPDATE karakeep SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE user_id = ${j.id}".exec()? }
+    let lookups = sql"SELECT 'look' AS kind, id, address, NULL AS own, user_id AS owner, address AS site, login FROM lookups WHERE state IN ('new', 'again') ORDER BY id LIMIT ${(limit - jobs.len()).to_i64()}".query_as<Job>()?
+    for l in lookups {
+        let _ = sql"UPDATE lookups SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE id = ${l.id}".exec()?
+        jobs.push(l.clone())
+    }
+    let articles = sql"SELECT 'page' AS kind, x.entry_id AS id, e.link AS address, b.text AS own, coalesce(f.owner, 0) AS owner, f.url AS site, f.login FROM entry_full x JOIN entries e ON e.id = x.entry_id JOIN feeds f ON f.id = e.feed_id JOIN entry_body b ON b.entry_id = e.id
         WHERE x.state IN ('new', 'again') ORDER BY x.asked LIMIT ${(limit - jobs.len()).to_i64()}".query_as<Job>()?
     for a in articles {
         let _ = sql"UPDATE entry_full SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE entry_id = ${a.id}".exec()?
@@ -123,7 +129,8 @@ priv fn finish_page(id: i64, result: Result<reader.parse.Page, str>) needs { sql
 /// After a stop. A page that was open at two stops probably caused them.
 priv fn resume() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("UPDATE lookups SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE lookups SET state = 'again' WHERE state = 'first';
-        UPDATE entry_full SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE entry_full SET state = 'again' WHERE state = 'first'")?
+        UPDATE entry_full SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE entry_full SET state = 'again' WHERE state = 'first';
+        UPDATE karakeep SET state = 'done', key = '', why = 'This check did not end. Try again.' WHERE state = 'second'; UPDATE karakeep SET state = 'again' WHERE state = 'first'")?
 }
 
 /// Runs until the process is stopped or the server that started it is gone.
@@ -141,7 +148,7 @@ pub fn forever(settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, 
                 let _ = std.tasks.for_n_bounded(AT_ONCE, AT_ONCE, { _ =>
                     while true {
                         let .Ok(job) = try jobs.recv() else { break }
-                        let _ = answers.send(Answer { id: job.id, result: work_on(job, settings) })
+                        let _ = answers.send(Answer { job: job.clone(), result: work_on(job, settings) })
                     }
                 })
             }
@@ -158,10 +165,11 @@ pub fn forever(settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, 
                 open -= 1
                 try {
                     match answer.result {
-                        .Feeds { found } => finish(answer.id, found)?
-                        .Article { page } => finish_page(answer.id, page)?
+                        .Feeds { found } => finish(answer.job.id, found)?
+                        .Article { page } => finish_page(answer.job.id, page)?
+                        .Checked { result } => reader.karakeep.finish_check(answer.job.owner, answer.job.login, result)?
                     }
-                } catch { e => std.sys.Stdio.eprintln("reader find: ${answer.id}: $e") }
+                } catch { e => std.sys.Stdio.eprintln("reader find: ${answer.job.id}: $e") }
             }
             jobs.close()
             answers.close()

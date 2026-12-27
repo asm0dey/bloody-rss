@@ -172,3 +172,19 @@ test "an article of a private feed brings the login of that feed" {
         assert take(9)?.map({ j => "${j.owner} ${j.site} ${j.login}" }) == ["7 https://a.test/ MINE", "1 https://club.test/feed SEALED"]
     }
 }
+
+test "a check of Karakeep comes before lookups, and survives one crash" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let _ = reader.library.ask(1, "a", 100)?
+        reader.karakeep.connect(3, "https://keep.test", "SEALED")?
+        let jobs = take(9)?
+        assert jobs.map({ j => "${j.id} ${j.owner} ${j.site} ${j.login}" }) == ["3 3 https://keep.test SEALED", "1 1 a "]
+        assert take(9)?.is_empty()
+        resume()?
+        assert take(9)?.len() == 2
+        resume()?
+        assert take(9)?.is_empty()
+        assert !reader.karakeep.connected(3)?
+        assert reader.karakeep.of(3)? is .Some(c) && c.state == "done" && c.why == "This check did not end. Try again."
+    }
+}

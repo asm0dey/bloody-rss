@@ -1,0 +1,70 @@
+/// The user's own Karakeep, a place for links. `reader find` talks to it, the website only writes down what to do.
+namespace reader.karakeep
+
+const NO_KARAKEEP: str = "There is no Karakeep at this address."
+const WRONG_KEY: str = "Karakeep refused this API key."
+
+/// `state` is as in `lookups`. With a `why` the connection did not work, and its key is deleted.
+@derive(sql.Row)
+pub struct Connection { address: str, state: str, why: str }
+
+/// `address` is as `reader.fetch.base` writes it, `key` is from `sealed`. `reader find` checks both.
+pub fn connect(user: i64, address: str, key: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO karakeep(user_id, address, key) VALUES($user, $address, $key)
+        ON CONFLICT(user_id) DO UPDATE SET address = excluded.address, key = excluded.key, state = 'new', why = ''".exec()?
+}
+
+pub fn disconnect(user: i64) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM karakeep WHERE user_id = $user".exec()? }
+
+pub fn of(user: i64) -> Option<Connection> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT address, state, why FROM karakeep WHERE user_id = $user".query_opt<Connection>()?
+}
+
+pub fn connected(user: i64) -> bool needs { sql.Db } fails { sql.Error } { of(user)? is .Some(c) && c.state == "done" && c.why.is_empty() }
+
+/// Encrypts the API key for this user and the site of `address`.
+pub fn sealed(key: reader.secret.Key, user: i64, address: str, api_key: str) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    reader.secret.seal(key, "karakeep $user ${reader.fetch.origin(address)}", api_key)?
+}
+
+/// Empty if it cannot be read, as after a change of `READER_SECRET_KEY`.
+pub fn opened(key: reader.secret.Key, user: i64, address: str, text: str) -> str {
+    reader.secret.open(key, "karakeep $user ${reader.fetch.origin(address)}", text) ?? ""
+}
+
+/// The result for the key `sealed`. The user may have entered another one since then.
+pub fn finish_check(user: i64, sealed: str, result: Result<(), str>) needs { sql.Db } fails { sql.Error } {
+    let why = match result {
+        .Ok(_) => ""
+        .Err(why) => why.clone()
+    }
+    let _ = sql"UPDATE karakeep SET state = 'done', why = $why, key = CASE $why WHEN '' THEN key ELSE '' END WHERE user_id = $user AND key = $sealed".exec()?
+}
+
+priv fn header(api_key: str) -> Option<str> {
+    if api_key.is_empty() || !std.bytes.of_str(api_key).all({ b => b > 32 && b < 127 }) { return .None }
+    .Some("Authorization: Bearer $api_key")
+}
+
+priv fn is_json(r: reader.fetch.Response) -> bool { r.header("content-type").lower().starts_with("application/json") }
+
+/// Whether there is a Karakeep that knows the key. The error is a sentence for the user.
+pub fn check(address: str, api_key: str, settings: reader.work.Settings) -> Result<(), str> needs { reader.child.Runner, std.sys.Dns } {
+    let .Some(header) = header(api_key) else { return .Err(WRONG_KEY) }
+    let r = match reader.fetch.fetch_once("$address/api/v1/users/me", header, settings.private_hosts) {
+        .Ok(r) => r
+        .Err(.TooLarge) => return .Err(NO_KARAKEEP)
+        .Err(e) => return .Err(reader.work.reason(e))
+    }
+    match r.status {
+        200 if is_json(r) => .Ok(())
+        401 | 403 => .Err(WRONG_KEY)
+        301 | 302 | 303 | 307 | 308 => {
+            let .Ok(to) = try std.url.resolve(r.final_url, r.header("location")) else { return .Err(NO_KARAKEEP) }
+            if reader.fetch.origin(to.href()) == reader.fetch.origin(address) { return .Err(NO_KARAKEEP) }
+            .Err("This address leads to ${to.origin()}. Enter that one.")
+        }
+        s if s == 429 || s >= 500 => .Err(reader.work.refusal(s, "page"))
+        _ => .Err(NO_KARAKEEP)
+    }
+}
