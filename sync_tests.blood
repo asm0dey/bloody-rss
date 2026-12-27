@@ -9,7 +9,7 @@ priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrat
 priv fn site(dev_user: str = "", secret: str = SECRET) -> reader.serve.Settings {
     reader.serve.Settings {
         address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: secret.clone(), admin_group: "admins",
-        logout_url: "", dev_user: dev_user.clone(), static_dir: "static", work: reader.work.Settings { data: "", private_hosts: [], program: "" }
+        logout_url: "", dev_user: dev_user.clone(), static_dir: "static", work: reader.work.Settings { data: "", private_hosts: [], program: "", key: reader.secret.Key { id: "", bytes: [] } }
     }
 }
 

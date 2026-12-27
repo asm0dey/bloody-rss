@@ -101,9 +101,9 @@ priv fn resume() needs { sql.Db } fails { sql.Error } {
 }
 
 /// Runs until the process is stopped or the server that started it is gone.
-pub fn forever(settings: reader.work.Settings) needs { std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+pub fn forever(settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
     std.sys.Fs.make_dir_all(settings.data)?
-    provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live } {
+    provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live(reader.child.environment()) } {
         let _ = sql.migrate(reader.store.migrations())?
         resume()?
         std.sys.Stdio.eprintln("reader find: started")

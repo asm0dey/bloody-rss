@@ -11,6 +11,7 @@ priv fn why() -> str needs { std.sys.Env } {
 
 priv fn complete() needs { std.sys.Env.TestControl } {
     std.sys.Env.Test.set("READER_DATA", "/data")
+    std.sys.Env.Test.set("READER_SECRET_KEY", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
     std.sys.Env.Test.set("READER_URL", "https://news.example")
     std.sys.Env.Test.set("READER_PROXY_SECRET", SECRET)
 }
@@ -38,6 +39,8 @@ test "every wrong setting is named, without its secret" {
     provide { std.sys.Env.Test } {
         assert why().contains("READER_DATA")
         std.sys.Env.Test.set("READER_DATA", "/data")
+        assert why().contains("READER_SECRET_KEY")
+        std.sys.Env.Test.set("READER_SECRET_KEY", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
         assert why().contains("READER_URL")
         for bad in ["news.example", "ftp://news.example", "https://", "https://news.example/reader", "https://a b", "https://a\"b"] {
             std.sys.Env.Test.set("READER_URL", bad)

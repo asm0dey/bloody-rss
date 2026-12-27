@@ -9,7 +9,7 @@ fn megabyte() -> Vec<u8> {
 }
 
 test "echo returns the same megabyte" {
-    provide { std.sys.SystemProcess, Runner.Live } {
+    provide { std.sys.SystemProcess, Runner.Live([]) } {
         let input = megabyte()
         let out = Runner.run(BAD, ["echo"], input, 10_000, 10_485_760)
         let .Done { stdout, .. } = out else {
@@ -21,7 +21,7 @@ test "echo returns the same megabyte" {
 }
 
 test "a trap is a failure with its message" {
-    provide { std.sys.SystemProcess, Runner.Live } {
+    provide { std.sys.SystemProcess, Runner.Live([]) } {
         let out = Runner.run(BAD, ["trap"], [], 5_000, 1_000)
         assert out is .Failed { code: 101, .. }
         let .Failed { stderr, .. } = out else { return }
@@ -30,7 +30,7 @@ test "a trap is a failure with its message" {
 }
 
 test "a child that hangs is stopped at its limit" {
-    provide { std.sys.SystemProcess, Runner.Live } {
+    provide { std.sys.SystemProcess, Runner.Live([]) } {
         let from = std.perf.now_ns()
         assert Runner.run(BAD, ["hang"], [], 500, 1_000) is .TimedOut
         let took = std.perf.now_ns() - from
@@ -40,19 +40,19 @@ test "a child that hangs is stopped at its limit" {
 }
 
 test "a child that floods is stopped at the size limit" {
-    provide { std.sys.SystemProcess, Runner.Live } {
+    provide { std.sys.SystemProcess, Runner.Live([]) } {
         assert Runner.run(BAD, ["flood"], [], 5_000, 10_485_760) is .TooLarge
     }
 }
 
 test "endless error output is stopped at the time limit" {
-    provide { std.sys.SystemProcess, Runner.Live } {
+    provide { std.sys.SystemProcess, Runner.Live([]) } {
         assert Runner.run(BAD, ["flood_errors"], [], 500, 1_000) is .TimedOut
     }
 }
 
 test "a child that ignores its input does not block or crash us" {
-    provide { std.sys.SystemProcess, Runner.Live } {
+    provide { std.sys.SystemProcess, Runner.Live([]) } {
         let input = megabyte()
         let from = std.perf.now_ns()
         assert Runner.run(BAD, ["deaf"], input, 5_000, 1_000) is .Done { .. }
@@ -61,7 +61,7 @@ test "a child that ignores its input does not block or crash us" {
 }
 
 test "a missing program is reported" {
-    provide { std.sys.SystemProcess, Runner.Live } {
+    provide { std.sys.SystemProcess, Runner.Live([]) } {
         assert Runner.run("build/no_such_program", [], [], 1_000, 1_000) is .NotStarted { .. }
     }
 }
@@ -70,5 +70,24 @@ test "the parent process is known" {
     provide { std.sys.Host } {
         assert std.num.parse_u64(parent())? > 1
         assert parent() == parent()
+    }
+}
+
+test "a child gets only the environment it is given" {
+    provide { std.sys.SystemProcess, Runner.Live(["PATH=/usr/bin:/bin", "COLOR=blue"]) } {
+        let .Done { stdout, .. } = Runner.run("env", [], [], 5_000, 10_000) else {
+            assert false
+            return
+        }
+        assert std.text.from_utf8_lossy(stdout) == "PATH=/usr/bin:/bin\nCOLOR=blue\n"
+    }
+}
+
+test "children do not get the settings of Reader" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH", "/usr/bin")
+        std.sys.Env.Test.set("READER_SECRET_KEY", "hush")
+        std.sys.Env.Test.set("READER_PROXY_SECRET", "hush")
+        assert environment() == ["PATH=/usr/bin"]
     }
 }

@@ -15,7 +15,7 @@ priv fn site() -> reader.serve.Settings {
     reader.serve.Settings {
         address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: SECRET, admin_group: "admins",
         logout_url: "https://auth.example/logout", dev_user: "", static_dir: "static",
-        work: reader.work.Settings { data: "", private_hosts: [], program: "" }
+        work: reader.work.Settings { data: "", private_hosts: [], program: "", key: reader.secret.Key { id: "", bytes: [] } }
     }
 }
 

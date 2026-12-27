@@ -29,7 +29,7 @@ layer World: reader.child.Runner {
     }
 }
 
-priv fn settings() -> reader.work.Settings { reader.work.Settings { data: "", private_hosts: [], program: "reader" } }
+priv fn settings() -> reader.work.Settings { reader.work.Settings { data: "", private_hosts: [], program: "reader", key: reader.secret.Key { id: "", bytes: [] } } }
 
 priv fn seen(address: str) -> str needs { reader.child.Runner, std.sys.Dns } {
     match look(address, settings()) {

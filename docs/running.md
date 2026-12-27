@@ -15,6 +15,7 @@ All settings are environment variables. A wrong one stops the start with a messa
 | `READER_URL` | yes | Address of the site as browsers see it, such as `https://news.example`, without a path. Changes sent from any other site are refused. |
 | `READER_DATA` | yes | Folder for the databases `reader.db` and `search.db`. |
 | `READER_PROXY_SECRET` | yes | At least 32 characters, known only to Reader and the proxy. `openssl rand -hex 32` makes one. |
+| `READER_SECRET_KEY` | yes | 64 hex digits, from `openssl rand -hex 32`. Encrypts the passwords of feeds and the API keys of Karakeep in the database. After a change they must be entered again. |
 | `READER_LISTEN` | no, `127.0.0.1:8080` | IPv4 address and port. |
 | `READER_SYNC_LISTEN` | no, `127.0.0.1:8081` | IPv4 address and port for phone apps. |
 | `READER_STATIC` | no, `static` | Folder with the styles, script, font and icon. |

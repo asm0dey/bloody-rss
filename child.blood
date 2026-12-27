@@ -13,15 +13,24 @@ pub enum Outcome {
     NotStarted { why: str }
 }
 
-pub shareable service Runner default Runner.Live {
+pub shareable service Runner {
     /// Starts `program` directly, never through a shell, and waits for it to end.
     fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> Outcome from {};
 }
 
-pub layer Runner.Live: Runner needs { std.sys.Process } {
+/// The environment of this process without the settings of Reader. Some of them are secrets, and children read what strangers wrote.
+pub fn environment() -> Vec<str> needs { std.sys.Env } {
+    let kept: Vec<str> = []
+    for v in std.sys.Env.vars() { if !v.0.starts_with("READER_") { kept.push("${v.0}=${v.1}") } }
+    kept
+}
+
+/// Children get exactly the environment `env`.
+pub layer Runner.Live(env: Vec<str>): Runner needs { std.sys.Process } {
     fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> Outcome {
         let cmd = std.sys.command(program)
         for a in args { std.sys.arg(mut cmd, a) }
+        cmd.env = .Some(env.clone())
         let child = try {
             std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
         } catch { e => return .NotStarted { why: "$e" } }

@@ -10,7 +10,7 @@ const PAGES: u64 = 20
 /// For the pages of all feeds of one host in one round.
 const PAGES_NS: u64 = 60_000_000_000
 
-pub struct Settings { data: str, private_hosts: Vec<str>, program: str }
+pub struct Settings { data: str, private_hosts: Vec<str>, program: str, key: reader.secret.Key }
 
 @derive(Eq, Show, Copy)
 pub struct Round { checked: u64, broken: bool }
@@ -185,24 +185,27 @@ pub fn refusal(status: u16, what: str) -> str {
     }
 }
 
-/// Reads `READER_DATA` and `READER_PRIVATE_HOSTS`, or says what is wrong with them.
+/// Reads `READER_DATA`, `READER_SECRET_KEY` and `READER_PRIVATE_HOSTS`, or says what is wrong with them.
 pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
     let .Some(data) = std.sys.Env.var_non_empty("READER_DATA") else {
         return .Err("READER_DATA is not set: it is the folder for the databases")
     }
+    let .Some(key) = reader.secret.key(std.sys.Env.var_non_empty("READER_SECRET_KEY") ?? "") else {
+        return .Err("READER_SECRET_KEY must have 64 hex digits, such as from: openssl rand -hex 32")
+    }
     match private_hosts(std.sys.Env.var_non_empty("READER_PRIVATE_HOSTS") ?? "") {
-        .Ok(hosts) => .Ok(Settings { data, private_hosts: hosts, program: "/proc/self/exe" })
+        .Ok(hosts) => .Ok(Settings { data, private_hosts: hosts, program: "/proc/self/exe", key })
         .Err(why) => .Err(why)
     }
 }
 
 /// `reader work`: opens both databases and runs rounds until the process is stopped, which is safe at any moment.
-pub fn forever(settings: Settings) needs { std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+pub fn forever(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
     std.sys.Fs.make_dir_all(settings.data)?
     provide { sql.sqlite.Open("${settings.data}/search.db", sql.sqlite.OpenOptions { trusted: true }) } {
         let _ = sql.migrate(reader.search.migrations())?
         provide { reader.search.Index.Live } {
-            provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live } {
+            provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live(reader.child.environment()) } {
                 let _ = sql.migrate(reader.store.migrations())?
                 std.sys.Stdio.eprintln("reader work: started")
                 let cleaned: i64 = 0

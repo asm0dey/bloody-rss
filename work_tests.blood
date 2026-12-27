@@ -36,7 +36,7 @@ priv fn follow(id: i64, url: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO subscriptions(user_id, feed_id) VALUES(1, $id)".exec()?
 }
 
-priv fn here() -> Settings { Settings { data: "", private_hosts: [], program: "reader" } }
+priv fn here() -> Settings { Settings { data: "", private_hosts: [], program: "reader", key: reader.secret.Key { id: "", bytes: [] } } }
 
 test "each answer ends up on its own feed" {
     provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
@@ -141,12 +141,19 @@ test "settings come from the environment" {
         assert settings() is .Err("READER_DATA is not set: it is the folder for the databases")
         std.sys.Env.Test.set("READER_DATA", "/data")
         std.sys.Env.Test.set("READER_PRIVATE_HOSTS", "NAS.lan")
+        let hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        for bad in ["", hex[1..].clone(), "g${hex[1..]}"] {
+            std.sys.Env.Test.set("READER_SECRET_KEY", bad)
+            assert settings() is .Err("READER_SECRET_KEY must have 64 hex digits, such as from: openssl rand -hex 32")
+        }
+        std.sys.Env.Test.set("READER_SECRET_KEY", hex)
         let .Ok(s) = settings() else {
             assert false
             return
         }
         assert s.data == "/data"
         assert s.private_hosts == ["nas.lan"]
+        assert s.key.id == "630dcd29"
         std.sys.Env.Test.set("READER_PRIVATE_HOSTS", "a b")
         assert settings() is .Err(_)
     }

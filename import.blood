@@ -66,8 +66,8 @@ pub fn abandon(id: i64, state: str, why: str) needs { sql.Db } fails { sql.Error
 }
 
 /// `reader import ID`.
-pub fn main(id: i64, source: reader.miniflux.Source, settings: reader.work.Settings) needs { std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live } {
+pub fn main(id: i64, source: reader.miniflux.Source, settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open("${settings.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }), reader.child.Runner.Live(reader.child.environment()) } {
         let _ = sql.migrate(reader.store.migrations())?
         run(id, source, settings)?
     }

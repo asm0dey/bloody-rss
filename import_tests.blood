@@ -65,7 +65,7 @@ priv fn source() -> reader.miniflux.Source { reader.miniflux.Source { address: "
 priv fn bring_all() -> str needs { sql.Db, Desk, reader.child.Runner, std.sys.Dns, std.sys.DnsTable, std.sys.Clock } fails { sql.Error } {
     std.sys.DnsTable.set("flux.test", ["93.184.215.14"])
     let .Some(id) = begin(1, source(), 100)? else { return "refused" }
-    run(id, source(), reader.work.Settings { data: "", private_hosts: [], program: "reader" })?
+    run(id, source(), reader.work.Settings { data: "", private_hosts: [], program: "reader", key: reader.secret.Key { id: "", bytes: [] } })?
     sql"SELECT state || ' ' || feeds || ' ' || folders || ' ' || total || ' ' || done || ' ' || why AS t FROM imports WHERE id = $id".query_one<Text>()?.t
 }
 
@@ -186,7 +186,7 @@ test "an address without a Miniflux ends the check" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
             let .Some(id) = begin(1, source(), 100)? else { return }
-            run(id, source(), reader.work.Settings { data: "", private_hosts: [], program: "reader" })?
+            run(id, source(), reader.work.Settings { data: "", private_hosts: [], program: "reader", key: reader.secret.Key { id: "", bytes: [] } })?
             assert text("SELECT state || ' ' || why AS t FROM imports")? == "failed The host flux.test was not found."
         }
     }

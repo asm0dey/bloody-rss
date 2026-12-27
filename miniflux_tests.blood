@@ -67,7 +67,7 @@ const ENTRIES: str = "{\"total\":1,\"entries\":[{\"id\":41,\"hash\":\"abc\",\"st
   \"content\":\"<p onclick='x'>Hello <a href='https://git.test/proxy/readme/aHR0'>there</a></p><script>alert(1)</script><img src=\\\"https://flux.test/proxy/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/aHR0cHM6Ly9waWNzLnRlc3QvYS5qcGc_eD0xJnk9Mg==\\\">\",
   \"enclosures\":[{\"url\":\"https://a.test/x.pdf\",\"mime_type\":\"application/pdf\"},{\"url\":\"https://flux.test/proxy/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/aHR0cHM6Ly9waWNzLnRlc3QvYi5tcDM=\",\"mime_type\":\"audio/mpeg\"}]}]}"
 
-priv fn settings() -> reader.work.Settings { reader.work.Settings { data: "", private_hosts: [], program: "reader" } }
+priv fn settings() -> reader.work.Settings { reader.work.Settings { data: "", private_hosts: [], program: "reader", key: reader.secret.Key { id: "", bytes: [] } } }
 
 priv fn at(address: str) -> Source { Source { address: address.clone(), key: KEY } }
 
