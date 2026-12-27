@@ -79,7 +79,7 @@ test "random pages never trap" (seed: u64, mut t: std.Tape) {
     let pieces = ["<div>", "</div>", "<p>", "</p>", "<ul>", "<li>", "</ul>", "<a>", "</a>", "<table><tr><td>", "</table>", "<b>", "</b>", "<article>", "</article>", "<div class=comments>", "<h1>", "</h1>", "<br>", TEXT]
     let s = ""
     for _ in 0..t.pick(120) { s.push(pieces[t.pick(pieces.len())]) }
-    let _ = main_content(s)
+    if main_content(s) is .Some(out) { assert out.starts_with("<") && out.ends_with(">") && out.len() > MIN_TEXT }
 }
 
 test "an article split into nested sections" {

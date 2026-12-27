@@ -1,5 +1,5 @@
 /// A child process that behaves as badly as it is told to.
-namespace reader.trials.bad_child
+namespace reader.testdata.bad_child
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let mode = std.os.args().get_cloned(0) ?? ""

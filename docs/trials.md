@@ -38,3 +38,4 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
   `node--promoted`, `share` in `sharepostcontent`). Known and not fixed, because no unseen pages were left to
   measure a fix. First idea for part 2: never drop an element that holds most of the page's paragraphs.
 - Pages in KOI8-R and Windows-1251 exist and Blood decodes neither, so part 2 needs its own small tables.
+- `blood-lint.json` allows `unwired_export` because nothing calls `fetch` and `extract` yet. Remove it once part 2 does.
