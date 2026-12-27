@@ -1,0 +1,121 @@
+/// What one signed-in user reads and changes. Every query for a user's data takes the user's id.
+namespace reader.library
+
+pub const PAGE: u64 = 50
+
+@derive(Copy)
+pub enum Place { Everything, Folder { id: i64 }, Feed { id: i64 } }
+
+@derive(Copy)
+pub enum Show { Starred, Unread, All }
+
+@derive(Copy)
+pub struct View { place: Place, show: Show, oldest_first: bool }
+
+/// The last article of a page.
+@derive(sql.Row, Copy)
+pub struct Cursor { published: i64, id: i64 }
+
+@derive(sql.Row)
+pub struct Line { id: i64, feed_id: i64, feed: str, title: str, snippet: str, published: i64, minutes: i64, unread: i64, starred: i64 }
+
+/// One subscription. Without a folder, `folder_id` is 0.
+@derive(sql.Row)
+pub struct Shelf { feed_id: i64, feed: str, url: str, folder_id: i64, folder: str, unread: i64, errors: i64, last_error: str, next_check: i64, updated_at: i64 }
+
+@derive(sql.Row)
+pub struct Folder { id: i64, name: str }
+
+@derive(sql.Row)
+pub struct Article { id: i64, feed_id: i64, feed: str, title: str, author: str, link: str, audio: str, published: i64, minutes: i64, html: str, unread: i64, starred: i64 }
+
+@derive(sql.Row, Copy)
+struct Number { n: i64 }
+
+/// By folder, then by name. Feeds without a folder come last.
+pub fn shelves(user: i64) -> Vec<Shelf> needs { sql.Db } fails { sql.Error } {
+    sql"WITH c(feed_id, n) AS MATERIALIZED (SELECT feed_id, count(*) FROM unread WHERE user_id = $user GROUP BY feed_id)
+        SELECT s.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, f.url, coalesce(d.id, 0) AS folder_id, coalesce(d.name, '') AS folder,
+          coalesce(c.n, 0) AS unread, f.errors, f.last_error, f.next_check, f.updated_at
+        FROM subscriptions s JOIN feeds f ON f.id = s.feed_id LEFT JOIN folders d ON d.id = s.folder_id AND d.user_id = $user LEFT JOIN c ON c.feed_id = s.feed_id
+        WHERE s.user_id = $user ORDER BY d.id IS NULL, lower(folder), lower(feed)".query_as<Shelf>()?
+}
+
+pub fn folders(user: i64) -> Vec<Folder> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name FROM folders WHERE user_id = $user ORDER BY lower(name)".query_as<Folder>()?
+}
+
+/// Whether the user has this folder or feed.
+pub fn place_exists(user: i64, place: Place) -> bool needs { sql.Db } fails { sql.Error } {
+    let found = match place {
+        .Everything => return true
+        .Folder { id } => sql"SELECT count(*) AS n FROM folders WHERE user_id = $user AND id = $id"
+        .Feed { id } => sql"SELECT count(*) AS n FROM subscriptions WHERE user_id = $user AND feed_id = $id"
+    }
+    found.query_one<Number>()?.n > 0
+}
+
+/// One article more than a page, which only tells that there is another page.
+pub fn list(user: i64, view: View, after: Option<Cursor>) -> Vec<Line> needs { sql.Db } fails { sql.Error } {
+    lines(user, ids(user, view, after, view.oldest_first, PAGE.to_i64() + 1), view.oldest_first)?
+}
+
+/// The feeds in a place, as a subquery.
+priv fn feeds_in(user: i64, place: Place) -> sql.Query {
+    match place {
+        .Everything => sql"SELECT feed_id FROM subscriptions WHERE user_id = $user"
+        .Folder { id } => sql"SELECT feed_id FROM subscriptions WHERE user_id = $user AND folder_id = $id"
+        .Feed { id } => sql"SELECT feed_id FROM subscriptions WHERE user_id = $user AND feed_id = $id"
+    }
+}
+
+/// Ids and dates of the next articles in a view. This step has no joins, because Blood's SQLite then uses its indexes.
+priv fn ids(user: i64, view: View, after: Option<Cursor>, rising: bool, limit: i64) -> sql.Query {
+    let feeds = feeds_in(user, view.place)
+    let source = match (view.show, view.place) {
+        (.All, _) => sql"SELECT id, published FROM entries WHERE feed_id IN ($feeds)"
+        (.Unread, .Everything) => sql"SELECT entry_id AS id, published FROM unread WHERE user_id = $user"
+        (.Unread, _) => sql"SELECT entry_id AS id, published FROM unread WHERE user_id = $user AND feed_id IN ($feeds)"
+        // Also those of feeds that the user has left.
+        (.Starred, .Everything) => sql"SELECT entry_id AS id, published FROM starred WHERE user_id = $user"
+        (.Starred, _) => sql"SELECT entry_id AS id, published FROM starred WHERE user_id = $user AND EXISTS(SELECT 1 FROM entries e WHERE e.id = starred.entry_id AND e.feed_id IN ($feeds))"
+    }
+    let id = if view.show is .All { sql"id" } else { sql"entry_id" }
+    let rest = match after {
+        .None => sql""
+        .Some(c) => if rising { sql" AND (published > ${c.published} OR published = ${c.published} AND $id > ${c.id})" } else { sql" AND (published < ${c.published} OR published = ${c.published} AND $id < ${c.id})" }
+    }
+    let order = if rising { sql"published, $id" } else { sql"published DESC, $id DESC" }
+    sql"$source$rest ORDER BY $order LIMIT $limit"
+}
+
+/// The lines for a query of ids and dates.
+priv fn lines(user: i64, ids: sql.Query, rising: bool) -> Vec<Line> needs { sql.Db } fails { sql.Error } {
+    let order = if rising { sql"e.published, e.id" } else { sql"e.published DESC, e.id DESC" }
+    sql"WITH p AS MATERIALIZED ($ids)
+        SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, e.title, e.snippet, e.published, e.minutes,
+          EXISTS(SELECT 1 FROM unread u WHERE u.user_id = $user AND u.entry_id = e.id) AS unread, EXISTS(SELECT 1 FROM starred x WHERE x.user_id = $user AND x.entry_id = e.id) AS starred
+        FROM p JOIN entries e ON e.id = p.id JOIN feeds f ON f.id = e.feed_id LEFT JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id
+        ORDER BY $order".query_as<Line>()?
+}
+
+/// An article of a feed that the user follows, or one that the user has starred.
+pub fn article(user: i64, id: i64) -> Option<Article> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, e.title, e.author, e.link, e.audio, e.published, e.minutes, b.html,
+          EXISTS(SELECT 1 FROM unread u WHERE u.user_id = $user AND u.entry_id = e.id) AS unread, x.entry_id IS NOT NULL AS starred
+        FROM entries e JOIN entry_body b ON b.entry_id = e.id JOIN feeds f ON f.id = e.feed_id
+          LEFT JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id LEFT JOIN starred x ON x.user_id = $user AND x.entry_id = e.id
+        WHERE e.id = $id AND (s.feed_id IS NOT NULL OR x.entry_id IS NOT NULL)".query_opt<Article>()?
+}
+
+/// The previous and the next article of a view. The article itself may have left the view, as a read one leaves Unread.
+pub fn beside(user: i64, view: View, id: i64) -> (Option<i64>, Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let here = sql"SELECT published, id FROM entries WHERE id = $id".query_opt<Cursor>()?
+    if here is .None { return (.None, .None) }
+    let before = ids(user, view, here, !view.oldest_first, 1).query_opt<Cursor>()?
+    let after = ids(user, view, here, view.oldest_first, 1).query_opt<Cursor>()?
+    (before.map({ move b => b.id }), after.map({ move a => a.id }))
+}
+
+/// The highest article id. "Mark all as read" goes up to the one that existed when the page was made.
+pub fn newest() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT coalesce(max(id), 0) AS n FROM entries".query_one<Number>()?.n }

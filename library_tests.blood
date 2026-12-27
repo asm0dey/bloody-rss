@@ -1,0 +1,136 @@
+namespace reader.library
+
+const NOW: i64 = 1_800_000_000
+
+priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
+
+priv fn entry(id: i64, feed: i64, published: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES($id, $feed, $id, 'https://e.org/' || $id, 'T' || $id, 'Ann', $published, 'S', '', '', 2, '', 0, 0, 1)".exec()?
+    let _ = sql"INSERT INTO entry_body(entry_id, html, text) VALUES($id, '<p>' || $id || '</p>', $id)".exec()?
+}
+
+/// User 1 follows feeds 1 (in folder 1), 2 and 3. User 2 follows feed 3 only.
+priv fn set_up() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo');
+        INSERT INTO feeds(id, url, title) VALUES(1, 'https://e.org/1', 'One'), (2, 'https://e.org/2', ''), (3, 'https://e.org/3', 'Three');
+        INSERT INTO folders(id, user_id, name) VALUES(1, 1, 'Life'), (2, 1, 'Empty'), (3, 2, 'Bo');
+        INSERT INTO subscriptions(user_id, feed_id, folder_id, title) VALUES(1, 1, 1, ''), (1, 2, NULL, ''), (1, 3, NULL, 'Mine'), (2, 3, 3, '')")?
+    for e in [(1i64, 1i64, 100i64), (2, 2, 200), (3, 1, 200), (4, 3, 300), (5, 3, 50), (6, 1, 400)] { entry(e.0, e.1, e.2)? }
+    sql.exec_script("INSERT INTO unread(user_id, entry_id, feed_id, published) VALUES(1, 2, 2, 200), (1, 3, 1, 200), (1, 6, 1, 400), (2, 4, 3, 300), (2, 5, 3, 50);
+        INSERT INTO starred(user_id, entry_id, published) VALUES(1, 1, 100), (1, 4, 300), (2, 5, 50)")?
+}
+
+priv fn view(place: Place, show: Show) -> View { View { place, show, oldest_first: false } }
+
+priv fn shown(user: i64, place: Place, show: Show) -> str needs { sql.Db } fails { sql.Error } {
+    let newest = std.text.join(list(user, view(place, show), .None)?.map({ l => "${l.id}" }), " ")
+    let oldest = list(user, View { place, show, oldest_first: true }, .None)?.map({ l => "${l.id}" })
+    oldest.reverse()
+    assert std.text.join(oldest, " ") == newest
+    newest
+}
+
+test "each place with each filter" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        assert shown(1, .Everything, .All)? == "6 4 3 2 1 5"
+        assert shown(1, .Everything, .Unread)? == "6 3 2"
+        assert shown(1, .Everything, .Starred)? == "4 1"
+        assert shown(1, .Folder { id: 1 }, .All)? == "6 3 1"
+        assert shown(1, .Folder { id: 1 }, .Unread)? == "6 3"
+        assert shown(1, .Folder { id: 1 }, .Starred)? == "1"
+        assert shown(1, .Feed { id: 3 }, .All)? == "4 5"
+        assert shown(1, .Feed { id: 3 }, .Unread)? == ""
+        assert shown(1, .Feed { id: 3 }, .Starred)? == "4"
+        assert shown(2, .Everything, .Unread)? == "4 5"
+    }
+}
+
+test "nobody sees the feeds and folders of others" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        for show in [Show.All, .Unread, .Starred] {
+            assert shown(2, .Feed { id: 1 }, show)? == ""
+            assert shown(2, .Folder { id: 1 }, show)? == ""
+        }
+        assert article(2, 1)? is .None
+        assert article(2, 4)? is .Some(_)
+        assert shelves(2)?.len() == 1
+        assert folders(2)?.map({ f => f.name.clone() }) == ["Bo"]
+        assert place_exists(1, .Folder { id: 2 })?
+        assert !place_exists(2, .Folder { id: 2 })?
+        assert place_exists(1, .Feed { id: 1 })?
+        assert !place_exists(2, .Feed { id: 1 })?
+        assert place_exists(2, .Everything)?
+    }
+}
+
+test "names and marks of a line" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        let lines = list(1, view(.Everything, .All), .None)?
+        assert std.text.join(lines.map({ l => "${l.id}${l.feed}${l.unread}${l.starred}" }), " ") == "6One10 4Mine01 3One10 2https://e.org/210 1One01 5Mine00"
+        let shelf = shelves(1)?
+        assert std.text.join(shelf.map({ s => "${s.folder_id}${s.folder}:${s.feed_id}${s.feed}=${s.unread}" }), " ") == "1Life:1One=2 0:2https://e.org/2=1 0:3Mine=0"
+        assert std.text.join(folders(1)?.map({ f => f.name.clone() }), " ") == "Empty Life"
+        assert newest()? == 6
+    }
+}
+
+test "a starred article stays after unsubscribing" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        sql.exec_script("DELETE FROM subscriptions WHERE user_id = 1 AND feed_id = 3")?
+        assert shown(1, .Everything, .Starred)? == "4 1"
+        assert shown(1, .Everything, .All)? == "6 3 2 1"
+        assert shown(1, .Feed { id: 3 }, .Starred)? == ""
+        let .Some(a) = article(1, 4)? else {
+            assert false
+            return
+        }
+        assert a.feed == "Three"
+        assert a.html == "<p>4</p>"
+        assert a.starred == 1
+        assert article(1, 5)? is .None
+        assert article(1, 99)? is .None
+    }
+}
+
+test "pages join without gaps, also between articles of the same moment" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        for i in 100i64..220 { entry(i, 2, 1_000 + i / 40)? }
+        sql.exec_script("INSERT INTO unread(user_id, entry_id, feed_id, published) SELECT 1, id, feed_id, published FROM entries WHERE id >= 100; INSERT INTO starred(user_id, entry_id, published) SELECT 1, id, published FROM entries WHERE id >= 100")?
+        for show in [Show.All, .Unread, .Starred] {
+            for oldest_first in [true, false] {
+                let v = View { place: .Feed { id: 2 }, show, oldest_first }
+                let seen: Set<i64> = []
+                let total: u64 = 0
+                let after: Option<Cursor> = .None
+                while true {
+                    let lines = list(1, v, after)?
+                    for i in 0..std.num.min<u64>(lines.len(), PAGE) {
+                        seen.insert(lines[i].id)
+                        total += 1
+                    }
+                    if lines.len() <= PAGE { break }
+                    after = .Some(Cursor { published: lines[PAGE - 1].published, id: lines[PAGE - 1].id })
+                }
+                assert seen.len() == total
+                assert total == if show is .Starred { 120 } else { 121 }
+            }
+        }
+    }
+}
+
+test "the articles before and after" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        assert beside(1, view(.Everything, .All), 4)? == (.Some(6), .Some(3))
+        assert beside(1, view(.Everything, .All), 6)? == (.None, .Some(4))
+        assert beside(1, View { place: .Everything, show: .All, oldest_first: true }, 4)? == (.Some(3), .Some(6))
+        // 4 is not in this view, but has a place in it.
+        assert beside(1, view(.Everything, .Unread), 4)? == (.Some(6), .Some(3))
+        assert beside(1, view(.Everything, .All), 99)? == (.None, .None)
+    }
+}
