@@ -3,7 +3,7 @@ namespace reader.page
 priv fn user() -> reader.account.User { reader.account.User { id: 1, name: "ann", display_name: "", admin: false, preferences: reader.account.Preferences {} } }
 
 priv fn shelf(id: i64, name: str, folder: str) -> reader.library.Shelf {
-    reader.library.Shelf { feed_id: id, feed: name.clone(), url: "https://e.org/$id", link: "", folder_id: if folder.is_empty() { 0 } else { 1 }, folder: folder.clone(), unread: 2, errors: 0, last_error: "", next_check: 0, updated_at: 0, full: 0 }
+    reader.library.Shelf { feed_id: id, feed: name.clone(), url: "https://e.org/$id", link: "", folder_id: if folder.is_empty() { 0 } else { 1 }, folder: folder.clone(), unread: 2, errors: 0, last_error: "", next_check: 0, updated_at: 0, full: 0, private: 0, login: "" }
 }
 
 priv fn frame(shelves: Vec<reader.library.Shelf>) -> Frame {

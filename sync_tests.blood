@@ -330,6 +330,13 @@ test "a phone app adds a feed" {
             assert body(http.call(.Post, add, bo, "quickadd=+https://n.org/feed+")).contains("\"streamId\":\"feed/4\"")
             assert feeds(2)? == "3  Bo, 4  -"
             assert body(http.call(.Post, add, ann, "quickadd=x.org")) == "{\"numResults\":0,\"query\":\"x.org\",\"error\":\"No feed was found at this address.\"}"
+            // Each phone finds the copy of its own user.
+            let club = reader.library.subscribe(1, "https://club.test/f", .None, NOW, "Club", "SEALED")?
+            assert body(http.call(.Post, add, ann, "quickadd=https://club.test/f")).contains("\"streamId\":\"feed/$club\"")
+            assert body(http.call(.Post, add, bo, "quickadd=https://club.test/f")).contains("\"numResults\":0")
+            assert !body(http.call(.Get, "$API/subscription/list", ann)).contains("SEALED")
+            assert !body(http.call(.Get, "$API/subscription/list", bo)).contains("club.test")
+            reader.library.unsubscribe(1, club)?
             sql.exec_script("DROP TRIGGER finder")?
             let before = std.sys.Clock.now()
             assert body(http.call(.Post, add, ann, "quickadd=slow.org")).contains("This took too long. Try again.")

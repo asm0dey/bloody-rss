@@ -129,3 +129,20 @@ test "the last use is written once an hour" {
         assert app_passwords(sam)?[0].last_used == NOW + 3_600
     }
 }
+
+test "the private feeds of a removed account are out of reach, also for the next account with its number" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let sam = visit("sam", "Sam", false, NOW)?
+        let feed = reader.library.subscribe(sam.id, "https://club.test/f", .None, NOW, "Club", "SEALED")?
+        remove(sam.id)?
+        assert count("SELECT count(*) AS n FROM feeds WHERE login <> '' OR owner IS NOT NULL")? == 0
+        let eve = visit("eve", "Eve", false, NOW)?
+        assert eve.id == sam.id
+        assert reader.library.feed_at(eve.id, "https://club.test/f")? is .None
+        assert reader.library.subscribe(eve.id, "https://club.test/f", .None, NOW, "Club", "OTHER")? != feed
+        reader.store.clean_up(NOW)?
+        reader.store.clean_up(NOW + 31 * 86_400)?
+        assert count("SELECT count(*) AS n FROM feeds WHERE id = $feed")? == 0
+        assert count("SELECT count(*) AS n FROM feeds")? == 1
+    }
+}

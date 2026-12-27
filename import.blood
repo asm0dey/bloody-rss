@@ -158,7 +158,7 @@ priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.min
             .Ok(b) => b
             .Err(why) => return .Broken { why }
         }
-        let feed = if skipped && batch.entries.is_empty() { 0 } else { feed_id(f)? }
+        let feed = if skipped && batch.entries.is_empty() { 0 } else { feed_id(user, f)? }
         if feed > 0 { reader.store.bring(user, feed, batch.entries, f.crawler, !skipped, reader.work.now())? }
         let _ = sql"UPDATE imports SET done = done + ${(batch.entries.len() + batch.lost).to_i64()}, lost = lost + ${batch.lost.to_i64()} WHERE id = $id".exec()?
         last = newest(last, batch.entries, reader.work.now())
@@ -168,14 +168,13 @@ priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.min
     .Whole { newest: last }
 }
 
-priv fn feed_id(f: reader.miniflux.Feed) -> i64 needs { sql.Db } fails { sql.Error } {
-    let _ = sql"INSERT OR IGNORE INTO feeds(url, title) VALUES(${f.url}, ${f.title})".exec()?
-    sql"SELECT id AS n FROM feeds WHERE url = ${f.url}".query_one<Number>()?.n
+priv fn feed_id(user: i64, f: reader.miniflux.Feed) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx => reader.store.feed_row(mut tx, user, f.url, f.title, "")? }?
 }
 
 /// Subscribes as in Miniflux. A subscription that is there already stays as it is.
 priv fn follow(user: i64, f: reader.miniflux.Feed, newest: i64) needs { sql.Db } fails { sql.Error } {
-    let feed = feed_id(f)?
+    let feed = feed_id(user, f)?
     let folder = if f.folder.is_empty() { 0 } else { reader.library.folder_named(user, f.folder)? ?? 0 }
     sql.tx_write { mut tx: sql.Tx =>
         // What Miniflux has seen is not new. A failing feed was last seen when its newest article came.

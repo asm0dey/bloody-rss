@@ -28,7 +28,7 @@ test "files that hold no feeds" {
 }
 
 test "what is written can be read" {
-    let shelf = reader.library.Shelf { feed_id: 1, feed: "", url: "", link: "", folder_id: 0, folder: "", unread: 0, errors: 0, last_error: "", next_check: 0, updated_at: 0, full: 0 }
+    let shelf = reader.library.Shelf { feed_id: 1, feed: "", url: "", link: "", folder_id: 0, folder: "", unread: 0, errors: 0, last_error: "", next_check: 0, updated_at: 0, full: 0, private: 0, login: "" }
     let shelves: Vec<reader.library.Shelf> = []
     for (folder, name, url) in [("", "Loose", "https://a.test/"), ("Tom's \"best\" <1> & 😀", "Cats' \"&amp;\" <b>\u{1}", "https://b.test/?a=1&b='2'"), ("Tom's \"best\" <1> & 😀", "Птицы", "https://c.test/"), ("Z", "D", "https://d.test/")] {
         let s = shelf.clone()

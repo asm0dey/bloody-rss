@@ -267,7 +267,7 @@ priv fn drop_tag(user: i64, id: str) -> http.Response needs { sql.Db } fails { s
 /// Apps expect the feed in the answer, so this waits for `reader find`. Other phones wait meanwhile, the website does not.
 priv fn add_feed(user: i64, address: str, now: i64) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     if address.is_empty() { return bad("No address") }
-    if reader.library.feed_at(address)? is .Some(_) { return follow(user, address, now)? }
+    if reader.library.feed_at(user, address)? is .Some(_) { return follow(user, address, now)? }
     let lookup = reader.library.ask(user, address, now)?
     for _ in 0..LOOKS {
         std.sys.Clock.sleep(std.time.millis(200))

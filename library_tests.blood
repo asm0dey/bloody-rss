@@ -345,3 +345,95 @@ test "many feeds at once" {
         assert folders(2)?.len() == 41
     }
 }
+
+const LOCKED: str = "https://club.test/f"
+
+/// Users 1 and 2 follow one address with a password, user 3 without. Each copy has two articles, and user 3's has an error.
+priv fn copies() -> (i64, i64, i64) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo'), (3, 'cy')")?
+    let a = subscribe(1, LOCKED, .None, NOW, "Club", "SEALED1")?
+    let b = subscribe(2, LOCKED, .None, NOW, "Club", "SEALED2")?
+    let c = subscribe(3, LOCKED, .None, NOW, "Club")?
+    let id: i64 = 0
+    for feed in [a, b, c, a, b, c] {
+        id += 1
+        entry(id, feed, id * 100)?
+        let _ = sql"INSERT INTO unread(user_id, entry_id, feed_id, published) SELECT user_id, $id, feed_id, ${id * 100} FROM subscriptions WHERE feed_id = $feed".exec()?
+    }
+    reader.store.failed(c, "The site refuses access (401).", NOW, NOW)?
+    (a, b, c)
+}
+
+test "nobody sees the private copy of somebody else" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let (a, b, c) = copies()?
+        assert a != b && b != c && a != c
+        for (user, own, first, last) in [(1i64, a, 1i64, 4i64), (2, b, 2, 5), (3, c, 3, 6)] {
+            let _ = set_starred(user, [1, 2, 3, 4, 5, 6], true)?
+            let _ = set_read(user, [1, 2, 3, 4, 5, 6], false)?
+            for show in [Show.All, .Unread, .Starred] { assert shown(user, .Everything, show)? == "$last $first" }
+            assert std.text.join(found(user, .Everything, [1, 2, 3, 4, 5, 6], .None)?.map({ l => "${l.id}" }), " ") == "$last $first"
+            assert std.text.join(contents(user, [1, 2, 3, 4, 5, 6])?.map({ x => "${x.id}" }), " ").split(" ").len() == 2
+            for feed in [a, b, c] { assert place_exists(user, .Feed { id: feed })? == (feed == own) }
+            for id in [1i64, 2, 3, 4, 5, 6] { assert article(user, id)? is .Some(_) == (id == first || id == last) }
+            let shelf = shelves(user)?
+            assert shelf.len() == 1 && shelf[0].feed_id == own
+            assert (shelf[0].errors > 0) == (user == 3)
+            assert (shelf[0].private == 1) == (user != 3)
+            let file = reader.opml.write(shelf)
+            assert file.contains("xmlUrl=\"$LOCKED\"") && !file.contains("SEALED")
+        }
+    }
+}
+
+test "the same address again finds the private copy" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo')")?
+        let a = subscribe(1, LOCKED, .None, NOW, "Club", "SEALED")?
+        assert feed_at(1, LOCKED)? == .Some(a)
+        assert feed_at(2, LOCKED)? is .None
+        assert subscribe(1, LOCKED, .None, NOW)? == a
+        let many = subscribe_all(1, [reader.opml.Outline { url: LOCKED, title: "", folder: "" }], NOW)?
+        assert many.new == 0 && many.known == 1
+        assert sql"SELECT count(*) AS n FROM feeds".query_one<Number>()?.n == 1
+        // Somebody else gets the shared copy.
+        assert subscribe_all(2, [reader.opml.Outline { url: LOCKED, title: "", folder: "" }], NOW)?.new == 1
+        assert feed_at(2, LOCKED)? != .Some(a) && feed_at(1, LOCKED)? == .Some(a)
+    }
+}
+
+test "leaving a private copy deletes its login" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let (a, b, c) = copies()?
+        let _ = set_starred(1, [1], true)?
+        unsubscribe(1, a)?
+        assert sql"SELECT count(*) AS n FROM feeds WHERE id = $a AND login = ''".query_one<Number>()?.n == 1
+        assert sql"SELECT count(*) AS n FROM feeds WHERE id = $b AND login = 'SEALED2'".query_one<Number>()?.n == 1
+        assert shown(1, .Everything, .Starred)? == "1"
+        // Without a password it is the copy of everybody.
+        assert subscribe(1, LOCKED, .None, NOW)? == c
+        assert shown(1, .Everything, .All)? == "6 3"
+        // With one the old copy comes back, and the shared one goes.
+        assert subscribe(1, LOCKED, .None, NOW, "", "NEW")? == a
+        assert shown(1, .Everything, .All)? == "4 1"
+        assert sql"SELECT count(*) AS n FROM unread WHERE user_id = 1 AND feed_id = $c".query_one<Number>()?.n == 0
+        assert shelves(3)?.len() == 1
+    }
+}
+
+test "a login is changed by its own user only" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let (a, _, c) = copies()?
+        let _ = sql"UPDATE feeds SET next_check = ${NOW + 9000}, checked_at = $NOW".exec()?
+        assert !set_login(2, a, "BAD", NOW)?
+        assert !set_login(3, c, "BAD", NOW)?
+        assert !set_login(1, 99, "BAD", NOW)?
+        assert set_login(1, a, "GOOD", NOW + 1)?
+        assert sql"SELECT count(*) AS n FROM feeds WHERE login = 'BAD'".query_one<Number>()?.n == 0
+        assert sql"SELECT next_check AS n FROM feeds WHERE id = $a AND login = 'GOOD'".query_one<Number>()?.n == NOW + 1
+        assert reader.store.due(NOW + 1, 9)?.map({ d => d.login.clone() }) == ["GOOD"]
+        assert reader.store.due(NOW + 1, 9)?.map({ d => d.owner }) == [1i64]
+        unsubscribe(1, a)?
+        assert !set_login(1, a, "BAD", NOW)?
+    }
+}

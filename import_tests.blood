@@ -91,6 +91,10 @@ test "everything arrives, and a second time nothing changes" {
             }
             assert left(i.skipped) == [Left { title: "Wiki", url: "https://c.test/f", why: "needs a password" }]
             assert left(i.problems).is_empty()
+            // A private copy of an address that the import brings is found, and not doubled.
+            sql.exec_script("UPDATE feeds SET owner = 1, login = 'SEALED' WHERE id = 1")?
+            let _ = bring_all()?
+            assert all()? == RESULT
             // What the user did in Reader since then stays.
             sql.exec_script("UPDATE subscriptions SET folder_id = NULL, title = 'Mine', full_articles = 0 WHERE feed_id = 1; DELETE FROM unread")?
             let _ = bring_all()?

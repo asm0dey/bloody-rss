@@ -21,7 +21,7 @@ pub struct Line { id: i64, feed_id: i64, feed: str, title: str, snippet: str, im
 
 /// One subscription. Without a folder, `folder_id` is 0.
 @derive(sql.Row)
-pub struct Shelf { feed_id: i64, feed: str, url: str, link: str, folder_id: i64, folder: str, unread: i64, errors: i64, last_error: str, next_check: i64, updated_at: i64, full: i64 }
+pub struct Shelf { feed_id: i64, feed: str, url: str, link: str, folder_id: i64, folder: str, unread: i64, errors: i64, last_error: str, next_check: i64, updated_at: i64, full: i64, private: i64, login: str }
 
 @derive(sql.Row)
 pub struct Folder { id: i64, name: str }
@@ -36,7 +36,7 @@ struct Number { n: i64 }
 pub fn shelves(user: i64) -> Vec<Shelf> needs { sql.Db } fails { sql.Error } {
     sql"WITH c(feed_id, n) AS MATERIALIZED (SELECT feed_id, count(*) FROM unread WHERE user_id = $user GROUP BY feed_id)
         SELECT s.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, f.url, f.link, coalesce(d.id, 0) AS folder_id, coalesce(d.name, '') AS folder,
-          coalesce(c.n, 0) AS unread, f.errors, f.last_error, f.next_check, f.updated_at, s.full_articles AS full
+          coalesce(c.n, 0) AS unread, f.errors, f.last_error, f.next_check, f.updated_at, s.full_articles AS full, f.owner IS NOT 0 AS private, f.login
         FROM subscriptions s JOIN feeds f ON f.id = s.feed_id LEFT JOIN folders d ON d.id = s.folder_id AND d.user_id = $user LEFT JOIN c ON c.feed_id = s.feed_id
         WHERE s.user_id = $user ORDER BY d.id IS NULL, lower(folder), lower(feed)".query_as<Shelf>()?
 }
@@ -254,17 +254,20 @@ pub fn lookup(user: i64, id: i64) -> Option<Lookup> needs { sql.Db } fails { sql
     sql"SELECT id, address, state, found, why, created FROM lookups WHERE id = $id AND user_id = $user".query_opt<Lookup>()?
 }
 
-/// The id of a feed that somebody follows, or followed not long ago.
-pub fn feed_at(url: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id AS n FROM feeds WHERE url = $url".query_opt<Number>()?.map({ move f => f.n })
+/// The id of a feed that somebody follows, or followed not long ago. The user's own copy comes first, copies of others do not count.
+pub fn feed_at(user: i64, url: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id AS n FROM feeds WHERE url = $url AND (owner = 0 OR owner = $user AND login <> '') ORDER BY owner DESC LIMIT 1".query_opt<Number>()?.map({ move f => f.n })
 }
 
 /// Returns the feed's id. For a feed that the user already follows only the folder changes.
-/// `title` is shown until the feed is read for the first time.
-pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64, title: str = "") -> i64 needs { sql.Db } fails { sql.Error } {
+/// `title` is shown until the feed is read for the first time. With an encrypted `login` the user gets an own copy instead of the shared one.
+pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64, title: str = "", login: str = "") -> i64 needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx: sql.Tx =>
-        let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url, title) VALUES($url, $title)")?
-        let feed = tx.query_one<Number>(sql"SELECT id AS n FROM feeds WHERE url = $url")?.n
+        let feed = reader.store.feed_row(mut tx, user, url, title, login)?
+        if !login.is_empty() {
+            leave_shared(mut tx, user, url)?
+            let _ = tx.exec(sql"UPDATE feeds SET next_check = min(next_check, $now) WHERE id = $feed")?
+        }
         let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL WHERE id = $feed")?
         let added = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id) VALUES($user, $feed)")?
         let _ = tx.exec(sql"UPDATE subscriptions SET folder_id = (SELECT id FROM folders WHERE id = ${folder ?? 0} AND user_id = $user) WHERE user_id = $user AND feed_id = $feed")?
@@ -275,6 +278,17 @@ pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64, title: str 
         }
         feed
     }?
+}
+
+/// Ends the subscription to the copy that all users share.
+pub fn leave_shared(mut tx: sql.Tx, user: i64, url: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"DELETE FROM unread WHERE user_id = $user AND feed_id = (SELECT id FROM feeds WHERE url = $url AND owner = 0)")?
+    let _ = tx.exec(sql"DELETE FROM subscriptions WHERE user_id = $user AND feed_id = (SELECT id FROM feeds WHERE url = $url AND owner = 0)")?
+}
+
+/// Stores a new encrypted login. False if this is not an own copy that the user follows.
+pub fn set_login(user: i64, feed: i64, login: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE feeds SET login = $login, next_check = min(next_check, $now) WHERE id = $feed AND owner = $user AND EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $user AND feed_id = $feed)".exec()? > 0
 }
 
 @derive(sql.Row, std.Json)
@@ -294,9 +308,11 @@ pub fn subscribe_all(user: i64, feeds: [reader.opml.Outline], now: i64) -> Added
     }
     let list = std.json.encode(good)
     let new = sql.tx_write { mut tx: sql.Tx =>
-        let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url, title) SELECT value ->> '$$.url', value ->> '$$.title' FROM json_each($list)")?
+        let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url, title) SELECT value ->> '$$.url', value ->> '$$.title' FROM json_each($list)
+            WHERE value ->> '$$.url' NOT IN (SELECT url FROM feeds WHERE owner = $user AND login <> '')")?
         let coming = std.json.encode(tx.query_as<Coming>(sql"WITH j(url, title, folder) AS MATERIALIZED (SELECT value ->> '$$.url', value ->> '$$.title', value ->> '$$.folder' FROM json_each($list))
-            SELECT f.id, j.title, j.folder FROM j JOIN feeds f ON f.url = j.url WHERE f.id NOT IN (SELECT feed_id FROM subscriptions WHERE user_id = $user)")?)
+            SELECT f.id, j.title, j.folder FROM j JOIN feeds f ON f.url = j.url AND f.owner = 0 WHERE j.url NOT IN (SELECT url FROM feeds WHERE owner = $user AND login <> '')
+              AND f.id NOT IN (SELECT feed_id FROM subscriptions WHERE user_id = $user)")?)
         let _ = tx.exec(sql"INSERT OR IGNORE INTO folders(user_id, name) SELECT DISTINCT $user, value ->> '$$.folder' FROM json_each($coming) WHERE value ->> '$$.folder' <> ''")?
         let new = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id, folder_id, title)
             SELECT $user, value ->> '$$.id', (SELECT id FROM folders WHERE user_id = $user AND name = value ->> '$$.folder'), value ->> '$$.title' FROM json_each($coming)")?
@@ -353,10 +369,11 @@ pub fn move_feed(user: i64, feed: i64, folder: Option<i64>) needs { sql.Db } fai
     }
 }
 
-/// Starred articles stay. `reader.store.clean_up` deletes the feed when nobody follows it any more.
+/// Starred articles stay, the login of an own copy does not. `reader.store.clean_up` deletes the feed when nobody follows it any more.
 pub fn unsubscribe(user: i64, feed: i64) needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx: sql.Tx =>
         let _ = tx.exec(sql"DELETE FROM unread WHERE user_id = $user AND feed_id = $feed")?
         let _ = tx.exec(sql"DELETE FROM subscriptions WHERE user_id = $user AND feed_id = $feed")?
+        let _ = tx.exec(sql"UPDATE feeds SET login = '' WHERE id = $feed AND owner = $user")?
     }?
 }

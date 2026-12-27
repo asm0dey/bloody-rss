@@ -8,10 +8,10 @@ pub fn migrations() -> Vec<sql.Migration> { [sql.Migration { version: 1, name: "
 const FIRST: str = "
 CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL DEFAULT '', preferences TEXT NOT NULL DEFAULT '{}', last_visit INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE app_passwords(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, last_used INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE feeds(id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, link TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+CREATE TABLE feeds(id INTEGER PRIMARY KEY, url TEXT NOT NULL, owner INTEGER DEFAULT 0, login TEXT NOT NULL DEFAULT '', link TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
   etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '', next_check INTEGER NOT NULL DEFAULT 0,
   errors INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', ttl_minutes INTEGER NOT NULL DEFAULT 0, body_at INTEGER NOT NULL DEFAULT 0, orphaned_at INTEGER,
-  checked_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+  checked_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, UNIQUE(url, owner));
 CREATE INDEX feeds_due ON feeds(next_check);
 CREATE TABLE entry_full(entry_id INTEGER PRIMARY KEY, state TEXT NOT NULL, html TEXT NOT NULL DEFAULT '', minutes INTEGER NOT NULL DEFAULT 0, why TEXT NOT NULL DEFAULT '', asked INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE folders(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, UNIQUE(user_id, name));
@@ -47,7 +47,7 @@ CREATE TABLE worker(id INTEGER PRIMARY KEY, last_run INTEGER NOT NULL);
 pub const FIRST_UNREAD: i64 = 20
 
 @derive(sql.Row)
-pub struct Due { id: i64, url: str, etag: str, last_modified: str, errors: i64, ttl_minutes: i64 }
+pub struct Due { id: i64, url: str, etag: str, last_modified: str, errors: i64, ttl_minutes: i64, owner: i64, login: str }
 
 @derive(sql.Row, Copy)
 struct Number { n: i64 }
@@ -77,9 +77,21 @@ pub fn wants_full(feed_id: i64) -> Option<Set<str>> needs { sql.Db } fails { sql
     .Some(known)
 }
 
+/// The feed at `url` for this user. `owner` is 0 for the copy that all users share. With a `login` the user gets an own copy, which
+/// nobody else ever sees; it is NULL when that user is gone. Without one, an own copy that still has its login comes first.
+pub fn feed_row(mut tx: sql.Tx, user: i64, url: str, title: str, login: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    if !login.is_empty() {
+        let _ = tx.exec(sql"INSERT INTO feeds(url, title, owner, login) VALUES($url, $title, $user, $login) ON CONFLICT(url, owner) DO UPDATE SET login = excluded.login")?
+        return tx.query_one<Number>(sql"SELECT id AS n FROM feeds WHERE url = $url AND owner = $user")?.n
+    }
+    if tx.query_opt<Number>(sql"SELECT id AS n FROM feeds WHERE url = $url AND owner = $user AND login <> ''")? is .Some(own) { return own.n }
+    let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url, title) VALUES($url, $title)")?
+    tx.query_one<Number>(sql"SELECT id AS n FROM feeds WHERE url = $url AND owner = 0")?.n
+}
+
 /// Feeds to check now, the longest waiting first. A feed that nobody follows is never checked.
 pub fn due(now: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, url, etag, last_modified, errors, ttl_minutes FROM feeds WHERE next_check <= $now AND EXISTS(SELECT 1 FROM subscriptions WHERE feed_id = feeds.id) ORDER BY next_check, id LIMIT $limit".query_as<Due>()?
+    sql"SELECT id, url, etag, last_modified, errors, ttl_minutes, owner, login FROM feeds WHERE next_check <= $now AND EXISTS(SELECT 1 FROM subscriptions WHERE feed_id = feeds.id) ORDER BY next_check, id LIMIT $limit".query_as<Due>()?
 }
 
 /// Stores a fetched feed. A changed article keeps its id, its date and its read marks. After a partial feed the next
