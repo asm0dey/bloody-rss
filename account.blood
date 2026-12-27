@@ -54,6 +54,54 @@ pub fn remove(id: i64) needs { sql.Db } fails { sql.Error } {
         let _ = tx.exec(sql"DELETE FROM subscriptions WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM folders WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM lookups WHERE user_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM app_passwords WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM users WHERE id = $id")?
     }?
+}
+
+/// A password that Reader made for one phone app. The password itself is not known any more.
+@derive(sql.Row)
+pub struct AppPassword { id: i64, name: str, created: i64, last_used: i64 }
+
+/// Small letters and digits without those that look alike.
+const LETTERS: str = "abcdefghijkmnpqrstuvwxyz23456789"
+
+/// Makes an app password of 100 random bits. This is the only time that anybody can see it.
+pub fn new_app_password(user: i64, name: str, now: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let letters = std.bytes.of_str(LETTERS)
+    let text = ""
+    for b in std.sys.Random.bytes(20)? {
+        if text.len() % 5 == 4 { text.push("-") }
+        text.push(std.text.from_utf8_lossy([letters[(b & 31).to_u64()]]))
+    }
+    let clean = reader.clean.shorten(std.text.join(name.split_whitespace(), " "), 100)
+    let title = if clean.is_empty() { "App" } else { clean }
+    let _ = sql"INSERT INTO app_passwords(user_id, name, hash, created) VALUES($user, $title, ${hashed(tidy_password(text))}, $now)".exec()?
+    text
+}
+
+/// As it is stored, however somebody typed it.
+pub fn tidy_password(typed: str) -> str { std.text.join(typed.split_whitespace(), "").replace("-", "").lower() }
+
+/// A fast hash is enough: nobody can guess 100 random bits.
+priv fn hashed(tidy: str) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(tidy))) }
+
+pub fn app_passwords(user: i64) -> Vec<AppPassword> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, name, created, last_used FROM app_passwords WHERE user_id = $user ORDER BY id".query_as<AppPassword>()?
+}
+
+pub fn revoke(user: i64, id: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM app_passwords WHERE id = $id AND user_id = $user".exec()?
+}
+
+@derive(sql.Row)
+struct Holder { id: i64, name: str, display_name: str, preferences: str, last_visit: i64, password: i64, last_used: i64 }
+
+/// The user of an app password. Never an admin: only Authelia's headers say who is one.
+pub fn by_app_password(typed: str, now: i64) -> Option<User> needs { sql.Db } fails { sql.Error } {
+    if typed.len() > 100 { return .None }
+    let .Some(h) = sql"SELECT u.id, u.name, u.display_name, u.preferences, u.last_visit, p.id AS password, p.last_used FROM app_passwords p JOIN users u ON u.id = p.user_id
+        WHERE p.hash = ${hashed(tidy_password(typed))}".query_opt<Holder>()? else { return .None }
+    if now - h.last_used >= HOUR { let _ = sql"UPDATE app_passwords SET last_used = $now WHERE id = ${h.password}".exec()? }
+    .Some(user(Stored { id: h.id, display_name: h.display_name.clone(), preferences: h.preferences.clone(), last_visit: h.last_visit }, h.name, false))
 }

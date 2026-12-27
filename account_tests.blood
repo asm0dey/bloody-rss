@@ -72,3 +72,60 @@ test "removing an account removes only its own rows" {
         assert people()?.len() == 1
     }
 }
+
+test "an app password signs its user in" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let sam = visit("sam", "Sam", true, NOW)?.id
+        let ann = visit("ann", "Ann", false, NOW)?.id
+        let phone = new_app_password(sam, " My  phone ", NOW)?
+        let tablet = new_app_password(sam, "", NOW)?
+        let other = new_app_password(ann, "x".repeat(500), NOW)?
+        assert phone != tablet
+        assert phone.len() == 24 && phone.split("-").len() == 5
+        assert by_app_password(phone, NOW)?.map({ move u => u.name }) == .Some("sam")
+        // Only the website knows who is an admin.
+        assert !(by_app_password(phone, NOW)?.map({ move u => u.admin }) ?? true)
+        assert by_app_password(phone.replace("-", " ").upper(), NOW)? is .Some(_)
+        assert by_app_password(phone.replace("-", ""), NOW)? is .Some(_)
+        assert by_app_password(other, NOW)?.map({ move u => u.id }) == .Some(ann)
+        let clear = tidy_password(phone)
+        assert count("SELECT count(*) AS n FROM app_passwords WHERE hash LIKE '%$phone%' OR hash LIKE '%$clear%'")? == 0
+        for wrong in ["", "-", "x", "k7qm-2xvd-9tfl-hw4s-pr3n", "%", "${phone}a"] { assert by_app_password(wrong, NOW)? is .None }
+        assert by_app_password("a".repeat(1_000_000), NOW)? is .None
+        let mine = app_passwords(sam)?
+        assert mine.len() == 2 && mine[0].name == "My phone" && mine[1].name == "App" && mine[0].created == NOW
+        assert app_passwords(ann)?[0].name.len() <= 104
+    }
+}
+
+test "a revoked app password is refused at once" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let sam = visit("sam", "Sam", false, NOW)?.id
+        let ann = visit("ann", "Ann", false, NOW)?.id
+        let phone = new_app_password(sam, "Phone", NOW)?
+        let tablet = new_app_password(sam, "Tablet", NOW)?
+        let other = new_app_password(ann, "Phone", NOW)?
+        let id = app_passwords(sam)?[0].id
+        revoke(ann, id)?
+        assert by_app_password(phone, NOW)? is .Some(_)
+        revoke(sam, id)?
+        assert by_app_password(phone, NOW)? is .None
+        assert by_app_password(tablet, NOW)? is .Some(_)
+        remove(sam)?
+        assert by_app_password(tablet, NOW)? is .None
+        assert by_app_password(other, NOW)? is .Some(_)
+    }
+}
+
+test "the last use is written once an hour" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let sam = visit("sam", "Sam", false, NOW)?.id
+        let phone = new_app_password(sam, "Phone", NOW)?
+        assert app_passwords(sam)?[0].last_used == 0
+        let _ = by_app_password(phone, NOW)?
+        let _ = by_app_password(phone, NOW + 3_599)?
+        assert app_passwords(sam)?[0].last_used == NOW
+        let _ = by_app_password(phone, NOW + 3_600)?
+        assert app_passwords(sam)?[0].last_used == NOW + 3_600
+    }
+}
