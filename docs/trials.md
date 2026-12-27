@@ -159,3 +159,23 @@ Release build on the owner's computer, 27 December 2026.
 - **10,000 broken files:** 7,000 OPML files, Miniflux answers and pages, 3,000 uploads. No crash, not even in the child processes.
 - **The page "Import and export":** axe finds no violation in any state, light and dark, at 390, 800 and 1360 px; no sideways scrolling.
 - Not tried: a Miniflux behind a custom media proxy (its picture addresses cannot be recognised and stay as they are), and starred articles from the owner's Miniflux, because it has none.
+
+## Part 5b: passwords and Karakeep, measured
+
+Release build on the owner's computer, 27 December 2026.
+
+- **A real Karakeep 0.36.0 in a container** (`trials/karakeep/run.sh`): refuses a wrong key, accepts the right one. The same article saved twice gives one bookmark with the
+  article's link. The feed password and the API key are in no file of `READER_DATA`, not in the log, not in Reader's pages or the OPML file, and not in the command of any
+  program that ran meanwhile, curl included.
+- **A real Miniflux 2.3.7** (`trials/miniflux/run.sh`): a feed with a password arrives with it and is fetched.
+- **While Karakeep hangs with 20 saves waiting** (100,000 articles, 300 feeds, 100 requests each), looking for a feed takes 0.5 s, and an article says
+  after 61 seconds that it is not saved. The pages:
+
+| Request | Quiet, middle / 95 % / worst | Karakeep hangs |
+|---|---|---|
+| List of all articles | 35 / 39 / 44 ms | 36 / 39 / 49 ms |
+| Article, whole page | 85 / 88 / 92 ms | 87 / 91 / 105 ms |
+| Article, as the script asks for it | 67 / 69 / 71 ms | 67 / 70 / 78 ms |
+
+- **Accessibility:** axe finds no violation of WCAG A or AA in seven states of the new forms and buttons, light and dark, at 360, 390, 800 and 1360 px; no sideways scrolling.
+- Not tried: the owner's own Karakeep, and a site with a real subscription.

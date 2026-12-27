@@ -110,6 +110,15 @@ the address of the site, your user name, and that password.
 A Miniflux in your own network must be in `READER_PRIVATE_HOSTS`. The key is kept in memory for the import and stored nowhere, so an import that
 Reader's restart ends must be started again with the key. Nothing is added twice. Everybody can upload and download feeds as OPML, up to 1 MB and 5,000 feeds.
 
+## Feeds with a password, and Karakeep
+
+- **A feed that asks for a sign-in:** "Add subscription" shows fields for the user name and the password. Only the person who entered them sees
+  its articles. Reader knows HTTP Basic, no login pages. Pictures that need the password do not show.
+- **Karakeep:** make a key there under Settings, API Keys. In Reader: Settings, "Reading and apps", "Karakeep". The bookmark button, or the key
+  `b`, sends the link of the open article and nothing else. A Karakeep in your own network must be in `READER_PRIVATE_HOSTS`.
+- **`READER_SECRET_KEY` belongs into your password manager,** not next to a backup of `reader.db`: the database alone gives no password away, both together
+  give all of them away. Without the key a backup still has feeds, articles and stars, but every feed password and Karakeep key must be entered again.
+
 ## Is it well?
 
 `http://127.0.0.1:8080/healthz` needs no sign-in. It answers 200 with the state of the database and the seconds since the feed
