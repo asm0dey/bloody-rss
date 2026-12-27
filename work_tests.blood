@@ -270,3 +270,48 @@ test "no page is asked for when the time is over" {
         assert pages(items, imported, std.perf.now_ns() + 9_000_000_000, here()).is_empty()
     }
 }
+
+const HEX: str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+
+priv fn keyed() -> Settings { Settings { data: "", private_hosts: [], program: "reader", key: reader.secret.key(HEX) ?? reader.secret.Key { id: "", bytes: [] } } }
+
+/// club.test opens for "sam:pw". Pages elsewhere must not get the login.
+layer Club: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        if program == "curl" {
+            let url = args[args.len() - 1]
+            assert !url.contains("lost")
+            let open = std.text.from_utf8_lossy(input) == "Authorization: Basic c2FtOnB3\n"
+            assert open == false || url.starts_with("https://club.test/")
+            if url.starts_with("https://club.test/") && !open { return .Done { stdout: [], stderr: "HTTP/1.1 401 Unauthorized\r\n\r\n" } }
+            return .Done { stdout: std.bytes.of_str(url), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
+        }
+        if args[1] == "page" { return .Done { stdout: std.bytes.of_str(std.json.encode(reader.parse.Page { html: "<p>all</p>", text: "all of the article", minutes: 9 })), stderr: "" } }
+        let items: Vec<reader.feed.Item> = []
+        for link in ["https://club.test/a", "https://else.test/a"] { items.push(reader.feed.Item { key: link.clone(), other_key: "", link: link.clone(), title: "Article", author: "", published: .None, html: "short", text: "short", snippet: "", image: "", audio: "", minutes: 1 }) }
+        .Done { stdout: std.bytes.of_str(std.json.encode(reader.feed.Feed { title: "T", link: "", ttl_minutes: 0, partial: false, items })), stderr: "" }
+    }
+}
+
+test "a private feed is read with its login, and so are its pages" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Random.Live, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), Club } {
+        for name in ["club", "else"] { std.sys.DnsTable.set("$name.test", ["93.184.215.14"]) }
+        let origin = "https://club.test:443"
+        let good = reader.secret.seal_login(keyed().key, 1, origin, reader.secret.Login { user: "sam", password: "pw" })?
+        let wrong = reader.secret.seal_login(keyed().key, 2, origin, reader.secret.Login { user: "sam", password: "no" })?
+        let one = reader.library.subscribe(1, "https://club.test/f?token=1", .None, 100, "", good)?
+        let two = reader.library.subscribe(2, "https://club.test/f?token=1", .None, 100, "", wrong)?
+        let three = reader.library.subscribe(3, "https://club.test/f?token=1", .None, 100)?
+        // Sealed for somebody else, as after a change of the key.
+        let lost = reader.library.subscribe(1, "https://club.test/lost", .None, 100, "", wrong)?
+        reader.library.set_full(1, one, true)?
+        assert round(keyed())? == Round { checked: 4, broken: false }
+        assert text("SELECT group_concat(id || ':' || last_error, ' ') AS t FROM (SELECT * FROM feeds ORDER BY id)")? ==
+            "$one: $two:The site refused the user name or password. $three:The site refuses access (401). $lost:Reader cannot read the stored password any more. Enter it again."
+        let log = std.text.from_utf8_lossy(std.sys.Stdio.CaptureControl.stderr_bytes())
+        assert log.contains("https://club.test/f: The site refused the user name or password.")
+        for secret in ["sam", "pw", "c2FtOnB3", "token", "630dcd29"] { assert !log.contains(secret) }
+        assert count("SELECT count(*) AS n FROM entry_full WHERE html = '<p>all</p>'")? == 2
+        assert count("SELECT count(*) AS n FROM entries WHERE feed_id <> $one")? == 0
+    }
+}

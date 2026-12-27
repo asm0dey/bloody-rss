@@ -31,10 +31,11 @@ layer World: reader.child.Runner {
 
 priv fn settings() -> reader.work.Settings { reader.work.Settings { data: "", private_hosts: [], program: "reader", key: reader.secret.Key { id: "", bytes: [] } } }
 
-priv fn seen(address: str) -> str needs { reader.child.Runner, std.sys.Dns } {
-    match look(address, settings()) {
-        .Ok(found) => std.text.join(found.map({ f => "${f.title} ${f.url} ${f.articles}" }), ", ")
-        .Err(why) => why
+priv fn seen(address: str, pass: Option<reader.fetch.Pass> = .None) -> str needs { reader.child.Runner, std.sys.Dns } {
+    match look(address, pass, settings()) {
+        .Feeds { found } => std.text.join(found.map({ f => "${f.title} ${f.url} ${f.articles}${if f.private { " private" } else { "" }}" }), ", ")
+        .Asks { url } => "asks $url"
+        .Nothing { why } => why
     }
 }
 
@@ -71,12 +72,12 @@ test "a lookup survives one restart, and a page that stops the program twice is 
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         for address in ["a", "b", "c"] { let _ = reader.library.ask(1, address, 100)? }
         assert std.text.join(take(2)?.map({ j => "${j.id}${j.address}" }), " ") == "1a 2b"
-        finish(2, .Ok([Found { url: "u", title: "t", articles: 3 }]))?
-        assert states()? == "first[] done[{\"url\":\"u\",\"title\":\"t\",\"articles\":3}] new[]"
+        finish(2, .Feeds { found: [Found { url: "u", title: "t", articles: 3 }] })?
+        assert states()? == "first[] done[{\"url\":\"u\",\"title\":\"t\",\"articles\":3,\"private\":false}] new[]"
         resume()?
         assert std.text.join(take(9)?.map({ j => "${j.id}" }), " ") == "1 3"
         assert take(9)?.is_empty()
-        finish(3, .Err("no"))?
+        finish(3, .Nothing { why: "no" })?
         resume()?
         assert take(9)?.is_empty()
         assert states()?.starts_with("done[]This page could not be read.") && states()?.ends_with("done[]no")
@@ -107,5 +108,67 @@ test "an article that somebody asks for is fetched once" {
         assert reader.library.ask_full(1, 5, 900)?
         assert take(9)?.is_empty()
         assert sql.query_one<Text>("SELECT state || html || minutes AS t FROM entry_full", [])?.t == "done<p>all</p>3"
+    }
+}
+
+/// club.test asks for the login "sam:pw" everywhere but on /open.
+layer Club: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        if program != "curl" {
+            let text = std.text.from_utf8_lossy(input)
+            if !text.starts_with("feed ") { return .Failed { code: 3, stderr: "This address is not a feed." } }
+            return .Done { stdout: std.bytes.of_str(std.json.encode(reader.feed.Feed { title: text[5..].clone(), link: "", ttl_minutes: 0, partial: false, items: [] })), stderr: "" }
+        }
+        let url = args[args.len() - 1]
+        let ask = match url {
+            "https://digest.test/" => "Digest realm=\"x\""
+            "https://both.test/" => "Negotiate\r\nwww-authenticate: basic realm=\"x\""
+            _ => "Basic realm=\"x\""
+        }
+        let open = std.text.from_utf8_lossy(input) == "Authorization: Basic c2FtOnB3\n"
+        assert open == false || url.starts_with("https://club.test/")
+        let body = match url {
+            "https://club.test/open" => "<link rel=alternate type=application/rss+xml href=/feed>"
+            "https://club.test/feed" if open => "feed Club"
+            "https://club.test/" if open => "<link rel=alternate type=application/rss+xml href=/feed><link rel=alternate type=application/rss+xml href=https://free.test/feed>"
+            "https://free.test/feed" => "feed Free"
+            "https://moved.test/" => return .Done { stdout: [], stderr: "HTTP/1.1 301 Moved\r\nLocation: https://club.test/feed\r\n\r\n" }
+            "https://closed.test/" => return .Done { stdout: [], stderr: "HTTP/1.1 403 Forbidden\r\n\r\n" }
+            // Nobody asks without encryption after https has answered.
+            _ => {
+                assert url.starts_with("https://")
+                return .Done { stdout: [], stderr: "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: $ask\r\n\r\n" }
+            }
+        }
+        .Done { stdout: std.bytes.of_str(body), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
+    }
+}
+
+test "a site that wants a login gets one, and only that site" {
+    provide { std.sys.Dns.Memory, Club } {
+        for name in ["club", "free", "moved", "closed", "digest", "both"] { std.sys.DnsTable.set("$name.test", ["93.184.215.14"]) }
+        assert seen("club.test/feed") == "asks https://club.test/feed"
+        assert seen("https://moved.test/") == "asks https://club.test/feed"
+        assert seen("both.test") == "asks https://both.test/"
+        // The page is open, its feed is not.
+        assert seen("https://club.test/open") == "asks https://club.test/feed"
+        assert seen("https://digest.test/") == "The site refuses access (401)."
+        assert seen("https://closed.test/") == "The site refuses access (403)."
+        let sam = reader.fetch.basic("https://club.test:443", reader.secret.Login { user: "sam", password: "pw" })
+        assert seen("https://club.test/feed", .Some(sam.clone())) == "Club https://club.test/feed 0 private"
+        assert seen("https://club.test/", .Some(sam.clone())) == "Club https://club.test/feed 0 private, Free https://free.test/feed 0"
+        let wrong = reader.fetch.basic("https://club.test:443", reader.secret.Login { user: "sam", password: "no" })
+        assert seen("https://club.test/feed", .Some(wrong)) == "asks https://club.test/feed"
+    }
+}
+
+test "an article of a private feed brings the login of that feed" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let feed = reader.library.subscribe(1, "https://club.test/feed", .None, 100, "Club", "SEALED")?
+        sql.exec_script("INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(5, $feed, 'k', 'https://e.org/a', '', '', 0, '', '', '', 1, '', 0, 0, 0);
+            INSERT INTO entry_body(entry_id, html, text) VALUES(5, 'own', 'own')")?
+        assert reader.library.ask_full(1, 5, 100)?
+        let _ = sql"INSERT INTO lookups(user_id, address, login, created) VALUES(7, 'https://a.test/', 'MINE', 1)".exec()?
+        assert take(9)?.map({ j => "${j.owner} ${j.site} ${j.login}" }) == ["7 https://a.test/ MINE", "1 https://club.test/feed SEALED"]
     }
 }

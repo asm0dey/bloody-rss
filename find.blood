@@ -8,26 +8,31 @@ const LIMIT_NS: u64 = 60_000_000_000
 /// Of the feeds that a page names.
 const MOST: u64 = 10
 
+/// `private`: the site wanted a login.
 @derive(std.Json)
-pub struct Found { url: str, title: str, articles: u64 }
+pub struct Found { url: str, title: str, articles: u64, private: bool = false }
 
+/// `login` is encrypted, of the user `owner` and for the origin of `site`.
 @derive(sql.Row)
-pub struct Job { id: i64, address: str, own: Option<str> }
+pub struct Job { id: i64, address: str, own: Option<str>, owner: i64, site: str, login: str }
+
+/// `Asks`: the page at `url` needs a user name and a password, or another one. `why` is a sentence for the user.
+pub enum Looked { Feeds { found: Vec<Found> }, Asks { url: str }, Nothing { why: str } }
 
 /// With `own`, the feed's text of an article, a job is about the page of that article. Without, it is a lookup.
 struct Answer { id: i64, result: Done }
 
-enum Done { Feeds { found: Result<Vec<Found>, str> }, Article { page: Result<reader.parse.Page, str> } }
+enum Done { Feeds { found: Looked }, Article { page: Result<reader.parse.Page, str> } }
 
-/// The feeds at an address, or a sentence for the user.
-pub fn look(address: str, settings: reader.work.Settings) -> Result<Vec<Found>, str> needs { reader.child.Runner, std.sys.Dns } {
+/// The feeds at an address.
+pub fn look(address: str, pass: Option<reader.fetch.Pass>, settings: reader.work.Settings) -> Looked needs { reader.child.Runner, std.sys.Dns } {
     let end = std.perf.now_ns() + LIMIT_NS
     let typed = address.trim()
     let tries: Vec<str> = if typed.contains("://") { [typed] } else { ["https://$typed", "http://$typed"] }
     let why = ""
     for url in tries {
         if std.perf.now_ns() > end { break }
-        let r = match reader.fetch.fetch(url, "", "", settings.private_hosts) {
+        let r = match reader.fetch.fetch(url, "", "", settings.private_hosts, pass) {
             .Ok(r) => r
             .Err(e) => {
                 // The first reason counts: it is about https, which most sites have.
@@ -35,41 +40,61 @@ pub fn look(address: str, settings: reader.work.Settings) -> Result<Vec<Found>, 
                 continue
             }
         }
-        if read(r, settings) is .Some(feed) { return .Ok([feed]) }
+        if wants_login(r) { return .Asks { url: r.final_url.clone() } }
+        if read(r, pass, settings) is .Some(feed) { return .Feeds { found: [feed] } }
+        if (r.status == 401 || r.status == 403) && why.is_empty() { why = reader.work.refusal(r.status, "page") }
         if r.status != 200 { continue }
         let kind = r.header("content-type")
         let page = reader.encoding.to_text(r.body, kind) ?? std.text.from_utf8_lossy(r.body)
         let named = reader.discover.feed_links(page, r.final_url)
         let found: Vec<Found> = []
+        let locked = ""
         for link in if named.is_empty() { reader.discover.common_paths(r.final_url) } else { named } {
             if std.perf.now_ns() > end || found.len() >= MOST { break }
-            let .Ok(answer) = reader.fetch.fetch(link, "", "", settings.private_hosts) else { continue }
-            let .Some(feed) = read(answer, settings) else { continue }
+            let .Ok(answer) = reader.fetch.fetch(link, "", "", settings.private_hosts, pass) else { continue }
+            if locked.is_empty() && wants_login(answer) { locked = answer.final_url.clone() }
+            let .Some(feed) = read(answer, pass, settings) else { continue }
             if !found.any({ f => f.url == feed.url }) { found.push(feed.clone()) }
             // The usual places of one site all lead to the same articles.
             if named.is_empty() { break }
         }
-        if !found.is_empty() { return .Ok(found) }
+        if !found.is_empty() { return .Feeds { found } }
+        if !locked.is_empty() { return .Asks { url: locked } }
         why = NOTHING
     }
-    .Err(if why.is_empty() { NOTHING } else { why })
+    .Nothing { why: if why.is_empty() { NOTHING } else { why } }
 }
 
 const NOTHING: str = "No feed was found at this address."
 
-priv fn read(r: reader.fetch.Response, settings: reader.work.Settings) -> Option<Found> needs { reader.child.Runner } {
+/// Whether the site asks for a user name and a password in the way that Reader knows.
+priv fn wants_login(r: reader.fetch.Response) -> bool {
+    r.status == 401 && r.headers.any({ h => std.text.eq_ignore_ascii_case(h.0, "www-authenticate") && (h.1.lower().starts_with("basic") || h.1.lower().contains(", basic")) })
+}
+
+priv fn read(r: reader.fetch.Response, pass: Option<reader.fetch.Pass>, settings: reader.work.Settings) -> Option<Found> needs { reader.child.Runner } {
     if r.status != 200 { return .None }
     match reader.parse.in_child(settings.program, r.body, r.header("content-type"), r.final_url) {
-        .Ok(feed) => .Some(Found { url: r.final_url.clone(), title: feed.title.clone(), articles: feed.items.len() })
+        .Ok(feed) => .Some(Found { url: r.final_url.clone(), title: feed.title.clone(), articles: feed.items.len(), private: pass is .Some(p) && p.origin == reader.fetch.origin(r.final_url) })
         .Err(_) => .None
+    }
+}
+
+priv fn work_on(job: Job, settings: reader.work.Settings) -> Done needs { reader.child.Runner, std.sys.Dns } {
+    let pass = reader.work.pass(settings.key, job.owner, job.site, job.login)
+    match (job.own, pass) {
+        (.Some(text), .Ok(p)) => .Article { page: reader.work.full_article(job.address, text, settings, p) }
+        (.Some(_), .Err(why)) => .Article { page: .Err(why) }
+        (.None, .Ok(p)) => .Feeds { found: look(job.address, p, settings) }
+        (.None, .Err(why)) => .Feeds { found: .Nothing { why } }
     }
 }
 
 /// Lookups and articles to work on. The state counts how often one was begun.
 priv fn take(limit: u64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
-    let jobs = sql"SELECT id, address, NULL AS own FROM lookups WHERE state IN ('new', 'again') ORDER BY id LIMIT ${limit.to_i64()}".query_as<Job>()?
+    let jobs = sql"SELECT id, address, NULL AS own, user_id AS owner, address AS site, login FROM lookups WHERE state IN ('new', 'again') ORDER BY id LIMIT ${limit.to_i64()}".query_as<Job>()?
     for j in jobs { let _ = sql"UPDATE lookups SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE id = ${j.id}".exec()? }
-    let articles = sql"SELECT x.entry_id AS id, e.link AS address, b.text AS own FROM entry_full x JOIN entries e ON e.id = x.entry_id JOIN entry_body b ON b.entry_id = e.id
+    let articles = sql"SELECT x.entry_id AS id, e.link AS address, b.text AS own, coalesce(f.owner, 0) AS owner, f.url AS site, f.login FROM entry_full x JOIN entries e ON e.id = x.entry_id JOIN feeds f ON f.id = e.feed_id JOIN entry_body b ON b.entry_id = e.id
         WHERE x.state IN ('new', 'again') ORDER BY x.asked LIMIT ${(limit - jobs.len()).to_i64()}".query_as<Job>()?
     for a in articles {
         let _ = sql"UPDATE entry_full SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE entry_id = ${a.id}".exec()?
@@ -78,12 +103,13 @@ priv fn take(limit: u64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
     jobs
 }
 
-priv fn finish(id: i64, result: Result<Vec<Found>, str>) needs { sql.Db } fails { sql.Error } {
-    let (found, why) = match result {
-        .Ok(found) => (std.json.encode(found), "")
-        .Err(why) => ("[]", why.clone())
+priv fn finish(id: i64, result: Looked) needs { sql.Db } fails { sql.Error } {
+    let (found, asks, why) = match result {
+        .Feeds { found } => (std.json.encode(found), "", "")
+        .Asks { url } => ("[]", url.clone(), "This feed needs a user name and password.")
+        .Nothing { why } => ("[]", "", why.clone())
     }
-    let _ = sql"UPDATE lookups SET state = 'done', found = $found, why = $why WHERE id = $id".exec()?
+    let _ = sql"UPDATE lookups SET state = 'done', found = $found, asks = $asks, why = $why WHERE id = $id".exec()?
 }
 
 priv fn finish_page(id: i64, result: Result<reader.parse.Page, str>) needs { sql.Db } fails { sql.Error } {
@@ -115,7 +141,7 @@ pub fn forever(settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, 
                 let _ = std.tasks.for_n_bounded(AT_ONCE, AT_ONCE, { _ =>
                     while true {
                         let .Ok(job) = try jobs.recv() else { break }
-                        let _ = answers.send(Answer { id: job.id, result: if job.own is .Some(text) { .Article { page: reader.work.full_article(job.address, text, settings) } } else { .Feeds { found: look(job.address, settings) } } })
+                        let _ = answers.send(Answer { id: job.id, result: work_on(job, settings) })
                     }
                 })
             }

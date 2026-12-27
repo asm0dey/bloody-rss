@@ -93,9 +93,21 @@ priv fn by_host(feeds: Vec<reader.store.Due>) -> Vec<Vec<reader.store.Due>> {
     groups
 }
 
+/// The encrypted `login` that a user has for the feed at `url`, ready to send. The error is a sentence for the user.
+pub fn pass(key: reader.secret.Key, user: i64, url: str, login: str) -> Result<Option<reader.fetch.Pass>, str> {
+    if login.is_empty() { return .Ok(.None) }
+    let origin = reader.fetch.origin(url)
+    let .Some(l) = reader.secret.open_login(key, user, origin, login) else { return .Err("Reader cannot read the stored password any more. Enter it again.") }
+    .Ok(.Some(reader.fetch.basic(origin, l)))
+}
+
 /// Fetches and reads one feed, and the pages of its new articles if `known` has the old ones. Touches no database.
 priv fn check(due: reader.store.Due, known: Option<Set<str>>, until: u64, settings: Settings) -> Answer needs { reader.child.Runner, std.sys.Dns } {
-    let r = match reader.fetch.fetch(due.url, due.etag, due.last_modified, settings.private_hosts) {
+    let pass = match pass(settings.key, due.owner, due.url, due.login) {
+        .Ok(p) => p
+        .Err(why) => return Answer { due: due.clone(), found: .Bad { why }, cache_control: "", retry_after: "" }
+    }
+    let r = match reader.fetch.fetch(due.url, due.etag, due.last_modified, settings.private_hosts, pass) {
         .Ok(r) => r
         .Err(e) => return Answer { due: due.clone(), found: .Bad { why: reason(e) }, cache_control: "", retry_after: "" }
     }
@@ -103,11 +115,12 @@ priv fn check(due: reader.store.Due, known: Option<Set<str>>, until: u64, settin
         304 => .Same
         ok if ok >= 200 && ok < 300 => match reader.parse.in_child(settings.program, r.body, r.header("content-type"), r.final_url) {
             .Ok(feed) => {
-                let full = if known is .Some(keys) { pages(feed.items, keys, until, settings) } else { [] }
+                let full = if known is .Some(keys) { pages(feed.items, keys, until, settings, pass) } else { [] }
                 .New { feed, etag: r.header("etag"), last_modified: r.header("last-modified"), full }
             }
             .Err(why) => .Bad { why }
         }
+        401 | 403 if pass is .Some(_) => .Bad { why: "The site refused the user name or password." }
         s => .Bad { why: refusal(s, "feed") }
     }
     Answer { due: due.clone(), found, cache_control: r.header("cache-control"), retry_after: r.header("retry-after") }
@@ -134,19 +147,20 @@ priv fn store(a: Answer) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { 
 }
 
 /// The full articles of new items, until the time is over.
-priv fn pages(items: [reader.feed.Item], known: Set<str>, until: u64, settings: Settings) -> Vec<reader.store.Full> needs { reader.child.Runner, std.sys.Dns } {
+priv fn pages(items: [reader.feed.Item], known: Set<str>, until: u64, settings: Settings, pass: Option<reader.fetch.Pass> = .None) -> Vec<reader.store.Full> needs { reader.child.Runner, std.sys.Dns } {
     let full: Vec<reader.store.Full> = []
     for i in items {
         if full.len() == PAGES || std.perf.now_ns() >= until { break }
         if i.link.is_empty() || known.contains(i.key) || known.contains(i.other_key) || known.contains(reader.store.imported_key(i.key)) { continue }
-        full.push(reader.store.Full { key: i.key.clone(), page: full_article(i.link, i.text, settings) })
+        full.push(reader.store.Full { key: i.key.clone(), page: full_article(i.link, i.text, settings, pass) })
     }
     full
 }
 
 /// The whole article behind a link, or a sentence for the user. `feed_text` is what the feed gave.
-pub fn full_article(url: str, feed_text: str, settings: Settings) -> Result<reader.parse.Page, str> needs { reader.child.Runner, std.sys.Dns } {
-    let r = match reader.fetch.fetch(url, "", "", settings.private_hosts) {
+/// `pass` is the login of the feed, which its own site gets.
+pub fn full_article(url: str, feed_text: str, settings: Settings, pass: Option<reader.fetch.Pass> = .None) -> Result<reader.parse.Page, str> needs { reader.child.Runner, std.sys.Dns } {
+    let r = match reader.fetch.fetch(url, "", "", settings.private_hosts, pass) {
         .Ok(r) => r
         .Err(.TooLarge) => return .Err("This page is too large.")
         .Err(e) => return .Err(reason(e))
