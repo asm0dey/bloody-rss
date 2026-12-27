@@ -58,14 +58,17 @@ pub fn clean(input: str, base: str) -> Cleaned {
     Cleaned { html: std.text.from_utf8_lossy(w.out), text: std.text.join(words, " "), first_image: w.first_image.clone() }
 }
 
-/// The start of a text, cut at a word.
-pub fn snippet(text: str) -> str {
-    if std.text.char_count(text) <= SNIPPET { return text.clone() }
+/// The start of a text, to show in a list.
+pub fn snippet(text: str) -> str { shorten(text, SNIPPET) }
+
+/// At most `limit` characters, cut at a word.
+pub fn shorten(text: str, limit: u64) -> str {
+    if std.text.char_count(text) <= limit { return text.clone() }
     let end: u64 = 0
     let count: u64 = 0
     let last_space: u64 = 0
     for (at, c) in text.char_indices() {
-        if count == SNIPPET - 1 {
+        if count + 1 == limit {
             end = at
             break
         }
@@ -187,10 +190,7 @@ priv fn write_image(mut w: Writer, attrs: Vec<reader.html.Attr>, base: str) {
     let width = reader.html.value(attrs, "width")
     let height = reader.html.value(attrs, "height")
     if src.is_empty() || is_dot(width) && is_dot(height) { return }
-    if src.starts_with("http://") {
-        let rest: str = src[7..].clone()
-        src = "https://$rest"
-    }
+    src = secure(src)
     if w.first_image.is_empty() { w.first_image = src.clone() }
     w.out.push_str("<img")
     write_attr(mut w.out, "src", src)
@@ -251,4 +251,11 @@ priv fn is_number(s: str) -> bool {
         if s.byte(i) < '0' || s.byte(i) > '9' { return false }
     }
     true
+}
+
+/// Pictures are only loaded over https.
+pub fn secure(address: str) -> str {
+    if !address.starts_with("http://") { return address.clone() }
+    let rest: str = address[7..].clone()
+    "https://$rest"
 }

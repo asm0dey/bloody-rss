@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:c="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+<channel>
+  <title>Tea &amp; Trains</title>
+  <atom:link href="https://example.org/feed" rel="self" type="application/rss+xml"/>
+  <link>https://example.org/</link>
+  <image><title>Logo</title><link>https://example.org/logo</link></image>
+  <ttl>180</ttl>
+  <item>
+    <title><![CDATA[The 9:15 to <b>Leeds</b>]]></title>
+    <media:title>Not this one</media:title>
+    <link>https://example.org/leeds</link>
+    <guid isPermaLink="false">leeds-1</guid>
+    <dc:creator>Ann Reed</dc:creator>
+    <pubDate>Sun, 27 Dec 2026 10:00:00 +0300</pubDate>
+    <description>Short text.</description>
+    <c:encoded><![CDATA[<p>Late <em>again</em>.</p><script>x</script><img src="/t.jpg">]]></c:encoded>
+    <enclosure url="https://example.org/a.mp3" type="audio/mpeg" length="1"/>
+  </item>
+  <item>
+    <description>No title here, only &lt;b&gt;text&lt;/b&gt;.</description>
+    <guid>https://example.org/second</guid>
+  </item>
+</channel>
+</rss>

@@ -55,3 +55,5 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
 - **Sanitiser:** 12,535 random documents gave only allowed tags and attributes, and cleaning twice changed nothing.
   61 attack cases and the 61 saved pages were cleaned and loaded in Chromium, offline: 65,889 elements, no script ran,
   no element, attribute or address outside the lists.
+- **Feed parser:** 43,571 random feeds, no crash. Of the 65 public feeds of part 1, 64 were still feeds. All 64 gave the same
+  number of articles as Python's XML parser, each with a title, a link and a date. The slowest took 114 ms.

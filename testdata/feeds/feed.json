@@ -1,0 +1,4 @@
+{"version": "https://jsonfeed.org/version/1.1", "title": "JSON notes", "home_page_url": "https://example.org/",
+ "items": [{"id": 7, "url": "https://example.org/7", "title": "Seven", "content_html": "<p>Seven <b>seas</b></p>",
+   "authors": [{"name": "Di"}], "date_published": "2026-12-27T10:00:00Z", "attachments": [{"url": "https://example.org/7.mp3", "mime_type": "audio/mpeg"}]},
+  {"id": "https://example.org/8", "content_text": "1 < 2"}]}

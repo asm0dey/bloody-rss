@@ -1,0 +1,140 @@
+namespace reader.feed
+
+const URL: str = "https://example.org/feed"
+
+priv fn fixture(name: str) -> Feed needs { std.sys.Fs } fails { std.sys.IoError, FeedError } {
+    parse(std.sys.Fs.read("testdata/feeds/$name")?, "", URL)?
+}
+
+priv fn rss(items: str) -> str { "<rss version=\"2.0\"><channel><title>T</title>$items</channel></rss>" }
+
+/// The titles of all items, or the error.
+priv fn titles(body: str) -> str {
+    match try parse(std.bytes.of_str(body), "", URL) {
+        .Ok(feed) => std.text.join(feed.items.map({ i => i.title.clone() }), "|")
+        .Err(e) => "$e"
+    }
+}
+
+test "RSS 2.0" {
+    let feed = provide { std.sys.Host } { fixture("rss.xml")? }
+    assert feed.title == "Tea & Trains"
+    assert feed.link == "https://example.org/"
+    assert feed.ttl_minutes == 180
+    assert feed.items.len() == 2
+    assert feed.items[0] == Item {
+        key: "leeds-1", link: "https://example.org/leeds", title: "The 9:15 to Leeds", author: "Ann Reed", published: .Some(1798354800),
+        html: "<p>Late <em>again</em>.</p><img src=\"https://example.org/t.jpg\" loading=\"lazy\" referrerpolicy=\"no-referrer\">",
+        text: "Late again.", snippet: "Late again.", image: "https://example.org/t.jpg", audio: "https://example.org/a.mp3", minutes: 1,
+    }
+    assert feed.items[1].link == "https://example.org/second"
+    assert feed.items[1].title == "No title here, only text."
+    assert feed.items[1].published == .None
+}
+
+test "Atom with a prefix and xhtml content" {
+    let feed = provide { std.sys.Host } { fixture("atom.xml")? }
+    assert feed.title == "Notes"
+    assert feed.link == "https://example.org/notes"
+    assert feed.items.len() == 1
+    assert feed.items[0] == Item {
+        key: "urn:uuid:1", link: "https://example.org/notes/1", title: "How the <video> tag works", author: "Bo Lind", published: .Some(1798365600),
+        html: "<div>1 &lt; 2 <a href=\"https://example.org/notes/more\" target=\"_blank\" rel=\"noopener noreferrer\">more</a><br></div>",
+        text: "1 < 2 more", snippet: "1 < 2 more", image: "", audio: "https://example.org/n.ogg", minutes: 1,
+    }
+}
+
+test "RDF 1.0" {
+    let feed = provide { std.sys.Host } { fixture("rdf.xml")? }
+    assert feed.title == "Old news"
+    assert feed.items[0] == Item {
+        key: "https://example.org/1", link: "https://example.org/1", title: "First", author: "Cy", published: .Some(1798365600),
+        html: "Text one", text: "Text one", snippet: "Text one", image: "", audio: "", minutes: 1,
+    }
+}
+
+test "Windows-1251" {
+    let feed = provide { std.sys.Host } { fixture("cp1251.xml")? }
+    assert feed.title == "Новости"
+    assert feed.items[0].title == "Привет"
+    assert feed.items[0].html == "Мир"
+}
+
+test "JSON Feed" {
+    let feed = provide { std.sys.Host } { fixture("feed.json")? }
+    assert feed.title == "JSON notes"
+    assert feed.link == "https://example.org/"
+    assert feed.items[0] == Item {
+        key: "7", link: "https://example.org/7", title: "Seven", author: "Di", published: .Some(1798365600),
+        html: "<p>Seven <b>seas</b></p>", text: "Seven seas", snippet: "Seven seas", image: "", audio: "https://example.org/7.mp3", minutes: 1,
+    }
+    assert feed.items[1].key == "https://example.org/8"
+    assert feed.items[1].html == "1 &lt; 2"
+}
+
+test "articles that share an id are all kept" {
+    let same = "<item><guid>x</guid><link>https://e.org/1</link></item><item><guid>x</guid><link>https://e.org/2</link></item><item><guid>x</guid><link>https://e.org/3</link></item><item><guid>x</guid><link>https://e.org/3</link></item>"
+    let feed = parse(std.bytes.of_str(rss(same)), "", URL)?
+    assert std.text.join(feed.items.map({ i => i.key.clone() }), " ") == "https://e.org/1 https://e.org/2 https://e.org/3"
+}
+
+test "an article without id and link gets a stable key" {
+    let feed = parse(std.bytes.of_str(rss("<item><title>a</title></item><item><title>b</title></item>")), "", URL)?
+    assert feed.items.len() == 2
+    assert feed.items[0].key.len() == 64
+    assert feed.items[0].key != feed.items[1].key
+}
+
+test "a broken feed keeps what came before the break" {
+    assert titles("<rss><channel><item><title>a</title></item><item><title>b</title></item><item><title>c") == "a|b"
+    assert titles("<rss><channel><item><title>a</title></item><item><ti<<") == "a"
+    assert titles(rss("<item><title>a\u{b}b</title></item><item><title>c</title></item>")) == "a b|c"
+    assert titles(rss("<item><title>a</description></title></item>")) == "a"
+}
+
+test "loose characters in a title" {
+    assert titles(rss("<item><title>a&nbsp;&amp; b & c</title></item>")) == "a & b & c"
+    assert titles(rss("<item><title>Using &lt;video&gt; well</title></item>")) == "Using <video> well"
+    assert titles(rss("<item><title>x &amp;amp; y</title></item>")) == "x & y"
+}
+
+test "an attached picture counts when the text has none" {
+    let file = "<enclosure url=\"http://e.org/p.jpg\" type=\"image/jpeg\"/>"
+    let feed = parse(std.bytes.of_str(rss("<item><guid>1</guid>$file</item><item><guid>2</guid>$file<description>&lt;img src=/a.png&gt;</description></item>")), "", URL)?
+    assert feed.items[0].image == "https://e.org/p.jpg"
+    assert feed.items[1].image == "https://example.org/a.png"
+}
+
+test "entities are never expanded" {
+    assert titles("<!DOCTYPE rss [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><rss><channel><item><title>a &e;</title></item></channel></rss>") == "a &e;"
+}
+
+test "other documents are not feeds" {
+    let wrong = ""
+    for body in ["", "   ", "hello", "<html><head><title>x</title></head></html>", "<!doctype html><p>x", "<opml><body/></opml>", "{}", "{\"items\": 3}", "[1]", "{"] {
+        if titles(body) != "FeedError.NotAFeed" { wrong.push("[$body ${titles(body)}]") }
+    }
+    assert wrong == ""
+    assert titles("<rss><channel><item><title>a<") .starts_with("FeedError.Malformed")
+    assert titles("<?xml version=\"1.0\" encoding=\"shift_jis\"?><rss/>") == "FeedError.UnknownEncoding"
+    assert titles(rss("")) == ""
+}
+
+test "at most 500 articles are read" {
+    let many = ""
+    for i in 0..600 { many.push("<item><guid>$i</guid></item>") }
+    let feed = parse(std.bytes.of_str(rss(many)), "", URL)?
+    assert feed.items.len() == 500
+    assert feed.items[499].key == "499"
+}
+
+test "random feeds never trap" (seed: u64, mut t: std.Tape) {
+    let pieces = ["<rss>", "<channel>", "<item>", "</item>", "<entry>", "</entry>", "<feed xmlns=\"http://www.w3.org/2005/Atom\">", "<title>", "</title>", "<title type=\"xhtml\">", "<content type=\"html\">", "</content>", "<link href=\"/x\"/>", "<link>", "</link>", "<guid>", "</guid>", "<author>", "<name>", "</name>", "</author>", "<pubDate>", "1 Jan 2026", "<![CDATA[", "]]>", "<!--", "&amp;", "&", "<", ">", "\"", "x", "ж", "\0", "<p a=1>", "</p>", "<ttl>", "99999999999", "</ttl>", "{\"items\":[", "]}", "</feed>", "<rdf:RDF>", " xmlns:content=\"", "/>"]
+    let body = if t.pick(2) == 0 { "<rss><channel><item>" } else { "" }
+    for _ in 0..t.pick(40) { body.push(pieces[t.pick(pieces.len)]) }
+    let unnamed = false
+    if (try parse(std.bytes.of_str(body), "", URL)) is .Ok(feed) {
+        for item in feed.items { unnamed = unnamed || item.key.is_empty() }
+    }
+    assert !unnamed
+}

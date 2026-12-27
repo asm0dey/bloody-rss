@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<a:feed xmlns:a="http://www.w3.org/2005/Atom" xmlns:h="http://www.w3.org/1999/xhtml">
+  <a:title type="text">Notes</a:title>
+  <a:link rel="self" href="https://example.org/atom"/>
+  <a:link href="https://example.org/notes"/>
+  <a:entry>
+    <a:title>How the &lt;video&gt; tag works</a:title>
+    <a:id>urn:uuid:1</a:id>
+    <a:link rel="enclosure" type="audio/ogg" href="/n.ogg"/>
+    <a:link rel="alternate" href="/notes/1"/>
+    <a:author><a:name>Bo Lind</a:name><a:email>bo@example.org</a:email></a:author>
+    <a:published>2026-12-27T10:00:00Z</a:published>
+    <a:updated>2026-12-28T10:00:00Z</a:updated>
+    <a:summary>Short.</a:summary>
+    <a:source><a:title>Elsewhere</a:title><a:id>urn:other</a:id></a:source>
+    <a:content type="xhtml"><h:div>1 &lt; 2 <h:a href="more" onclick="x">more</h:a><h:br/></h:div></a:content>
+  </a:entry>
+</a:feed>

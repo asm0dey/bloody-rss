@@ -1,0 +1,329 @@
+/// Reads RSS, Atom, RDF and JSON Feed into one shape, with articles already sanitised.
+namespace reader.feed
+
+const MAX_ITEMS: u64 = 500
+const TITLE_CHARS: u64 = 80
+const WORDS_PER_MINUTE: u64 = 220
+
+@derive(Eq, std.Json)
+pub struct Item { key: str, link: str, title: str, author: str, published: Option<i64>, html: str, text: str, snippet: str, image: str, audio: str, minutes: u32 }
+
+@derive(Eq, std.Json)
+pub struct Feed { title: str, link: str, ttl_minutes: u32, items: Vec<Item> }
+
+@derive(Show)
+pub enum FeedError { NotAFeed, UnknownEncoding, Malformed { why: str } }
+
+/// An article as the feed wrote it. All fields hold HTML or plain values, not yet cleaned.
+struct Draft { id: str, link: str, title: str, author: str, date: str, updated: str, content: str, summary: str, audio: str, image: str, id_is_link: bool }
+
+/// `url` is where the feed came from. Relative links count from there.
+pub fn parse(body: [u8], content_type: str, url: str) -> Feed fails { FeedError } {
+    let .Some(text) = reader.encoding.to_text(body, content_type) else { fail .UnknownEncoding }
+    // Control characters are not allowed in XML, but feeds have them.
+    let whole = plain_controls(text)
+    let start = whole.trim()
+    if start.starts_with("{") { parse_json(start, url)? } else { parse_xml(start, url)? }
+}
+
+priv fn plain_controls(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) { out.push_byte(if b < 32 && b != '\n' && b != '\t' { ' ' } else { b }) }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn new_draft() -> Draft {
+    Draft { id: "", link: "", title: "", author: "", date: "", updated: "", content: "", summary: "", audio: "", image: "", id_is_link: true }
+}
+
+priv fn finish(d: Draft, url: str) -> Item {
+    let link = reader.clean.web_link(d.link, url)
+    if link.is_empty() && d.id_is_link && (d.id.starts_with("http://") || d.id.starts_with("https://")) { link = reader.clean.web_link(d.id, url) }
+    let c = reader.clean.clean(if d.content.trim().is_empty() { d.summary } else { d.content }, if link.is_empty() { url } else { link })
+    let title = plain(d.title)
+    let key = d.id.trim().clone()
+    if key.is_empty() { key = link.clone() }
+    if key.is_empty() { key = std.enc.hex_32(std.hash.blake3(std.bytes.of_str("$title\n${c.html}"))) }
+    if title.is_empty() { title = reader.clean.shorten(c.text, TITLE_CHARS) }
+    let published = reader.date.parse(d.date)
+    if published is .None { published = reader.date.parse(d.updated) }
+    let minutes = (c.text.split_whitespace().len() + WORDS_PER_MINUTE - 1) / WORDS_PER_MINUTE
+    Item {
+        key, link, title, author: plain(d.author), published, snippet: reader.clean.snippet(c.text), image: if c.first_image.is_empty() { reader.clean.secure(reader.clean.web_link(d.image, url)) } else { c.first_image.clone() },
+        audio: reader.clean.web_link(d.audio, url), minutes: std.num.max(minutes, 1).to_u32(), html: c.html.clone(), text: c.text.clone(),
+    }
+}
+
+/// A title or name as plain text. Many are HTML, many are not and talk about tags, so only a closing tag counts as HTML.
+priv fn plain(s: str) -> str {
+    let text = if s.contains("</") { reader.clean.clean(s, "").text } else { html.decode_entities(s) }
+    std.text.join(text.replace("\u{a0}", " ").split_whitespace(), " ")
+}
+
+/// Some feeds give every article the same id. Those articles are told apart by their links.
+priv fn distinct(items: Vec<Item>) -> Vec<Item> {
+    let kept: Vec<Item> = []
+    for item in items {
+        let shared = false
+        for other in items {
+            if other.key == item.key && other.link != item.link { shared = true }
+        }
+        let next = item.clone()
+        if shared && !item.link.is_empty() { next.key = item.link.clone() }
+        let known = false
+        for k in kept {
+            if k.key == next.key { known = true }
+        }
+        if !known { kept.push(next) }
+    }
+    kept
+}
+
+struct Reader {
+    url: str
+    /// Open elements, by their usual names whatever prefix the feed uses.
+    open: Vec<str>
+    prefixes: Vec<(str, str)>
+    /// Prefix of the root element of an Atom feed.
+    atom: bool
+    known: bool
+    draft: Option<Draft>
+    /// How many elements are open at the one being read into `value`, or 0.
+    reading: u64
+    field: str
+    value: str
+    /// The text is plain and has to be escaped to become HTML.
+    literal: bool
+    feed: Feed
+    done: bool
+}
+
+priv fn parse_xml(text: str, url: str) -> Feed fails { FeedError } {
+    let r = Reader {
+        url: url.clone()
+        open: [], prefixes: [], atom: false, known: false, draft: .None, reading: 0, field: "", value: "", literal: false, done: false
+        feed: Feed { title: "", link: "", ttl_minutes: 0, items: [] }
+    }
+    let s = xml.Scanner.with_options(xml.Options { max_token_bytes: reader.fetch.MAX_BODY * 2, reject_duplicate_attrs: false })
+    s.push(std.bytes.of_str(text))
+    s.finish()
+    let why = ""
+    while !r.done {
+        match try s.next() {
+            .Ok(.Token { token }) => {
+                let b = s.buffer()
+                match token.kind {
+                    .StartTag => start(mut r, token, b)
+                    .EmptyTag => {
+                        start(mut r, token, b)
+                        end(mut r, name_of(r, token, b))
+                    }
+                    .EndTag => end(mut r, name_of(r, token, b))
+                    .Text => add(mut r, xml.decode(token.content(b)))
+                    .Cdata => add(mut r, std.text.from_utf8_lossy(token.content(b)))
+                    _ => {}
+                }
+            }
+            .Ok(_) => break
+            .Err(e) => {
+                why = "$e"
+                break
+            }
+        }
+        if !r.known && !r.open.is_empty() { fail .NotAFeed }
+    }
+    if !r.known { fail .NotAFeed }
+    if r.feed.items.is_empty() && !why.is_empty() { fail .Malformed { why } }
+    Feed { title: r.feed.title.clone(), link: r.feed.link.clone(), ttl_minutes: r.feed.ttl_minutes, items: distinct(r.feed.items) }
+}
+
+/// The element's usual name in lower case: `content:encoded`, `dc:creator`, `item`.
+priv fn name_of(r: Reader, token: xml.Token, b: [u8]) -> str {
+    let local = std.text.from_utf8_lossy(token.local(b)).ascii_lower_str()
+    let prefix = std.text.from_utf8_lossy(token.prefix(b)).ascii_lower_str().trim_matches(":")
+    if prefix.is_empty() { return local }
+    for (from, to) in r.prefixes {
+        if from == prefix { prefix = to.clone() }
+    }
+    if prefix == "rss" || prefix == "atom" && r.atom { local } else { "$prefix:$local" }
+}
+
+priv fn add_prefixes(mut r: Reader, token: xml.Token, b: [u8]) {
+    let attrs = token.attrs(b)
+    while attrs.next(b) is .Some(a) {
+        if std.text.from_utf8_lossy(a.prefix(b)).trim_matches(":") != "xmlns" { continue }
+        let usual = match a.value(b) {
+            "http://purl.org/rss/1.0/modules/content/" => "content"
+            "http://purl.org/dc/elements/1.1/" => "dc"
+            "http://www.w3.org/2005/Atom" => "atom"
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#" => "rdf"
+            "http://purl.org/rss/1.0/" => "rss"
+            _ => ""
+        }
+        if !usual.is_empty() && r.prefixes.len() < 50 { r.prefixes.push((std.text.from_utf8_lossy(a.local(b)).ascii_lower_str(), usual)) }
+    }
+}
+
+priv fn start(mut r: Reader, token: xml.Token, b: [u8]) {
+    add_prefixes(mut r, token, b)
+    let name = name_of(r, token, b)
+    if r.reading > 0 {
+        // HTML written straight into the feed.
+        r.value.push("<${std.text.from_utf8_lossy(token.local(b))}")
+        let attrs = token.attrs(b)
+        while attrs.next(b) is .Some(a) {
+            r.value.push(" ${std.text.from_utf8_lossy(a.local(b))}=\"${html.escape_attr(a.value(b))}\"")
+        }
+        r.value.push(">")
+        r.open.push(name)
+        return
+    }
+    let parent = last(r.open)
+    if r.open.is_empty() {
+        r.known = name == "rss" || name == "feed" || name == "atom:feed" || name == "rdf:rdf"
+        if name == "atom:feed" {
+            r.atom = true
+            name = "feed"
+        }
+    }
+    r.open.push(name.clone())
+    if (name == "item" || name == "entry") && r.draft is .None {
+        r.draft = .Some(new_draft())
+        return
+    }
+    let kind = attr(token, b, "type").ascii_lower_str()
+    if name == "link" && token.attr(b, "href") is .Some(_) {
+        let href = attr(token, b, "href")
+        let rel = attr(token, b, "rel")
+        if rel.is_empty() || rel == "alternate" {
+            store(mut r, parent, "link", href)
+        } else if rel == "enclosure" && kind.starts_with("audio/") { store(mut r, parent, "audio", href) }
+        return
+    }
+    if name == "enclosure" && kind.starts_with("audio/") { store(mut r, parent, "audio", attr(token, b, "url")) }
+    if name == "enclosure" && kind.starts_with("image/") { store(mut r, parent, "image", attr(token, b, "url")) }
+    if name == "guid" && attr(token, b, "isPermaLink") == "false" {
+        if r.draft is .Some(d) {
+            let next = d.clone()
+            next.id_is_link = false
+            r.draft = .Some(next)
+        }
+    }
+    let atom_person = name == "name" && parent == "author"
+    let holds_name = name == "author" && r.open[0] == "feed"
+    if (is_top(parent) || atom_person) && !holds_name {
+        r.reading = r.open.len()
+        r.field = if atom_person { "author" } else { name }
+        r.value = ""
+        r.literal = r.open[0] == "feed" && !(kind == "html" || kind == "text/html")
+    }
+}
+
+/// Elements whose children are the fields of a feed or an article.
+priv fn is_top(name: str) -> bool { name == "channel" || name == "feed" || name == "item" || name == "entry" }
+
+priv fn last(open: Vec<str>) -> str { if open.is_empty() { "" } else { open[open.len() - 1].clone() } }
+
+priv fn attr(token: xml.Token, b: [u8], name: str) -> str {
+    match token.attr(b, name) {
+        .Some(a) => a.value(b)
+        .None => ""
+    }
+}
+
+priv fn add(mut r: Reader, text: str) {
+    if r.reading > 0 { r.value.push(if r.literal { html.escape_text(text) } else { text }) }
+}
+
+priv fn end(mut r: Reader, name: str) {
+    // A closing tag that nothing opened is ignored; one that skips others closes them too.
+    let i = r.open.len()
+    while i > 0 && r.open[i - 1] != name { i -= 1 }
+    if i == 0 { return }
+    if r.reading > 0 && i > r.reading { r.value.push("</${name.split(":").get_cloned(1) ?? name}>") }
+    r.open.truncate(i - 1)
+    if r.reading >= i {
+        r.reading = 0
+        let parent = last(r.open)
+        store(mut r, if r.field == "author" && parent == "author" { "entry" } else { parent }, r.field.clone(), r.value.clone())
+    }
+    if name == "item" || name == "entry" {
+        if r.draft is .Some(d) { r.feed.items.push(finish(d, r.url)) }
+        r.draft = .None
+        r.done = r.feed.items.len() >= MAX_ITEMS
+    }
+}
+
+/// The first value that is not empty counts.
+priv fn store(mut r: Reader, parent: str, field: str, value: str) {
+    if !is_top(parent) || value.trim().is_empty() { return }
+    let .Some(old) = r.draft else {
+        match field {
+            "title" => if r.feed.title.is_empty() { r.feed.title = plain(value) }
+            "link" => if r.feed.link.is_empty() { r.feed.link = reader.clean.web_link(value, r.url) }
+            "ttl" => {
+                let minutes: Option<u64> = try std.num.parse_u64(value.trim())
+                r.feed.ttl_minutes = std.num.min(minutes ?? 0, 1_000_000).to_u32()
+            }
+            _ => {}
+        }
+        return
+    }
+    let d = old.clone()
+    match field {
+        "guid" | "id" => first(mut d.id, value)
+        "link" => first(mut d.link, value)
+        "title" => first(mut d.title, value)
+        "author" | "dc:creator" => first(mut d.author, value)
+        "pubdate" | "dc:date" | "published" => first(mut d.date, value)
+        "updated" => first(mut d.updated, value)
+        "content:encoded" | "content" => first(mut d.content, value)
+        "description" | "summary" => first(mut d.summary, value)
+        "audio" => first(mut d.audio, value)
+        "image" => first(mut d.image, value)
+        _ => {}
+    }
+    r.draft = .Some(d)
+}
+
+priv fn first(mut slot: str, value: str) {
+    if slot.is_empty() { slot = value.clone() }
+}
+
+priv fn parse_json(text: str, url: str) -> Feed fails { FeedError } {
+    let .Ok(root) = try std.json.Value.parse(text) else { fail .NotAFeed }
+    let .Some(list) = root.get_view("items") else { fail .NotAFeed }
+    if !list.is_array() { fail .NotAFeed }
+    let items: Vec<Item> = []
+    for i in 0..std.num.min(list.len(), MAX_ITEMS) {
+        let .Some(v) = list.at_view(i) else { break }
+        let d = new_draft()
+        d.id = json_text(v, "id")
+        d.link = json_text(v, "url")
+        d.title = html.escape_text(json_text(v, "title"))
+        d.date = json_text(v, "date_published")
+        d.updated = json_text(v, "date_modified")
+        d.content = json_text(v, "content_html")
+        d.summary = html.escape_text(json_text(v, "content_text"))
+        if v.get_view("author") is .Some(a) { d.author = html.escape_text(json_text(a, "name")) }
+        if v.get_view("authors") is .Some(all) {
+            if all.at_view(0) is .Some(a) { d.author = html.escape_text(json_text(a, "name")) }
+        }
+        if v.get_view("attachments") is .Some(files) {
+            for n in 0..files.len() {
+                if files.at_view(n) is .Some(f) {
+                    if json_text(f, "mime_type").starts_with("audio/") { first(mut d.audio, json_text(f, "url")) }
+                }
+            }
+        }
+        items.push(finish(d, url))
+    }
+    Feed { title: plain(html.escape_text(json_text(root, "title"))), link: reader.clean.web_link(json_text(root, "home_page_url"), url), ttl_minutes: 0, items: distinct(items) }
+}
+
+/// A string, or a number written as one.
+priv fn json_text(v: std.json.Value, key: str) -> str {
+    let .Some(found) = v.get_view(key) else { return "" }
+    if found.is_number() { return found.encode() }
+    found.as_str() ?? ""
+}
