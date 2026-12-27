@@ -1,1 +1,128 @@
-/* Reader */
+/* Colours, sizes and layout follow the approved boards in docs/design. */
+@font-face { font-family: Figtree; src: url(figtree.woff2) format("woff2"); font-weight: 300 900; font-display: swap }
+
+:root {
+  color-scheme: light;
+  --ground: #e6e9ec; --sheet: #ffffff; --well: #d5dade; --line: #cdd3d8; --ink: #1b1f23; --soft: #505960; --sel: #ffffff;
+  --accent: #bf3519; --on: #ffffff; --field: #77828b; --mark: #ffe2a8; --warn: #8a4b00; --warnbg: #fbeed9;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #101214; --sheet: #1c1f22; --well: #25292d; --line: #31363b; --ink: #eef0f1; --soft: #a7afb5; --sel: #262a2e;
+  --accent: #ff8a68; --on: #1b1210; --field: #7d878e; --mark: #5c4410; --warn: #ffc46b; --warnbg: #33291a;
+}
+/* The same colours again: CSS cannot join a media query and a selector. */
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] {
+    color-scheme: dark;
+    --ground: #101214; --sheet: #1c1f22; --well: #25292d; --line: #31363b; --ink: #eef0f1; --soft: #a7afb5; --sel: #262a2e;
+    --accent: #ff8a68; --on: #1b1210; --field: #7d878e; --mark: #5c4410; --warn: #ffc46b; --warnbg: #33291a;
+  }
+}
+
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--field) transparent }
+html { -webkit-text-size-adjust: 100% }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.4 Figtree, system-ui, sans-serif }
+a { color: inherit }
+h1 { margin: 0; font-size: 20px; line-height: 1.3 }
+small, .count { font-size: 13px; font-weight: 400; color: var(--soft) }
+svg { display: block }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+h2:focus { outline: 0 }
+.grow { flex: 1; min-width: 0 }
+.soft { color: var(--soft) }
+.hint { margin: 0; padding: 24px 12px; color: var(--soft) }
+.message { max-width: 560px; margin: 12vh auto; padding: 24px }
+.round { flex: 0 0 44px; height: 44px; border-radius: 22px; display: grid; place-items: center }
+.badge { flex: 0 0 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: #ffffff }
+.tint0 { background: #28589c } .tint1 { background: #6a4a9c } .tint2 { background: #35606b } .tint3 { background: #a63a24 }
+.tint4 { background: #7a5a00 } .tint5 { background: #8a4b1f } .tint6 { background: #1f6473 }
+
+/* Phone: one pane at a time. */
+.panes { height: 100vh; height: 100dvh }
+.panes > * { display: none; height: 100%; min-width: 0; flex-direction: column }
+.on-feeds > #feeds, .on-list > #list, .on-article > #article { display: flex }
+.bar { flex: 0 0 auto; display: flex; align-items: center; padding: 14px 8px 8px }
+.bar h1 { overflow-wrap: anywhere }
+.bar strong { font-size: 18px }
+.bar small { display: block }
+
+#feeds .bar { padding-left: 20px }
+.places { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 20px; display: flex; flex-direction: column; gap: 2px }
+.place { flex: 0 0 auto; min-height: 46px; padding: 0 12px 0 10px; border-radius: 10px; display: flex; align-items: center; gap: 10px; text-decoration: none }
+.place.folder, .place:first-child { font-weight: 600 }
+.place.folder, .place:not(.loose) + .loose { margin-top: 10px }
+.place[aria-current] { background: var(--sel) }
+.place .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.warn { color: var(--warn) }
+
+.lines { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; display: flex; flex-direction: column; gap: 4px }
+.line { flex: 0 0 auto; padding: 11px 12px; border-radius: 12px; display: flex; align-items: center; gap: 12px; text-decoration: none }
+.line[aria-current] { background: var(--sel) }
+.line .grow { display: flex; flex-direction: column; gap: 4px }
+.line .from { font-size: 13px; color: var(--soft); overflow-wrap: anywhere }
+.line .title { line-height: 1.3; color: var(--soft); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+.line.unread .title { font-weight: 700; color: var(--ink) }
+.line img { flex: 0 0 76px; border-radius: 10px; object-fit: cover; background: var(--well) }
+.dot { display: none; width: 8px; height: 8px; margin-right: 8px; border-radius: 4px; background: var(--accent) }
+.unread .dot { display: inline-block }
+.more { flex: 0 0 auto; min-height: 44px; display: grid; place-items: center; font-weight: 600; color: var(--accent) }
+.tabs { order: 1; flex: 0 0 auto; display: flex; gap: 4px; margin: 6px 16px 18px; padding: 4px; border-radius: 26px; background: var(--well) }
+.tabs a { flex: 1; min-height: 44px; border-radius: 22px; display: grid; place-items: center; font-weight: 600; text-decoration: none }
+.tabs [aria-current] { background: var(--accent); color: var(--on) }
+.tabs [aria-current]:focus-visible { outline-color: var(--on); outline-offset: -4px }
+
+#article { background: var(--sheet) }
+.up { flex: 0 0 48px; padding: 0 16px; display: flex; align-items: center; gap: 8px; font-weight: 600; text-decoration: none }
+article { flex: 1; min-height: 0; overflow-y: auto; padding: 20px max(20px, 50% - 296px) 40px; overflow-wrap: anywhere }
+.by { display: flex; align-items: center; gap: 10px; color: var(--soft) }
+h2 { margin: 12px 0 8px; font-size: 29px; line-height: 1.12; text-wrap: balance }
+.tools { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-around; padding: 6px 12px max(18px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line) }
+.next { order: 9 }
+
+.text { margin-top: 24px; font-size: 18px; line-height: 1.65 }
+.text > :first-child { margin-top: 0 }
+.text p, .text ul, .text ol, .text figure, .text blockquote, .text pre, .text table { margin: 0 0 18px }
+.text h1, .text h2, .text h3, .text h4, .text h5, .text h6 { margin: 32px 0 10px; font-size: 21px; line-height: 1.3 }
+.text a, article > p a { color: var(--accent); text-underline-offset: 3px }
+.text img, .text video { max-width: 100%; height: auto; border-radius: 12px }
+.text figure img { display: block }
+.text figcaption { margin-top: 8px; font-size: 14px; color: var(--soft) }
+.text blockquote { padding-left: 18px; border-left: 3px solid var(--line); color: var(--soft) }
+.text pre { padding: 14px 16px; border-radius: 10px; background: var(--ground); overflow-x: auto; overflow-wrap: normal; font-size: 14px; line-height: 1.5 }
+.text code { font-family: ui-monospace, monospace; font-size: .88em }
+.text pre code { font-size: inherit }
+.text table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: 15px }
+.text td, .text th { padding: 6px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top }
+.text hr { margin: 28px 0; border: 0; border-top: 1px solid var(--line) }
+
+/* Tablet: the list and the article. The feeds take the article's place. */
+@media (min-width: 760px) {
+  body { font-size: 15px }
+  .panes { display: grid; grid-template: 100% / minmax(300px, 2fr) minmax(0, 3fr) }
+  .panes.on-feeds { grid-template-columns: 250px minmax(0, 1fr) }
+  .panes > #list, .panes:not(.on-feeds) > #article { display: flex }
+  .on-feeds .menu { display: none }
+  h1 { font-size: 18px; line-height: 1.4 }
+  .place { min-height: 40px }
+  #feeds .bar { padding: 14px 10px 14px 20px }
+  #list .bar { padding: 14px 16px 8px 12px }
+  .line .title { font-size: 16px }
+  .tabs { order: 0; margin: 0 12px 6px }
+  #article { height: auto; min-height: 0; margin: 10px; border-radius: 16px; box-shadow: 0 1px 4px rgba(0, 0, 0, .16); overflow: hidden }
+  #article > .hint { margin: auto }
+  .up { display: none }
+  .tools { order: -1; justify-content: flex-start; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line) }
+  .next { order: 0; margin-right: auto }
+  article { padding: 32px max(24px, 50% - 296px) 48px }
+  h2 { font-size: 36px }
+}
+
+/* Desktop: all three. */
+@media (min-width: 1100px) {
+  .panes, .panes.on-feeds { grid-template-columns: minmax(230px, 1fr) minmax(320px, 1.5fr) minmax(0, 3.6fr) }
+  .panes > #feeds, .panes > #list, .panes > #article, .panes.on-feeds > #article { display: flex }
+  .menu { display: none }
+  #list { border-left: 1px solid var(--line) }
+  #list .bar { padding-left: 20px }
+}

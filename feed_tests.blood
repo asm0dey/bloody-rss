@@ -166,3 +166,16 @@ test "random feeds never trap" (seed: u64, mut t: std.Tape) {
     }
     assert !unnamed
 }
+
+test "a picture named with Media RSS" {
+    for named in ["<media:content width=\"140\" url=\"/p.jpg\"/>", "<media:content medium=\"image\" url=\"/p.jpg\"/>", "<media:content type=\"video/mp4\" url=\"/v.mp4\"/><media:thumbnail url=\"/p.jpg\"/>", "<media:group><media:content medium=\"video\" url=\"/v\"/><media:thumbnail url=\"/p.jpg\"/></media:group>"] {
+        let body = "<rss xmlns:media=\"http://search.yahoo.com/mrss/\"><channel><item><title>a</title>$named</item></channel></rss>"
+        assert parse(std.bytes.of_str(body), "", URL)?.items[0].image.ends_with("/p.jpg")
+    }
+}
+
+test "an author with a mail address keeps only the name" {
+    for pair in [("a@e.org (Ann Reed)", "Ann Reed"), ("Ann (the baker)", "Ann (the baker)"), ("a@e.org", "a@e.org"), ("a@e.org ()", "a@e.org ()")] {
+        assert parse(std.bytes.of_str(rss("<item><title>a</title><author>${pair.0}</author></item>")), "", URL)?.items[0].author == pair.1
+    }
+}

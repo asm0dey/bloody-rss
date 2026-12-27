@@ -7,13 +7,24 @@ const WORKER_LATE: i64 = 1_800
 
 const HEALTH: u32 = 1
 const STATIC: u32 = 2
-const SETTINGS: u32 = 3
+const HOME: u32 = 3
+const ALL: u32 = 10
+const FOLDER: u32 = 11
+const FEED: u32 = 12
+/// Added to the three above for an article in that list.
+const ARTICLE: u32 = 10
 
 pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/healthz", HEALTH)?
         b.add(.Get, "/static/*path", STATIC)?
-        b.add(.Get, "/settings", SETTINGS)?
+        b.add(.Get, "/", HOME)?
+        b.add(.Get, "/all", ALL)?
+        b.add(.Get, "/folder/{id}", FOLDER)?
+        b.add(.Get, "/feed/{id}", FEED)?
+        b.add(.Get, "/all/article/{entry}", ALL + ARTICLE)?
+        b.add(.Get, "/folder/{id}/article/{entry}", FOLDER + ARTICLE)?
+        b.add(.Get, "/feed/{id}/article/{entry}", FEED + ARTICLE)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -28,14 +39,68 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         try {
             let admin = !settings.dev_user.is_empty() || is_admin(settings, req.header("Remote-Groups") ?? "")
             let user = reader.account.visit(name, req.header("Remote-Name") ?? "", admin, reader.work.now())?
-            answer(req, user)?
+            answer(req, user, version)?
         } catch { e => failure(e) }
     }
 }
 
-priv fn answer(req: http.Request, user: reader.account.User) -> http.Response needs { sql.Db } fails { sql.Error } {
-    page(200, html"<!DOCTYPE html><title>Reader</title><p>${user.display_name}</p>")
+priv fn answer(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    match req.route_id {
+        HOME => go("/all")
+        _ => read(req, user, version)?
+    }
 }
+
+/// A list, or an article in its list.
+priv fn read(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let opened = req.route_id >= ALL + ARTICLE
+    let place: reader.library.Place = match if opened { req.route_id - ARTICLE } else { req.route_id } {
+        FOLDER => .Folder { id: number(req.param(0)) }
+        FEED => .Feed { id: number(req.param(0)) }
+        _ => .Everything
+    }
+    if !reader.library.place_exists(user.id, place)? { return missing(user, version, "There is no page at this address.") }
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    let show: reader.library.Show = match http.Form.get_cloned(query, "show") ?? "" {
+        "starred" => .Starred
+        "all" => .All
+        _ => .Unread
+    }
+    let view = reader.library.View { place, show, oldest_first: user.preferences.oldest_first }
+    let id = if opened { number(req.param(if place is .Everything { 0 } else { 1 })) } else { 0 }
+    let article: Option<reader.library.Article> = if opened { reader.library.article(user.id, id)? } else { .None }
+    if opened && article is .None { return missing(user, version, "This article is gone. Reader deletes old articles that you have read.") }
+    let pane: reader.page.Pane = if opened { .Article } else if http.Form.get_cloned(query, "pane") == .Some("feeds") { .Feeds } else { .List }
+    let f = reader.page.Frame { user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?, view, pane, opened: id, version: version.clone() }
+    let after = cursor(http.Form.get_cloned(query, "after") ?? "")
+    match (req.header("X-Pane") ?? "", article) {
+        ("feeds", _) => page(200, reader.page.feeds_pane(f))
+        ("list", _) => page(200, reader.page.list_pane(f, reader.library.list(user.id, view, after)?))
+        ("more", _) => page(200, reader.page.more(f, reader.library.list(user.id, view, after)?))
+        ("article", .Some(a)) => page(200, reader.page.article_pane(f, a, reader.library.beside(user.id, view, a.id)?))
+        (_, .Some(a)) => page(200, reader.page.whole(f, reader.library.list(user.id, view, after)?, .Some(a.clone()), reader.library.beside(user.id, view, a.id)?))
+        _ => page(200, reader.page.whole(f, reader.library.list(user.id, view, after)?, .None, (.None, .None)))
+    }
+}
+
+/// A number from an address. No row has the id 0.
+priv fn number(text: Option<str>) -> i64 { (try std.num.parse_i64(text ?? "")).ok() ?? 0 }
+
+/// `published.id` of the last article on the page before.
+priv fn cursor(text: str) -> Option<reader.library.Cursor> {
+    let parts = text.split(".")
+    if parts.len() != 2 { return .None }
+    let published: Option<i64> = try std.num.parse_i64(parts[0])
+    let id: Option<i64> = try std.num.parse_i64(parts[1])
+    match (published, id) {
+        (.Some(published), .Some(id)) => .Some(reader.library.Cursor { published, id })
+        _ => .None
+    }
+}
+
+priv fn go(path: str) -> http.Response { http.Response.empty(303).with_header("Location", path) }
+
+priv fn missing(user: reader.account.User, version: str, text: str) -> http.Response { page(404, reader.page.message(user.preferences.theme, version, text)) }
 
 /// The proxy adds a secret, because anybody who reaches this server could send `Remote-User`.
 priv fn from_proxy(req: http.Request, settings: reader.serve.Settings) -> bool {
@@ -55,7 +120,7 @@ priv fn page(status: u16, move content: html.Html) -> http.Response {
         .with_header("Cache-Control", "no-store")
 }
 
-priv fn sentence(status: u16, text: str) -> http.Response { page(status, html"<!DOCTYPE html><title>Reader</title><p>$text</p>") }
+priv fn sentence(status: u16, text: str) -> http.Response { page(status, reader.page.message("system", "", text)) }
 
 priv fn failure(e: sql.Error) -> http.Response needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("reader serve: database: $e")

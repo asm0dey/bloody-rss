@@ -1,0 +1,231 @@
+/// All HTML of the site. Text only enters through `html"..."`, which escapes it.
+namespace reader.page
+
+/// The pane that a phone shows. A wide screen shows all three.
+@derive(Copy)
+pub enum Pane { Feeds, List, Article }
+
+pub struct Frame {
+    user: reader.account.User
+    shelves: Vec<reader.library.Shelf>
+    folders: Vec<reader.library.Folder>
+    view: reader.library.View
+    pane: Pane
+    /// The article that is open, or 0.
+    opened: i64
+    version: str
+}
+
+const LEFT: str = "M19 12H5M11 6l-6 6 6 6"
+const RIGHT: str = "M5 12h14M13 6l6 6-6 6"
+const BACK: str = "M15 5l-7 7 7 7"
+const OUT: str = "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"
+const MENU: str = "M4 7h16M4 12h16M4 17h10"
+const WARNING: str = "M12 4L2.8 19.5h18.4zM12 10v4.5M12 17v.2"
+
+priv fn icon(path: str) -> html.Html {
+    html"<svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"$path\"/></svg>"
+}
+
+/// A round button that is a link.
+priv fn icon_link(name: str, class: str, href: str, picture: html.Html) -> html.Html {
+    html"<a class=\"round $class\" href=\"$href\" aria-label=\"$name\" title=\"$name\">$picture</a>"
+}
+
+pub fn whole(f: Frame, lines: [reader.library.Line], article: Option<reader.library.Article>, beside: (Option<i64>, Option<i64>)) -> html.Html {
+    let title = match article {
+        .Some(a) => name_of(a.title, "")
+        .None => heading(f)
+    }
+    let sheet = match article {
+        .Some(a) => article_pane(f, a, beside)
+        .None => html"<p class=\"hint\">Choose an article to read it here.</p>"
+    }
+    let pane = match f.pane {
+        .Feeds => "feeds"
+        .List => "list"
+        .Article => "article"
+    }
+    document(f.user.preferences.theme, f.version, title, html"<div class=\"panes on-$pane\"><nav id=\"feeds\" aria-label=\"Subscriptions\">${feeds_pane(f)}</nav>
+<section id=\"list\" aria-label=\"Articles\">${list_pane(f, lines)}</section>
+<main id=\"article\">$sheet</main></div>")
+}
+
+/// A page with one sentence, for errors.
+pub fn message(theme: str, version: str, text: str) -> html.Html {
+    document(theme, version, "Reader", html"<main class=\"message\"><h1>Reader</h1><p>$text</p><p><a href=\"/all\">Back to articles</a></p></main>")
+}
+
+priv fn document(theme: str, version: str, title: str, content: html.Html) -> html.Html {
+    html"<!DOCTYPE html>
+<html lang=\"en\" data-theme=\"$theme\">
+<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>$title</title>
+<link rel=\"preload\" href=\"/static/figtree.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>
+<link rel=\"stylesheet\" href=\"/static/reader.css?v=$version\"><script src=\"/static/reader.js?v=$version\" defer></script></head>
+<body>$content</body></html>"
+}
+
+/// The address of a list.
+pub fn address(place: reader.library.Place) -> str {
+    match place {
+        .Everything => "/all"
+        .Folder { id } => "/folder/$id"
+        .Feed { id } => "/feed/$id"
+    }
+}
+
+/// The part of an address that keeps the filter.
+priv fn filter(show: reader.library.Show) -> str {
+    match show {
+        .Unread => ""
+        .Starred => "?show=starred"
+        .All => "?show=all"
+    }
+}
+
+priv fn place_url(f: Frame, place: reader.library.Place) -> str { "${address(place)}${filter(f.view.show)}" }
+
+priv fn article_url(f: Frame, id: i64) -> str { "${address(f.view.place)}/article/$id${filter(f.view.show)}" }
+
+priv fn heading(f: Frame) -> str {
+    match f.view.place {
+        .Everything => "All items"
+        .Folder { id } => {
+            for d in f.folders { if d.id == id { return d.name.clone() } }
+            "Folder"
+        }
+        .Feed { id } => {
+            for s in f.shelves { if s.feed_id == id { return s.feed.clone() } }
+            "Feed"
+        }
+    }
+}
+
+priv fn unread_in(f: Frame, place: reader.library.Place) -> i64 {
+    let n: i64 = 0
+    for s in f.shelves {
+        let inside = match place {
+            .Everything => true
+            .Folder { id } => s.folder_id == id
+            .Feed { id } => s.feed_id == id
+        }
+        if inside { n += s.unread }
+    }
+    n
+}
+
+pub fn feeds_pane(f: Frame) -> html.Html {
+    let updated: i64 = 0
+    for s in f.shelves { updated = std.num.max<i64>(updated, s.updated_at) }
+    let when = if updated > 0 { html"<small>Updated ${time(updated)}</small>" } else { html"" }
+    let rows: Vec<html.Html> = [row(f, .Everything, "All items", "place", html"")]
+    let folder: i64 = 0
+    for s in f.shelves {
+        if s.folder_id != folder {
+            folder = s.folder_id
+            if folder > 0 { rows.push(row(f, .Folder { id: folder }, s.folder, "place folder", html"")) }
+        }
+        let bad = if s.errors > 0 { html"<span class=\"warn\" role=\"img\" aria-label=\"This feed has a problem\" title=\"This feed has a problem\">${icon(WARNING)}</span>" } else { html"" }
+        rows.push(row(f, .Feed { id: s.feed_id }, s.feed, if folder == 0 { "place loose" } else { "place" }, bad))
+    }
+    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div></div><div class=\"places\">$rows</div>"
+}
+
+priv fn row(f: Frame, place: reader.library.Place, name: str, class: str, extra: html.Html) -> html.Html {
+    let n = unread_in(f, place)
+    let count = if n > 0 { html"<span class=\"count\">$n</span>" } else { html"" }
+    let here = if address(place) == address(f.view.place) { html.attr("aria-current", "page") } else { html.Attr.raw_trusted("data-place", "") }
+    let mark = match place {
+        .Feed { id } => badge(id, name)
+        _ => html""
+    }
+    html"<a class=\"$class\" href=\"${place_url(f, place)}\" $here>$mark<span class=\"name\">$name</span>$extra$count</a>"
+}
+
+priv fn badge(feed_id: i64, name: str) -> html.Html { html"<span class=\"badge tint${feed_id % 7}\" aria-hidden=\"true\">${letter(name)}</span>" }
+
+/// The first letter of a feed's name. A feed without a name is called by its address, where the site's name counts.
+priv fn letter(name: str) -> str {
+    let plain = name.trim().replace("https://", "").replace("http://", "").replace("www.", "")
+    if plain.is_empty() { return "?" }
+    std.text.upper(plain[0..std.text.decode_char(plain, 0).len])
+}
+
+pub fn list_pane(f: Frame, lines: [reader.library.Line]) -> html.Html {
+    let tabs = html.each([("Starred", reader.library.Show.Starred), ("Unread", .Unread), ("All", .All)], { t =>
+        let url = "${address(f.view.place)}${filter(t.1)}"
+        let here = if filter(t.1) == filter(f.view.show) { html.attr("aria-current", "true") } else { html.attr("data-tab", "") }
+        html"<a href=\"$url\" $here>${t.0}</a>"
+    })
+    html"<header class=\"bar\">${icon_link("Show feeds", "menu", "${address(f.view.place)}?pane=feeds", icon(MENU))}<div class=\"grow\"><h1>${heading(f)}</h1><small>${unread_in(f, f.view.place)} unread</small></div></header>
+<nav class=\"tabs\" aria-label=\"Show\">$tabs</nav>
+<div class=\"lines\">${if lines.is_empty() { empty(f) } else { more(f, lines) }}</div>"
+}
+
+priv fn empty(f: Frame) -> html.Html {
+    let text = if f.shelves.is_empty() {
+        "You have no feeds yet."
+    } else {
+        match f.view.show {
+            .Unread => "Nothing here. Switch to All to see older articles."
+            .Starred => "You have not starred anything here."
+            .All => "There are no articles yet."
+        }
+    }
+    html"<p class=\"hint\">$text</p>"
+}
+
+/// Lines of the list, and a link to the next ones.
+pub fn more(f: Frame, lines: [reader.library.Line]) -> html.Html {
+    let shown = lines[0..std.num.min<u64>(lines.len(), reader.library.PAGE)]
+    let rest = if lines.len() > shown.len() {
+        let last = shown[shown.len() - 1]
+        let start = if f.view.show is .Unread { "?" } else { "&" }
+        html"<a class=\"more\" href=\"${place_url(f, f.view.place)}${start}after=${last.published}.${last.id}\">More articles</a>"
+    } else { html"" }
+    html"${html.each(shown, { l => line(f, l) })}$rest"
+}
+
+priv fn line(f: Frame, l: reader.library.Line) -> html.Html {
+    let picture = if l.image.starts_with("https://") { html"<img src=\"${l.image}\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\" width=\"76\" height=\"76\">" } else { html"" }
+    let class = if l.unread == 1 { "line unread" } else { "line" }
+    let url = article_url(f, l.id)
+    let inside = html"<span class=\"grow\"><span class=\"from\"><i class=\"dot\" role=\"img\" aria-label=\"Unread\"></i>${l.feed}, ${time(l.published)}</span><span class=\"title\">${name_of(l.title, l.snippet)}</span><small>${l.minutes} min read</small></span>$picture"
+    if l.id == f.opened { html"<a class=\"$class\" id=\"a${l.id}\" aria-current=\"true\" href=\"$url\">$inside</a>" } else { html"<a class=\"$class\" id=\"a${l.id}\" href=\"$url\">$inside</a>" }
+}
+
+/// Something readable to click, whatever the feed sent.
+priv fn name_of(title: str, snippet: str) -> str {
+    if !title.trim().is_empty() { return title.clone() }
+    if !snippet.trim().is_empty() { return snippet.clone() }
+    "Untitled"
+}
+
+pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, Option<i64>)) -> html.Html {
+    let previous = match beside.0 {
+        .Some(id) => icon_link("Previous article", "previous", article_url(f, id), icon(LEFT))
+        .None => html"<span class=\"round previous\"></span>"
+    }
+    let next = match beside.1 {
+        .Some(id) => icon_link("Next article", "next", article_url(f, id), icon(RIGHT))
+        .None => html"<span class=\"round next\"></span>"
+    }
+    let original = if web_address(a.link) { html"<a class=\"round open\" href=\"${a.link}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"Open original\" title=\"Open original\">${icon(OUT)}</a>" } else { html"" }
+    let audio = if web_address(a.audio) { html"<p><a href=\"${a.audio}\" target=\"_blank\" rel=\"noopener noreferrer\">Audio file</a></p>" } else { html"" }
+    let author = if a.author.trim().is_empty() { "" } else { ", ${a.author}" }
+    html"<a class=\"up\" href=\"${place_url(f, f.view.place)}\">${icon(BACK)}${heading(f)}</a>
+<article data-id=\"${a.id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span>${a.feed}$author</span></div>
+<h2 tabindex=\"-1\">${name_of(a.title, "")}</h2><div class=\"soft\">${time(a.published)}, ${a.minutes} min read</div>
+<div class=\"text\">${html.Html.raw_trusted(a.html.clone())}</div>$audio</article>
+<div class=\"tools\">$previous$next$original</div>"
+}
+
+priv fn web_address(link: str) -> bool { link.starts_with("https://") || link.starts_with("http://") }
+
+/// In UTC. The script shows it in the reader's own time zone.
+priv fn time(at: i64) -> html.Html {
+    let t = std.time.Timestamp { ns: std.num.max<i64>(0, std.num.min<i64>(at, 9_000_000_000)) * 1_000_000_000 }
+    // Thu, 24 Dec 2026 08:10:00 GMT
+    let long = http.format_date(t)
+    html"<time datetime=\"${std.time.format_rfc3339(t)}\">${long[5..16]}, ${long[17..22]} UTC</time>"
+}

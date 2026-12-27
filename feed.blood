@@ -54,7 +54,7 @@ priv fn finish(d: Draft, url: str) -> Item {
     if published is .None { published = reader.date.parse(d.updated) }
     let minutes = (c.text.split_whitespace().len() + WORDS_PER_MINUTE - 1) / WORDS_PER_MINUTE
     Item {
-        key, other_key: "", link, title, author: plain(d.author), published, snippet: reader.clean.snippet(c.text), image: if c.first_image.is_empty() { reader.clean.secure(reader.clean.web_link(d.image, url)) } else { c.first_image.clone() },
+        key, other_key: "", link, title, author: person(plain(d.author)), published, snippet: reader.clean.snippet(c.text), image: if c.first_image.is_empty() { reader.clean.secure(reader.clean.web_link(d.image, url)) } else { c.first_image.clone() },
         audio: reader.clean.web_link(d.audio, url), minutes: std.num.max(minutes, 1).to_u32(), html: c.html.clone(), text: c.text.clone(),
     }
 }
@@ -63,6 +63,12 @@ priv fn finish(d: Draft, url: str) -> Item {
 priv fn plain(s: str) -> str {
     let text = if s.contains("</") { reader.clean.clean(s, "").text } else { html.decode_entities(s) }
     std.text.join(text.replace("\u{a0}", " ").split_whitespace(), " ")
+}
+
+/// RSS names an author as `mail@example.org (Name)`.
+priv fn person(author: str) -> str {
+    let parts = author.split(" (")
+    if parts.len() == 2 && parts[0].contains("@") && parts[1].len() > 1 && parts[1].ends_with(")") { parts[1][0..parts[1].len() - 1].clone() } else { author.clone() }
 }
 
 /// Some feeds give several articles the same id, or the same link. Those articles are told apart by whatever differs.
@@ -178,6 +184,7 @@ priv fn add_prefixes(mut r: Reader, token: xml.Token, b: [u8]) {
             "http://purl.org/rss/1.0/modules/content/" => "content"
             "http://purl.org/dc/elements/1.1/" => "dc"
             "http://www.w3.org/2005/Atom" => "atom"
+            "http://search.yahoo.com/mrss/" => "media"
             "http://www.w3.org/1999/02/22-rdf-syntax-ns#" => "rdf"
             "http://purl.org/rss/1.0/" => "rss"
             _ => ""
@@ -224,6 +231,10 @@ priv fn start(mut r: Reader, token: xml.Token, b: [u8]) {
     }
     if name == "enclosure" && kind.starts_with("audio/") { store(mut r, parent, "audio", attr(token, b, "url")) }
     if name == "enclosure" && kind.starts_with("image/") { store(mut r, parent, "image", attr(token, b, "url")) }
+    let medium = attr(token, b, "medium")
+    let pictured = name == "media:thumbnail" || name == "media:content" && (kind.starts_with("image/") || medium == "image" || kind.is_empty() && medium.is_empty())
+    // Inside an article, however deep.
+    if pictured && r.draft is .Some(_) { store(mut r, "item", "image", attr(token, b, "url")) }
     if name == "guid" && attr(token, b, "isPermaLink") == "false" {
         if r.draft is .Some(d) {
             let next = d.clone()
@@ -233,7 +244,7 @@ priv fn start(mut r: Reader, token: xml.Token, b: [u8]) {
     }
     let atom_person = name == "name" && parent == "author"
     let holds_name = name == "author" && r.open[0] == "feed"
-    if (is_top(parent) || atom_person) && !holds_name {
+    if (is_top(parent) || atom_person) && !holds_name && !name.starts_with("media:") {
         r.reading = r.open.len()
         r.field = if atom_person { "author" } else { name }
         r.value = ""

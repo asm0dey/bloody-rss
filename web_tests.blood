@@ -34,15 +34,15 @@ test "only the proxy can sign someone in" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { Web(site(), "v1") } {
-                    assert http.call(.Get, "/settings", "Remote-User: sam\r\n").status == 403
-                    assert http.call(.Get, "/settings", "Remote-User: sam\r\nX-Reader-Proxy: ${SECRET}x\r\n").status == 403
-                    assert http.call(.Get, "/settings", "X-Reader-Proxy: $SECRET\r\n").status == 403
-                    assert http.call(.Get, "/settings", "X-Reader-Proxy: $SECRET\r\nRemote-User: \r\n").status == 403
+                    assert http.call(.Get, "/all", "Remote-User: sam\r\n").status == 403
+                    assert http.call(.Get, "/all", "Remote-User: sam\r\nX-Reader-Proxy: ${SECRET}x\r\n").status == 403
+                    assert http.call(.Get, "/all", "X-Reader-Proxy: $SECRET\r\n").status == 403
+                    assert http.call(.Get, "/all", "X-Reader-Proxy: $SECRET\r\nRemote-User: \r\n").status == 403
                     assert http.call(.Get, "/nothing").status == 403
                     assert http.call(.Get, "/static/reader.css").status == 403
                     assert count("SELECT count(*) AS n FROM users")? == 0
-                    assert http.call(.Get, "/settings", signed("sam")).status == 200
-                    assert http.call(.Get, "/settings", signed("sam")).status == 200
+                    assert http.call(.Get, "/all", signed("sam")).status == 200
+                    assert http.call(.Get, "/all", signed("sam")).status == 200
                     assert count("SELECT count(*) AS n FROM users")? == 1
                     assert http.call(.Get, "/nothing", signed("sam")).status == 404
                 }
@@ -66,7 +66,7 @@ test "every page has the safety headers" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { Web(site(), "v1") } {
-                    for r in [http.call(.Get, "/settings", signed("sam")), http.call(.Get, "/nothing", signed("sam")), http.call(.Get, "/settings")] {
+                    for r in [http.call(.Get, "/all", signed("sam")), http.call(.Get, "/nothing", signed("sam")), http.call(.Get, "/all")] {
                         assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'; script-src 'self';")
                         assert r.header("Referrer-Policy") == .Some("same-origin")
                         assert r.header("X-Content-Type-Options") == .Some("nosniff")
@@ -112,6 +112,129 @@ test "the health page needs no sign-in" {
                     let broken = http.call(.Get, "/healthz")
                     assert broken.status == 503
                     assert body(broken).contains("\"database\":\"failed\"")
+                }
+            }
+        }
+    }
+}
+
+priv fn entry(id: i64, feed: i64, title: str, link: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES($id, $feed, $id, $link, $title, 'Ann', 1798099800, 'Start of the text', '', '', 2, '', 0, 0, 1)".exec()?
+    let _ = sql"INSERT INTO entry_body(entry_id, html, text) VALUES($id, '<p>Body ' || $id || '</p>', $id)".exec()?
+    let _ = sql"INSERT INTO unread(user_id, entry_id, feed_id, published) SELECT user_id, $id, feed_id, 1798099800 FROM subscriptions WHERE feed_id = $feed".exec()?
+}
+
+/// Ann (1) follows feeds 1 (in folder 1) and 2, Bo (2) follows feed 2.
+priv fn set_up() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo');
+        INSERT INTO feeds(id, url, title, updated_at) VALUES(1, 'https://e.org/1', 'One', 1798099800), (2, 'https://e.org/2', 'Two', 0);
+        INSERT INTO folders(id, user_id, name) VALUES(1, 1, 'Life');
+        INSERT INTO subscriptions(user_id, feed_id, folder_id) VALUES(1, 1, 1), (1, 2, NULL), (2, 2, NULL)")?
+    entry(1, 1, "First", "https://e.org/a")?
+    entry(2, 2, "Second", "https://e.org/b")?
+}
+
+test "lists and articles have their own addresses" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    let home = http.call(.Get, "/", ann)
+                    assert home.status == 303
+                    assert home.header("Location") == .Some("/all")
+                    let all = body(http.call(.Get, "/all", ann))
+                    assert all.contains("First") && all.contains("Second")
+                    assert all.contains("href=\"/all/article/1\"")
+                    let folder = body(http.call(.Get, "/folder/1?show=all", ann))
+                    assert folder.contains("href=\"/folder/1/article/1?show=all\"")
+                    assert !folder.contains("Second")
+                    let article = body(http.call(.Get, "/feed/2/article/2", ann))
+                    assert article.contains("<p>Body 2</p>")
+                    assert article.contains("href=\"https://e.org/b\"")
+                    assert article.contains("<time datetime=\"2026-12-24T08:10:00Z\">24 Dec 2026, 08:10 UTC</time>")
+                }
+            }
+        }
+    }
+}
+
+test "broken addresses never harm the server" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    for path in ["/feed/abc", "/feed/99999999999999999999", "/feed/0", "/feed/-1", "/feed/%ff", "/folder/7", "/feed/1/article/x", "/all/article/99", "/feed/1/article/"] {
+                        assert http.call(.Get, path, ann).status == 404
+                    }
+                    for query in ["after=x", "after=1", "after=1.x", "after=99999999999999999999.1", "show=x", "show=%ff", "%ff", "after=&show=", "&&=", "pane=x"] {
+                        let r = http.call(.Get, "/all?$query", ann)
+                        assert r.status == 200
+                        assert body(r).contains("First")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "one user never sees the pages of another" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let bo = signed("bo")
+                    for path in ["/feed/1", "/folder/1", "/all/article/1", "/feed/2/article/1"] {
+                        let r = http.call(.Get, path, bo)
+                        assert r.status == 404
+                        assert !body(r).contains("First")
+                    }
+                    assert !body(http.call(.Get, "/all?show=all", bo)).contains("First")
+                }
+            }
+        }
+    }
+}
+
+test "a pane comes alone when the script asks for it" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    for pane in ["feeds", "list", "more", "article"] {
+                        let r = http.call(.Get, "/all/article/1", "${ann}X-Pane: $pane\r\n")
+                        assert r.status == 200
+                        assert !body(r).contains("<html")
+                        assert body(r).contains("Body 1") == (pane == "article")
+                        assert body(r).contains("Second") == (pane == "list" || pane == "more")
+                    }
+                    assert body(http.call(.Get, "/all", "${ann}X-Pane: nonsense\r\n")).contains("<html")
+                }
+            }
+        }
+    }
+}
+
+test "a page of fifty articles is small" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    for i in 100i64..160 { entry(i, 1, "A title that is about as long as most titles are, number $i", "https://e.org/$i")? }
+                    let first = body(http.call(.Get, "/feed/1", signed("ann")))
+                    assert first.len() < 100_000
+                    assert first.contains("number 159") && first.contains("number 110") && !first.contains("number 109")
+                    assert first.contains("href=\"/feed/1?after=1798099800.110\"")
+                    let second = body(http.call(.Get, "/feed/1?after=1798099800.110", signed("ann")))
+                    assert second.contains("number 109") && second.contains("First") && !second.contains("number 110")
+                    assert !second.contains("after=")
                 }
             }
         }

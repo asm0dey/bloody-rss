@@ -17,7 +17,7 @@ pub struct View { place: Place, show: Show, oldest_first: bool }
 pub struct Cursor { published: i64, id: i64 }
 
 @derive(sql.Row)
-pub struct Line { id: i64, feed_id: i64, feed: str, title: str, snippet: str, published: i64, minutes: i64, unread: i64, starred: i64 }
+pub struct Line { id: i64, feed_id: i64, feed: str, title: str, snippet: str, image: str, published: i64, minutes: i64, unread: i64, starred: i64 }
 
 /// One subscription. Without a folder, `folder_id` is 0.
 @derive(sql.Row)
@@ -93,7 +93,7 @@ priv fn ids(user: i64, view: View, after: Option<Cursor>, rising: bool, limit: i
 priv fn lines(user: i64, ids: sql.Query, rising: bool) -> Vec<Line> needs { sql.Db } fails { sql.Error } {
     let order = if rising { sql"e.published, e.id" } else { sql"e.published DESC, e.id DESC" }
     sql"WITH p AS MATERIALIZED ($ids)
-        SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, e.title, e.snippet, e.published, e.minutes,
+        SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, e.title, e.snippet, e.image, e.published, e.minutes,
           EXISTS(SELECT 1 FROM unread u WHERE u.user_id = $user AND u.entry_id = e.id) AS unread, EXISTS(SELECT 1 FROM starred x WHERE x.user_id = $user AND x.entry_id = e.id) AS starred
         FROM p JOIN entries e ON e.id = p.id JOIN feeds f ON f.id = e.feed_id LEFT JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id
         ORDER BY $order".query_as<Line>()?

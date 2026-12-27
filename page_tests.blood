@@ -1,0 +1,84 @@
+namespace reader.page
+
+priv fn user() -> reader.account.User { reader.account.User { id: 1, name: "ann", display_name: "", admin: false, preferences: reader.account.Preferences {} } }
+
+priv fn shelf(id: i64, name: str, folder: str) -> reader.library.Shelf {
+    reader.library.Shelf { feed_id: id, feed: name.clone(), url: "https://e.org/$id", folder_id: if folder.is_empty() { 0 } else { 1 }, folder: folder.clone(), unread: 2, errors: 0, last_error: "", next_check: 0, updated_at: 0 }
+}
+
+priv fn frame(shelves: Vec<reader.library.Shelf>) -> Frame {
+    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, version: "v1" }
+}
+
+priv fn a_line(title: str) -> reader.library.Line {
+    reader.library.Line { id: 1, feed_id: 1, feed: title.clone(), title: title.clone(), snippet: "Start of the text", image: "", published: 0, minutes: 2, unread: 1, starred: 0 }
+}
+
+priv fn an_article(title: str, link: str) -> reader.library.Article {
+    reader.library.Article { id: 1, feed_id: 1, feed: title.clone(), title: title.clone(), author: title.clone(), link: link.clone(), audio: link.clone(), published: 0, minutes: 2, html: "<p>x</p>", unread: 1, starred: 0 }
+}
+
+const BAD: str = "<script>alert(1)</script>\"'><img src=x>"
+
+test "hostile names stay text" {
+    let f = frame([shelf(1, BAD, BAD)])
+    let page = whole(f, [a_line(BAD)], .Some(an_article(BAD, "javascript:alert(1)")), (.None, .None)).as_str()
+    assert !page.contains("<script>alert")
+    assert !page.contains("<img src=x")
+    assert !page.contains("javascript:")
+    assert !page.contains("Open original")
+    assert page.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+}
+
+test "links to the article are only web addresses" {
+    let f = frame([shelf(1, "One", "")])
+    for bad in ["", "javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x", "/settings", "//e.org", "mailto:a@b.c"] {
+        assert !article_pane(f, an_article("T", bad), (.None, .None)).as_str().contains("Open original")
+    }
+    assert article_pane(f, an_article("T", "https://e.org/?a=1&b=2"), (.None, .None)).as_str().contains("href=\"https://e.org/?a=1&amp;b=2\"")
+}
+
+test "an article without a title still has something to click" {
+    let f = frame([shelf(1, "One", "")])
+    assert list_pane(f, [a_line("")]).as_str().contains("Start of the text")
+    let bare = a_line(" ")
+    bare.snippet = ""
+    assert list_pane(f, [bare]).as_str().contains("Untitled")
+    assert article_pane(f, an_article("", ""), (.None, .None)).as_str().contains("Untitled")
+}
+
+test "empty lists say what to do" {
+    assert list_pane(frame([]), []).as_str().contains("You have no feeds yet.")
+    assert list_pane(frame([shelf(1, "One", "")]), []).as_str().contains("Nothing here. Switch to All to see older articles.")
+    let f = frame([shelf(1, "One", "")])
+    f.view.show = .All
+    assert list_pane(f, []).as_str().contains("There are no articles yet.")
+    f.view.show = .Starred
+    assert list_pane(f, []).as_str().contains("You have not starred anything here.")
+}
+
+test "counts and folders" {
+    let f = frame([shelf(1, "One", "Life"), shelf(2, "Two", "Life"), shelf(3, "Three", "")])
+    let feeds = feeds_pane(f).as_str().to_owned()
+    assert feeds.contains("href=\"/folder/1\"")
+    assert feeds.split("Life").len() == 2
+    assert feeds.contains(">6<") && feeds.contains(">4<")
+    assert list_pane(f, []).as_str().contains("6 unread")
+}
+
+test "the first letter of any name" {
+    assert letter("one") == "O"
+    assert letter("Ёлка") == "Ё"
+    assert letter("🦆 ducks") == "🦆"
+    assert letter("") == "?"
+    assert letter("https://www.e.org/feed") == "E"
+}
+
+test "the open article and unread ones are marked in the list" {
+    let f = frame([shelf(1, "One", "")])
+    assert !list_pane(f, [a_line("T")]).as_str().contains("class=\"line unread\" id=\"a1\" aria-current")
+    f.opened = 1
+    let html = list_pane(f, [a_line("T")]).as_str().to_owned()
+    assert html.contains("class=\"line unread\" id=\"a1\" aria-current=\"true\"")
+    assert html.contains("aria-label=\"Unread\"")
+}
