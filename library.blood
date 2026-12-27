@@ -190,13 +190,14 @@ pub fn set_read(user: i64, ids: Vec<i64>, read: bool) -> bool needs { sql.Db } f
     true
 }
 
-/// False if the article cannot get a star, because it is gone or its feed is not followed.
-pub fn set_starred(user: i64, id: i64, starred: bool) -> bool needs { sql.Db } fails { sql.Error } {
+/// False if none of the articles can get a star, because they are gone or their feeds are not followed.
+pub fn set_starred(user: i64, ids: Vec<i64>, starred: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    let list = std.json.encode(ids)
     if starred {
-        let _ = sql"INSERT OR IGNORE INTO starred(user_id, entry_id, published) SELECT $user, e.id, e.published FROM entries e JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id WHERE e.id = $id".exec()?
-        return sql"SELECT count(*) AS n FROM starred WHERE user_id = $user AND entry_id = $id".query_one<Number>()?.n > 0
+        let _ = sql"INSERT OR IGNORE INTO starred(user_id, entry_id, published) SELECT $user, e.id, e.published FROM json_each($list) j JOIN entries e ON e.id = j.value JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id".exec()?
+        return sql"SELECT count(*) AS n FROM json_each($list) j JOIN starred x ON x.user_id = $user AND x.entry_id = j.value".query_one<Number>()?.n > 0
     }
-    let _ = sql"DELETE FROM starred WHERE user_id = $user AND entry_id = $id".exec()?
+    let _ = sql"DELETE FROM starred WHERE user_id = $user AND entry_id IN (SELECT value FROM json_each($list))".exec()?
     true
 }
 

@@ -207,7 +207,7 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             let entry = number(.Some(field(form, "id")))
             let .Some(on) = on else { return .Unclear }
             if entry == 0 { return .Unclear }
-            if !reader.library.set_starred(user.id, entry, on)? { return .Gone }
+            if !reader.library.set_starred(user.id, [entry], on)? { return .Gone }
         }
         READ_ALL => {
             let upto = number(.Some(field(form, "upto")))

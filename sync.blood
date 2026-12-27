@@ -7,6 +7,7 @@ const SUBSCRIPTIONS: u32 = 3
 const TAGS: u32 = 4
 const IDS: u32 = 5
 const CONTENTS: u32 = 6
+const EDIT_TAG: u32 = 7
 
 const LABEL: str = "user/-/label/"
 const STATE: str = "user/-/state/com.google/"
@@ -76,6 +77,7 @@ pub layer Sync(settings: reader.serve.Settings): http.App needs { sql.Db, std.sy
         b.add(.Get, "/reader/api/0/tag/list", TAGS)?
         b.add(.Get, "/reader/api/0/stream/items/ids", IDS)?
         b.add(.Post, "/reader/api/0/stream/items/contents", CONTENTS)?
+        b.add(.Post, "/reader/api/0/edit-tag", EDIT_TAG)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -103,6 +105,7 @@ priv fn answer(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock
         SUBSCRIPTIONS => http.Response.json(200, Subscriptions { subscriptions: reader.library.shelves(user.id)?.map({ s => subscription(s) }) })
         IDS => item_ids(user.id, http.Form.parse(std.text.from_utf8_lossy(req.query())))?
         CONTENTS => contents(user.id, all(form, "i"))?
+        EDIT_TAG => edit_tag(user.id, form)?
         _ => http.Response.json(200, Tags { tags: reader.library.folders(user.id)?.map({ d => Tag { id: "$LABEL${d.name}", kind: "folder" } }) })
     }
 }
@@ -174,12 +177,35 @@ priv fn item_ids(user: i64, query: [(str, str)]) -> http.Response needs { sql.Db
     http.Response.json(200, ItemRefs { item_refs: ids.map({ id => ItemRef { id: "$id" } }), continuation })
 }
 
+priv fn item_numbers(names: Vec<str>) -> Vec<i64> {
+    let ids: Vec<i64> = []
+    for n in names { if item_id(n) is .Some(id) { ids.push(id) } }
+    ids
+}
+
+priv fn known(tag: str) -> bool { tag == "read" || tag == "starred" }
+
+priv fn ok() -> http.Response { http.Response.text(200, "OK") }
+
+/// A phone that was offline can send articles that are gone. They are skipped, so that it does not send them again for ever.
+priv fn edit_tag(user: i64, form: [(str, str)]) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let names = all(form, "i")
+    let add = all(form, "a").map({ a => after(a, "state") ?? "" })
+    let remove = all(form, "r").map({ r => after(r, "state") ?? "" })
+    if names.is_empty() || add.is_empty() && remove.is_empty() { return bad("Nothing to change") }
+    if add.any({ t => !known(t) }) || remove.any({ t => !known(t) }) { return bad("Unknown tag") }
+    let ids = item_numbers(names)
+    for (tags, on) in [(add, true), (remove, false)] {
+        if tags.contains("read") { let _ = reader.library.set_read(user, ids, on)? }
+        if tags.contains("starred") { let _ = reader.library.set_starred(user, ids, on)? }
+    }
+    ok()
+}
+
 /// Articles that are gone or not the user's are left out.
 priv fn contents(user: i64, names: Vec<str>) -> http.Response needs { sql.Db } fails { sql.Error } {
     if names.len() > MOST_CONTENTS { return bad("At most $MOST_CONTENTS articles at once") }
-    let ids: Vec<i64> = []
-    for n in names { if item_id(n) is .Some(id) { ids.push(id) } }
-    http.Response.json(200, Items { items: reader.library.contents(user, ids)?.map({ c => item(c) }) })
+    http.Response.json(200, Items { items: reader.library.contents(user, item_numbers(names))?.map({ c => item(c) }) })
 }
 
 priv fn item(c: reader.library.Content) -> Item {

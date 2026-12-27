@@ -206,3 +206,41 @@ test "the contents of articles" {
         }
     }
 }
+
+priv fn send(who: str, path: str, form: str) -> u16 needs { http.App, std.sys.Clock } { http.call(.Post, "$API/$path", who, form).status }
+
+test "read marks and stars" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let (ann, bo) = set_up()?
+            articles()?
+            let state = "user/-/state/com.google"
+            let long = "tag:google.com,2005:reader/item/000000000000000"
+            let unread = "s=$state/reading-list&xt=$state/read"
+            let starred = "s=$state/starred"
+            assert body(http.call(.Post, "$API/edit-tag", ann, "i=${long}1&a=$state/read&T=reader")) == "OK"
+            assert ids(ann, unread) == "5 4 3"
+            // A phone that was away for long also sends articles that are gone, never were, or belong to a feed that was left.
+            for time in ["first", "again"] {
+                assert send(ann, "edit-tag", "i=${long}3&i=${long}4&i=${long}9&i=6&i=x&i=&a=$state/read") == 200
+                assert ids(ann, unread) == "5" && ids(bo, unread) == "6"
+            }
+            assert send(ann, "edit-tag", "i=1&i=2&i=6&i=99&r=$state/read") == 200
+            assert ids(ann, unread) == "5 2 1" && ids(bo, unread) == "6"
+            assert send(ann, "edit-tag", "i=1&i=5&i=6&i=99&a=$state/starred") == 200
+            assert ids(ann, starred) == "5 3 1" && ids(bo, starred) == "6"
+            assert send(ann, "edit-tag", "i=1&i=3&i=6&r=$state/starred") == 200
+            assert ids(ann, starred) == "5" && ids(bo, starred) == "6"
+            assert send(ann, "edit-tag", "i=2&a=$state/read&a=$state/starred") == 200
+            assert ids(ann, unread) == "5 1" && ids(ann, starred) == "5 2"
+            assert send(ann, "edit-tag", "i=2&a=$state/read&r=$state/starred") == 200
+            assert ids(ann, starred) == "5"
+            for wrong in ["a=$state/read", "i=5", "i=5&a=user/-/label/Later", "i=5&a=$state/read&r=user/-/label/x", "i=5&a=x", "i=5&a="] { assert send(ann, "edit-tag", wrong) == 400 }
+            assert ids(ann, unread) == "5 1"
+            let many = ""
+            for n in 1..1_001 { many.push("i=$n&") }
+            assert send(ann, "edit-tag", "${many}a=$state/read") == 200
+            assert ids(ann, unread) == ""
+        }
+    }
+}
