@@ -1,0 +1,5 @@
+namespace reader
+
+test "usage names every command" {
+    assert usage() == "usage: reader serve | work | parse\n"
+}

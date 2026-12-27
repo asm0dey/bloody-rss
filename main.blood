@@ -1,0 +1,8 @@
+namespace reader
+
+pub fn usage() -> str { "usage: reader serve | work | parse\n" }
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(usage().trim())
+    2
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "docker:pinDigests"],
+  "vulnerabilityAlerts": { "enabled": true },
+  "packageRules": [
+    {
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "all non-major"
+    },
+    {
+      "description": "The custom manager below updates both Blood pins together",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["github:anomalyco/blood"],
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^mise\\.toml$/", "/^package\\.blood$/"],
+      "matchStrings": [
+        "\"github:anomalyco/blood\" = \"(?<currentValue>[^\"]+)\"",
+        "toolchain: \"(?<currentValue>[^\"]+)\""
+      ],
+      "depNameTemplate": "anomalyco/blood",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    }
+  ]
+}

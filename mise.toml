@@ -1,2 +1,11 @@
 [tools]
 "github:anomalyco/blood" = "0.0.24"
+
+[tasks.check]
+run = "blood check && blood lint"
+
+[tasks.test]
+run = "blood test"
+
+[tasks.build]
+run = "mkdir -p build && blood build reader.main --release -o build/reader"
