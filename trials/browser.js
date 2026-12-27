@@ -253,6 +253,55 @@ async (first) => {
     check('it is revoked', await page.locator('.app').count() === before)
   })
 
+  await part('files of feeds', async () => {
+    await page.goto(B + '/settings/import')
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('text=Download my feeds')])
+    const text = await (await download.createReadStream()).toArray().then((x) => Buffer.concat(x).toString())
+    check('the download has the feeds', download.suggestedFilename() === 'feeds.opml' && text.includes('birds.xml') && text.includes('text="Animals"'), text.slice(0, 400))
+    const send = async (content) => {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('text=Upload OPML file')])
+      await Promise.all([page.waitForEvent('load'), chooser.setFiles({ name: 'f.opml', mimeType: 'text/xml', buffer: Buffer.from(content) })])
+    }
+    await send(text)
+    check('known feeds stay', (await page.textContent('#opml [role=status]')).includes('You already follow'), await page.textContent('#opml'))
+    quiet = false
+    await send('hello')
+    check('another file is refused', (await page.textContent('#opml [role=alert]')) === 'This is not an OPML file.')
+    await page.goto(B + '/settings/import')
+    quiet = true
+  })
+
+  await part('importing', async () => {
+    const start = async (key) => {
+      await page.fill('#address', 'http://127.0.0.1:8098')
+      await page.fill('#key', key)
+      await page.click('text=Check Miniflux')
+    }
+    await start('wrong')
+    await page.waitForSelector('#import [role=alert]', { timeout: 15000 })
+    check('a wrong key is told', (await page.textContent('#import [role=alert]')) === 'Miniflux does not know this API key.')
+    await start('trialkey')
+    await page.waitForSelector('text=Import the other 3 feeds', { timeout: 15000 })
+    check('the check tells what it found', (await page.textContent('#import p')) === 'Found 5 feeds in 3 folders, and 1,500 articles.', await page.textContent('#import'))
+    await page.click('text=Import the other 3 feeds')
+    await page.evaluate(() => { window.same = true })
+    await until(() => document.querySelector('#import progress')?.value > 0, undefined, { timeout: 15000 })
+    await page.focus('text=Stop import')
+    await page.waitForTimeout(2500)
+    check('the button keeps the focus', (await page.evaluate(() => document.activeElement.textContent)) === 'Stop import')
+    await page.waitForSelector('text=Import finished', { timeout: 30000 })
+    check('the page was never loaded again', await page.evaluate(() => window.same))
+    check('everything is counted', (await page.textContent('#import .top .soft')) === '902', await page.textContent('#import'))
+    await page.goto(B + '/settings/feeds')
+    check('the feeds are followed', await page.locator('.feed', { hasText: '/m' }).count() === 3)
+    for (const row of ['m1.xml', 'm2.xml', 'm3.xml']) {
+      const feed = page.locator('.feed', { hasText: row })
+      await feed.locator('summary', { hasText: 'Unsubscribe' }).click()
+      await feed.locator('button:has-text("Unsubscribe")').click()
+      await page.waitForLoadState()
+    }
+  })
+
   check('no errors in the console', noise.length === 0, noise)
   await context.close()
 

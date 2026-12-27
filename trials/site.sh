@@ -1,5 +1,5 @@
 #!/bin/bash
-# Starts a feed server on port 8099 and a reader on ports 8080 and 8081 with a new database, for trials/browser.js and
+# Starts a feed server on port 8099, a stand-in for Miniflux on port 8098 and a reader on ports 8080 and 8081 with a new database, for trials/browser.js and
 # trials/capy/run.sh. Phone apps sign in as dev with the app password "trialtrialtrialtrial".
 # Stop it with Ctrl+C.
 cd "$(dirname "$0")/.." || exit 1
@@ -23,8 +23,9 @@ open("build/browser/feeds/index.html", "w").write(
     '<!doctype html><title>Bikes</title><link rel="alternate" type="application/rss+xml" href="/bikes.xml">')
 P
 python3 -I -m http.server 8099 --bind 127.0.0.1 --directory build/browser/feeds 2> /dev/null & feeds=$!
+python3 -I trials/miniflux.py & miniflux=$!
 READER_DEV_USER=dev READER_URL=http://localhost:8080 READER_DATA=build/browser READER_PRIVATE_HOSTS=127.0.0.1 build/reader serve & reader=$!
-trap 'kill $feeds $reader 2> /dev/null' EXIT INT TERM
+trap 'kill $feeds $miniflux $reader 2> /dev/null' EXIT INT TERM
 until curl -sf -m 1 -o /dev/null localhost:8080/healthz; do sleep 0.2; done
 post() { curl -s -m 5 -o /dev/null -H 'Origin: http://localhost:8080' "$@"; }
 post -d url=http://127.0.0.1:8099/birds.xml -d folder=new -d new_folder=Animals localhost:8080/subscribe

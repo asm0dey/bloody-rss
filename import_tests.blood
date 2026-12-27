@@ -82,7 +82,7 @@ test "everything arrives, and a second time nothing changes" {
         click("running")?
         provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
             for _ in 0..2 {
-                assert bring_all()? == "done 4 3 255 255 "
+                assert bring_all()? == "done 4 2 255 255 "
                 assert all()? == RESULT
             }
             let .Some(i) = latest(1)?.0 else {
@@ -103,11 +103,11 @@ test "everything arrives, and a second time nothing changes" {
 test "a check changes nothing until the user agrees" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
-            assert bring_all()? == "stopped 4 3 256 0 This check is too old. Enter the API key again."
+            assert bring_all()? == "stopped 4 2 256 0 This check is too old. Enter the API key again."
             assert text("SELECT (SELECT count(*) FROM feeds) || (SELECT count(*) FROM folders) || (SELECT count(*) FROM entries) AS t")? == "000"
         }
         click("stopped")?
-        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } { assert bring_all()? == "stopped 4 3 256 0 " }
+        provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } { assert bring_all()? == "stopped 4 2 256 0 " }
     }
 }
 
@@ -116,13 +116,13 @@ test "an import that was stopped goes on as if nothing had happened" {
         click("running")?
         click("stopping")?
         provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
-            assert bring_all()? == "stopped 4 3 255 200 "
+            assert bring_all()? == "stopped 4 2 255 200 "
             // Its articles are there, and the feed is not, so that nothing looks finished.
             assert text("SELECT (SELECT count(*) FROM entries) || ' ' || (SELECT count(*) FROM subscriptions) AS t")? == "200 0"
         }
         sql.exec_script("DROP TRIGGER click_stopping")?
         provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
-            assert bring_all()? == "done 4 3 255 255 "
+            assert bring_all()? == "done 4 2 255 255 "
             assert all()? == RESULT
         }
     }
@@ -132,11 +132,11 @@ test "a feed that fails is named and the others come" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         click("running")?
         provide { std.sys.Dns.Memory, Miniflux("1"), Later, Hand } {
-            assert bring_all()? == "done 4 3 255 5 "
+            assert bring_all()? == "done 4 2 255 5 "
             assert left(text("SELECT problems AS t FROM imports")?) == [Left { title: "Birds", url: "https://a.test/f", why: "The site has a problem (502)." }]
             assert text("SELECT count(*) || '' AS t FROM subscriptions")? == "2"
         }
-        provide { std.sys.Dns.Memory, Miniflux("all"), Later, Hand } { assert bring_all()? == "failed 4 3 255 0 The site has a problem (502)." }
+        provide { std.sys.Dns.Memory, Miniflux("all"), Later, Hand } { assert bring_all()? == "failed 4 2 255 0 The site has a problem (502)." }
     }
 }
 

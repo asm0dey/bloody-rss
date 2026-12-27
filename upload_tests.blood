@@ -1,0 +1,29 @@
+namespace reader.upload
+
+const TYPE: str = "multipart/form-data; boundary=XX"
+
+priv fn got(kind: str, body: str) -> str {
+    let bytes = std.bytes.of_str(body)
+    if file(kind, bytes) is .Some(f) { "<${std.text.from_utf8_lossy(f)}>" } else { "none" }
+}
+
+test "the file of a form" {
+    let body = "--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.opml\"\r\nContent-Type: text/xml\r\n\r\n<opml>\r\n--X\r\n</opml>\r\n--XX--\r\n"
+    assert got(TYPE, body) == "<<opml>\r\n--X\r\n</opml>>"
+    assert got("Multipart/Form-Data; charset=x; Boundary=\"XX\"", body) == "<<opml>\r\n--X\r\n</opml>>"
+    // Behind another field.
+    assert got(TYPE, "--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n${body}") == "<<opml>\r\n--X\r\n</opml>>"
+    // Nothing chosen.
+    assert got(TYPE, "--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\"\r\n\r\n\r\n--XX--\r\n") == "<>"
+}
+
+test "other bodies hold no file" {
+    let body = "--XX\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nabc\r\n--XX--"
+    assert got("application/x-www-form-urlencoded", body) == "none"
+    assert got("multipart/form-data", body) == "none"
+    assert got("multipart/form-data; boundary=", body) == "none"
+    assert got("multipart/form-data; boundary=YY", body) == "none"
+    // Every broken off form.
+    for n in 0u64..body.len() - 7 { assert got(TYPE, std.text.from_utf8_lossy(std.bytes.of_str(body)[0..n])) == "none" }
+    assert got(TYPE, "--XX\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nabc\r\n--XX--") == "none"
+}

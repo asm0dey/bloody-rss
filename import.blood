@@ -85,7 +85,7 @@ pub fn run(id: i64, source: reader.miniflux.Source, settings: reader.work.Settin
     let folders: Set<str> = Set.new()
     let skipped: Vec<Left> = []
     for f in feeds {
-        folders.insert(f.folder.clone())
+        if !f.folder.is_empty() { folders.insert(f.folder.clone()) }
         if !f.obstacle.is_empty() { skipped.push(Left { title: f.title.clone(), url: f.url.clone(), why: f.obstacle.clone() }) }
     }
     let _ = sql"UPDATE imports SET state = 'review', feeds = ${feeds.len().to_i64()}, folders = ${folders.len().to_i64()}, skipped = ${std.json.encode(skipped)}, total = $total WHERE id = $id AND state = 'checking'".exec()?

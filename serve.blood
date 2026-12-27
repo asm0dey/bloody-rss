@@ -105,7 +105,7 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.
                     let find = fork { keep(settings.work.program, "find", stop) }
                     let phones = fork { keep(settings.work.program, "sync", stop) }
                     let import = fork { imports(settings.work, wishes, stop) }
-                    provide { reader.import.Desk.Open(sink), reader.web.Web(settings, version) } {
+                    provide { reader.import.Desk.Open(sink), reader.child.Runner.Live, reader.web.Web(settings, version) } {
                         let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
                         served = ended is .Some(_)
                     }

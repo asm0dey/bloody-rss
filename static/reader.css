@@ -211,6 +211,32 @@ details[open] .open { display: inline }
 .app details[open] { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
 .apps .pair input { max-width: 360px }
 .apps .edge { min-height: 48px; font-weight: 600 }
+.import, #import { display: flex; flex-direction: column; align-items: flex-start; gap: 16px }
+.import + .import { border-top: 1px solid var(--line); padding-top: 28px }
+.import p { max-width: 640px; margin: 0; overflow-wrap: anywhere }
+.import h2 + p { margin-top: 6px }
+.import strong { font-weight: 600 }
+#import, #import > *, .notice { width: 100% }
+.import .field { width: 100%; max-width: 480px }
+.import .field p { margin-top: 6px; font-size: 15px }
+.import .main { min-height: 44px }
+.import .top { gap: 4px 16px }
+.import .soft { font-variant-numeric: tabular-nums }
+progress { appearance: none; display: block; height: 12px; border: 0; border-radius: 6px; background: var(--well); overflow: hidden }
+progress::-webkit-progress-bar { background: var(--well) }
+progress::-webkit-progress-value { background: var(--accent); border-radius: 6px }
+progress::-moz-progress-bar { background: var(--accent); border-radius: 6px }
+.step { min-height: 40px; display: flex; align-items: center; gap: 12px }
+.step i { flex: 0 0 24px; height: 24px; border: 2px solid var(--accent); border-radius: 12px; display: grid; place-items: center; color: transparent }
+.step i svg { width: 16px; height: 16px }
+.step.done i { background: var(--accent); color: var(--on) }
+.step.now .grow { font-weight: 600 }
+.notice { padding: 16px; border-radius: 12px; background: var(--warnbg) }
+.notice strong { display: flex; gap: 10px }
+.notice ul { margin: 8px 0 0; padding: 0 0 0 48px; overflow-wrap: anywhere }
+.upload { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.upload input { height: auto; min-height: 44px; padding: 8px; max-width: 100% }
+.js .upload input { display: none }
 .keys { margin: 14px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 10px 32px }
 .keys div { display: flex; align-items: center; gap: 12px }
 .keys dt { flex: 0 0 84px }

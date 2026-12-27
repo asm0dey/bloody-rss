@@ -1,0 +1,37 @@
+/// The file in a form that a browser sends as `multipart/form-data`.
+namespace reader.upload
+
+/// The content of the field `file`, or `None` if the form has none or is not whole.
+pub fn file(content_type: str, body: [u8]) -> Option<Vec<u8>> {
+    let .Some(boundary) = boundary(content_type) else { return .None }
+    let size = body.len()
+    let line = std.bytes.of_str("--$boundary\r\n")
+    let end = std.bytes.of_str("\r\n--$boundary")
+    let blank = std.bytes.of_str("\r\n\r\n")
+    let at = std.bytes.find(body, 0, size, line)
+    while at < size {
+        let head = at + line.len()
+        let middle = std.bytes.find(body, head, size, blank)
+        if middle == size { return .None }
+        let from = middle + blank.len()
+        // An empty file ends with the blank line's own end.
+        let to = std.bytes.find(body, from, size, end)
+        if to == size { return .None }
+        if std.text.from_utf8_lossy(body[head..middle]).contains("name=\"file\"") { return .Some(body[from..to].to_vec()) }
+        at = std.bytes.find(body, to, size, line)
+    }
+    .None
+}
+
+priv fn boundary(content_type: str) -> Option<str> {
+    let parts = content_type.split(";")
+    if parts[0].trim().ascii_lower_str() != "multipart/form-data" { return .None }
+    for p in parts[1..] {
+        let .Ok(pair) = try p.trim().split_once("=") else { continue }
+        if pair.before.ascii_lower_str() != "boundary" { continue }
+        let value = pair.after.trim_matches("\"")
+        // The standard allows 70 characters.
+        return if value.is_empty() || value.len() > 70 { .None } else { .Some(value.clone()) }
+    }
+    .None
+}

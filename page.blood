@@ -34,6 +34,7 @@ const RIGHT: str = "M5 12h14M13 6l6 6-6 6"
 const BACK: str = "M15 5l-7 7 7 7"
 const OUT: str = "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"
 const MENU: str = "M4 7h16M4 12h16M4 17h10"
+const CHECK: str = "M5 12.5l4.5 4.5L19 7.5"
 const CHECKS: str = "M3 12.5l5 5L17 8M12 16.5l1.5 1.5L22 9"
 const REFRESH: str = "M20 11a8 8 0 0 0-14.5-4L3 9.5M3 4v5.5h5.5M4 13a8 8 0 0 0 14.5 4L21 14.5M21 20v-5.5h-5.5"
 const STAR: str = "M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4 6.4 20.4l1.1-6.3L3 9.7l6.2-.9z"
@@ -465,8 +466,8 @@ priv fn choices(feeds: Vec<reader.find.Found>, folders: Vec<reader.library.Folde
 }
 
 /// The frame around the pages of the settings.
-priv fn settings(shell: Shell, path: str, title: str, side: html.Html, content: html.Html) -> html.Html {
-    let pages: Vec<(str, str)> = [("/settings", "Reading and apps"), ("/settings/feeds", "Feeds and folders")]
+priv fn settings(shell: Shell, path: str, title: str, side: html.Html, content: html.Html, waits: bool = false) -> html.Html {
+    let pages: Vec<(str, str)> = [("/settings", "Reading and apps"), ("/settings/feeds", "Feeds and folders"), ("/settings/import", "Import and export")]
     if shell.user.admin { pages.push(("/settings/people", "People")) }
     let links = html.each(pages, { x =>
         let here = if x.0 == path { html.attr("aria-current", "page") } else { html.attr("data-page", "") }
@@ -474,7 +475,9 @@ priv fn settings(shell: Shell, path: str, title: str, side: html.Html, content: 
     })
     let name = if shell.user.display_name.is_empty() { shell.user.name.clone() } else { shell.user.display_name.clone() }
     let out = if shell.logout_url.is_empty() { html"" } else { html"<a href=\"${shell.logout_url}\">Sign out</a>" }
-    document(shell.user.preferences.theme, shell.version, title, html"", html"<div class=\"settings\"><nav aria-label=\"Settings\"><a class=\"place back\" href=\"/all\">${icon(BACK)}Back to articles</a><strong>Settings</strong>$links<div class=\"who\"><span>Signed in as $name</span>$out</div></nav>
+    // The script loads only the part that changes.
+    let head = if waits { html.Html.raw_trusted("<noscript><meta http-equiv=\"refresh\" content=\"2\"></noscript>") } else { html"" }
+    document(shell.user.preferences.theme, shell.version, title, head, html"<div class=\"settings\"><nav aria-label=\"Settings\"><a class=\"place back\" href=\"/all\">${icon(BACK)}Back to articles</a><strong>Settings</strong>$links<div class=\"who\"><span>Signed in as $name</span>$out</div></nav>
 <main class=\"sheet\"><header class=\"top\"><h1>$title</h1><div class=\"choices\">$side</div></header>$content</main></div>")
 }
 
@@ -586,6 +589,88 @@ pub fn people_page(shell: Shell, people: [reader.account.Person], asked: i64) ->
     }
     settings(shell, "/settings/people", "People", html"", html"<p class=\"soft\">Authelia decides who can sign in. An account appears here on the first visit. Only admins see this page.</p>
 <div class=\"table\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Last visit</th><th scope=\"col\">Feeds</th><th scope=\"col\"><span class=\"hidden\">Actions</span></th></tr></thead><tbody>$rows</tbody></table></div>$question")
+}
+
+/// `own` is the last import of this admin. `again` asks for the form although there is a result. `trouble` and `added` are about an OPML file.
+pub fn import_page(shell: Shell, own: Option<reader.import.Import>, others: bool, again: bool, trouble: str, added: Option<reader.library.Added>) -> html.Html {
+    let waits = if own is .Some(i) { i.state == "checking" || i.state == "running" || i.state == "stopping" } else { false }
+    let miniflux = if !shell.user.admin { html"" } else {
+        let now = if others { html"<p>Another admin is importing at the moment. Try again when that import has ended.</p>" } else { state_of(own, again) }
+        let more = if waits { html.attr("data-again", "") } else { html.attr("data-still", "") }
+        html"<section class=\"import\"><div><h2>From Miniflux</h2><p class=\"soft\">Brings folders, feeds, stars, and read and unread articles. Only admins can do this.</p></div><div id=\"import\" $more>$now</div></section>"
+    }
+    let answer = if added is .Some(a) { added_feeds(a) } else if !trouble.is_empty() { html"<p class=\"problem\" role=\"alert\">$trouble</p>" } else { html"" }
+    settings(shell, "/settings/import", "Import and export", html"", html"$miniflux<section class=\"import\" id=\"opml\"><div><h2>OPML file</h2><p class=\"soft\">Almost every reader can save its feeds and folders as an OPML file. It does not hold articles or stars.</p></div>$answer
+<div class=\"choices\"><form class=\"upload\" method=\"post\" action=\"/import/opml#opml\" enctype=\"multipart/form-data\"><input type=\"file\" name=\"file\" aria-label=\"OPML file\" accept=\".opml,.xml,text/x-opml,text/xml,application/xml\" required><button class=\"edge\">Upload OPML file</button></form><a class=\"edge\" href=\"/feeds.opml\" download>Download my feeds</a></div></section>", waits)
+}
+
+priv fn added_feeds(a: reader.library.Added) -> html.Html {
+    let known = if a.known > 0 { html" You already follow ${some(a.known, "feed")} of this file." } else { html"" }
+    let bad = if a.bad.is_empty() { html"" } else { listed("Reader cannot use the address of ${some(a.bad.len().to_i64(), "feed")}", a.bad) }
+    html"<p role=\"status\"><strong>${some(a.new, "feed")} added.</strong>$known</p>$bad"
+}
+
+/// The part of the page that changes while an import runs.
+priv fn state_of(own: Option<reader.import.Import>, again: bool) -> html.Html {
+    let .Some(i) = own else { return import_form("", "") }
+    let left = reader.import.left(i.skipped)
+    let coming = i.feeds - left.len().to_i64()
+    let skipped = if left.is_empty() { html"" } else {
+        html"${listed("Reader cannot follow ${some(left.len().to_i64(), "feed")} yet", left.map({ x => "${x.title} ${x.why}." }))}<p class=\"soft\">Starred articles of ${if left.len() == 1 { "this feed" } else { "these feeds" }} come too.</p>"
+    }
+    match i.state {
+        "checking" => return html"<p><strong>Checking Miniflux</strong></p>${import_button("stop", i.id, "plain", "Cancel")}"
+        "review" => {
+            let yes = if left.is_empty() { "Import ${some(coming, "feed")}" } else if coming == 0 { "Import starred articles" } else { "Import the other ${some(coming, "feed")}" }
+            return html"<p>Found ${some(i.feeds, "feed")} in ${some(i.folders, "folder")}, and ${some(i.total, "article")}.</p>$skipped<div class=\"choices\">${import_button("start", i.id, "main", yes)}${import_button("stop", i.id, "plain", "Cancel")}</div>"
+        }
+        _ => {}
+    }
+    let open = reader.import.is_open(i.state)
+    // It ended before anything came.
+    if !open && (again || i.state != "done" && i.done == 0) { return import_form(i.address, if again { "" } else { i.why }) }
+    let title = match i.state {
+        "running" => "Importing articles"
+        "stopping" => "Stopping"
+        "done" => "Import finished"
+        "failed" => "Import failed"
+        _ => "Import stopped"
+    }
+    let amount = if i.state == "done" { grouped(i.done) } else { "${grouped(i.done)} of ${grouped(std.num.max(i.total, i.done))}" }
+    let why = if i.why.is_empty() { html"" } else { html"<p class=\"problem\">${i.why}</p>" }
+    let failed = reader.import.left(i.problems)
+    let problems = if failed.is_empty() { html"" } else { listed("${some(failed.len().to_i64(), "feed")} did not come completely", failed.map({ x => "${x.title}: ${x.why}" })) }
+    let lost = if i.lost == 0 { html"" } else { html"<p>${some(i.lost, "article")} could not be read.</p>" }
+    let note = if i.state == "done" { "You can import again at any time. Nothing is added twice." } else if open { "You can leave this page, the import continues. If it stops, start it again: nothing is added twice." } else { "Start it again to go on. Nothing is added twice." }
+    let end = if i.state == "running" { import_button("stop", i.id, "edge", "Stop import") } else if open { html"" } else { html"<div><a class=\"edge\" href=\"/settings/import?again=1\">Import again</a></div>" }
+    let last = if i.state == "done" { html.attr("class", "step done") } else { html.attr("class", "step now") }
+    html"<div class=\"top\"><strong class=\"state\">$title</strong><span class=\"soft\">$amount</span></div><progress aria-label=\"Import progress\" max=\"${std.num.max(i.total, 1)}\" value=\"${if i.state == "done" { std.num.max(i.total, 1) } else { std.num.min(i.done, i.total) }}\"></progress>
+<div><div class=\"step done\"><i>${icon(CHECK)}</i><span class=\"grow\">Folders and feeds</span><span class=\"soft\">${some(coming, "feed")}, ${some(i.folders, "folder")}</span></div><div $last><i>${icon(CHECK)}</i><span class=\"grow\">Articles</span><span class=\"soft\">$amount</span></div></div>$why$lost$problems<p class=\"soft\">$note</p>$skipped$end"
+}
+
+priv fn import_form(address: str, why: str) -> html.Html {
+    let trouble = if why.is_empty() { html"" } else { html"<p class=\"problem\" role=\"alert\">$why</p>" }
+    html"$trouble<form method=\"post\" action=\"/import/check\"><div class=\"field\"><label for=\"address\">Miniflux address</label><input id=\"address\" name=\"address\" inputmode=\"url\" autocapitalize=\"none\" spellcheck=\"false\" placeholder=\"https://\" maxlength=\"2000\" value=\"$address\" required></div>
+<div class=\"field\"><label for=\"key\">API key</label><input id=\"key\" name=\"key\" type=\"password\" autocomplete=\"off\" maxlength=\"2000\" aria-describedby=\"keyhelp\" required><p id=\"keyhelp\" class=\"soft\">In Miniflux: Settings, API Keys. Reader uses it for this import and does not store it.</p></div><div><button class=\"main\">Check Miniflux</button></div></form>"
+}
+
+priv fn import_button(action: str, id: i64, class: str, text: str) -> html.Html { html"<form method=\"post\" action=\"/import/$action\">${hidden("id", "$id")}<button class=\"$class\">$text</button></form>" }
+
+priv fn listed(title: str, lines: [str]) -> html.Html {
+    html"<div class=\"notice\"><strong><span class=\"warn\">${icon(WARNING)}</span>$title</strong><ul>${html.each(lines, { l => html"<li>$l</li>" })}</ul></div>"
+}
+
+/// `1 feed`, `3,057 feeds`.
+priv fn some(n: i64, thing: str) -> str { if n == 1 { "1 $thing" } else { "${grouped(n)} ${thing}s" } }
+
+priv fn grouped(n: i64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0u64..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
 }
 
 /// Folders inside a `<select>`, where the template package takes no pieces of HTML.

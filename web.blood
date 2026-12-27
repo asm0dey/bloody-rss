@@ -13,6 +13,8 @@ const FOLDER: u32 = 11
 const FEED: u32 = 12
 /// Added to the three above for an article in that list.
 const ARTICLE: u32 = 10
+const IMPORT: u32 = 13
+const DOWNLOAD: u32 = 14
 const APPS: u32 = 24
 const ADD: u32 = 25
 const LOOKUP: u32 = 26
@@ -38,6 +40,14 @@ const NEW_APP: u32 = 44
 const REVOKE: u32 = 45
 const FEED_FULL: u32 = 46
 const FULL: u32 = 47
+const CHECK: u32 = 48
+const START: u32 = 49
+const STOP: u32 = 50
+const UPLOAD: u32 = 51
+
+const MAX_FILE: u64 = 1_048_576
+/// Larger ones get a sentence too, up to this size.
+const MAX_FORM: u64 = 10_485_760
 
 /// What became of a form.
 @derive(Copy)
@@ -46,7 +56,7 @@ priv enum Outcome { Done, Unclear, Taken, Gone }
 /// Seconds after which nobody waits for the answer of `reader find` any more.
 const LOOKUP_LATE: i64 = 120
 
-pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, reader.import.Desk, reader.child.Runner, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/healthz", HEALTH)?
         b.add(.Get, "/static/*path", STATIC)?
@@ -82,6 +92,12 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Post, "/star", STAR)?
         b.add(.Post, "/read-all", READ_ALL)?
         b.add(.Post, "/refresh", REFRESH)?
+        b.add(.Get, "/settings/import", IMPORT)?
+        b.add(.Get, "/feeds.opml", DOWNLOAD)?
+        b.add(.Post, "/import/check", CHECK)?
+        b.add(.Post, "/import/start", START)?
+        b.add(.Post, "/import/stop", STOP)?
+        b.add(.Post, "/import/opml", UPLOAD, http.RoutePolicy { max_body: .Some(MAX_FORM) })?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -107,15 +123,28 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
     }
 }
 
-priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.search.Index, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.search.Index, reader.import.Desk, reader.child.Runner, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     if req.route_id == HOME { return go("/all") }
     if req.route_id == APPS { return go("/settings") }
     if req.route_id == ADD { return page(200, reader.page.add(user, version, reader.library.folders(user.id)?, .Empty)) }
     if req.route_id == LOOKUP { return looked(req, user, version)? }
     // Other people do not learn that there is such a page.
-    if (req.route_id == PEOPLE || req.route_id == REMOVE) && !user.admin { return missing(user, version, "There is no page at this address.") }
+    let only_admins = req.route_id == PEOPLE || req.route_id == REMOVE || req.route_id >= CHECK && req.route_id <= STOP
+    if only_admins && !user.admin { return missing(user, version, "There is no page at this address.") }
+    let shell = reader.page.Shell { user: user.clone(), version: version.clone(), logout_url: settings.logout_url.clone() }
+    if req.route_id == IMPORT { return page(200, import_page(req, shell, "", .None)?) }
+    if req.route_id == DOWNLOAD {
+        return http.Response.text(200, reader.opml.write(reader.library.shelves(user.id)?)).with_header("Content-Type", "text/x-opml; charset=utf-8")
+            .with_header("Content-Disposition", "attachment; filename=\"feeds.opml\"").with_header("X-Content-Type-Options", "nosniff").with_header("Cache-Control", "no-store")
+    }
+    if req.route_id == UPLOAD {
+        if foreign(req, settings) { return not_ours() }
+        return match uploaded(req, user, settings)? {
+            .Ok(added) => page(200, import_page(req, shell, "", .Some(added))?)
+            .Err(why) => page(400, import_page(req, shell, why, .None)?)
+        }
+    }
     if req.route_id >= FEEDS && req.route_id <= PEOPLE {
-        let shell = reader.page.Shell { user: user.clone(), version: version.clone(), logout_url: settings.logout_url.clone() }
         return page(200, match req.route_id {
             FEEDS => reader.page.feeds_page(shell, reader.library.shelves(user.id)?, reader.library.folders(user.id)?)
             PEOPLE => reader.page.people_page(shell, reader.account.people()?, number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "remove")))
@@ -139,8 +168,21 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     if req.route_id == NEW_APP {
         // The password is only in this answer, so there is no redirect.
         let password = reader.account.new_app_password(user.id, field(form, "name"), reader.work.now())?
-        let shell = reader.page.Shell { user: user.clone(), version: version.clone(), logout_url: settings.logout_url.clone() }
         return page(200, reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, password))
+    }
+    if req.route_id >= CHECK && req.route_id <= STOP {
+        let id = number(.Some(field(form, "id")))
+        match req.route_id {
+            CHECK => {
+                let source = reader.miniflux.Source { address: field(form, "address").trim().clone(), key: field(form, "key").trim().clone() }
+                if source.address.is_empty() || source.key.is_empty() || source.address.len() > 2_000 || source.key.len() > 2_000 { return unclear() }
+                // While another one is open, the page says so.
+                let _ = reader.import.begin(user.id, source, reader.work.now())?
+            }
+            START => reader.import.go(user.id, id)?
+            _ => reader.import.stop(user.id, id)?
+        }
+        return go("/settings/import")
     }
     match act(req.route_id, number(req.param(0)), user, form)? {
         .Done => {}
@@ -155,8 +197,34 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
 /// The form of a request that changes something. Every such request passes here: a browser says in `Origin` which site
 /// a form is on, so other sites cannot use the sign-in of a visitor.
 priv fn change(req: http.Request, settings: reader.serve.Settings) -> Result<Vec<(str, str)>, http.Response> {
-    if req.header("Origin") != .Some(settings.url.clone()) { return .Err(sentence(403, "This form did not come from Reader.")) }
+    if foreign(req, settings) { return .Err(not_ours()) }
     .Ok(http.Form.parse(std.text.from_utf8_lossy(req.body_bytes())))
+}
+
+priv fn foreign(req: http.Request, settings: reader.serve.Settings) -> bool { req.header("Origin") != .Some(settings.url.clone()) }
+
+priv fn not_ours() -> http.Response { sentence(403, "This form did not come from Reader.") }
+
+/// `trouble` and `added` are about the file that was just sent.
+priv fn import_page(req: http.Request, shell: reader.page.Shell, trouble: str, added: Option<reader.library.Added>) -> html.Html needs { sql.Db } fails { sql.Error } {
+    let again = http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "again") is .Some(_)
+    let (own, others) = if shell.user.admin { reader.import.latest(shell.user.id)? } else { (Option<reader.import.Import>.None, false) }
+    reader.page.import_page(shell, own, others, again, trouble, added)
+}
+
+/// Subscribes to the feeds of an OPML file. The error is a sentence for the user.
+priv fn uploaded(req: http.Request, user: reader.account.User, settings: reader.serve.Settings) -> Result<reader.library.Added, str> needs { sql.Db, reader.child.Runner, std.sys.Clock } fails { sql.Error } {
+    let file = reader.upload.file(req.header("Content-Type") ?? "", req.body_bytes()) ?? []
+    if file.is_empty() { return .Err("Choose a file first.") }
+    if file.len() > MAX_FILE { return .Err("This file is larger than 1 MB.") }
+    let json = match reader.parse.run(settings.work.program, "opml", file, "", "") {
+        .Ok(json) => json
+        .Err(why) => return .Err(why)
+    }
+    let feeds: Option<Vec<reader.opml.Outline>> = try std.json.decode_bytes(json)
+    let list = feeds ?? []
+    if list.is_empty() { return .Err("This file has no feeds.") }
+    .Ok(reader.library.subscribe_all(user.id, list, reader.work.now())?)
 }
 
 priv fn unclear() -> http.Response { sentence(400, "Reader did not understand this form. Go back and try again.") }

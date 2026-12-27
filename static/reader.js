@@ -29,6 +29,38 @@
     copy.hidden = false
     copy.addEventListener('click', () => navigator.clipboard.writeText(one('.fresh code').textContent).then(() => { copy.textContent = 'Copied' }, () => { copy.hidden = true }))
   }
+
+  // One button that opens the file dialog and then sends the file.
+  const upload = one('.upload')
+  if (upload) {
+    const file = one('input', upload)
+    one('button', upload).addEventListener('click', (e) => { e.preventDefault(); file.value = ''; file.click() })
+    file.addEventListener('change', () => { if (file.files.length) upload.submit() })
+  }
+
+  // A running import: only its own part of the page changes.
+  const progress = one('#import')
+  if (progress?.hasAttribute('data-again')) {
+    const heard = document.body.appendChild(Object.assign(document.createElement('p'), { className: 'hidden' }))
+    heard.setAttribute('role', 'status')
+    const next = () => setTimeout(async () => {
+      try {
+        const r = await fetch(location.pathname, { redirect: 'manual' })
+        if (r.ok) {
+          const now = one('#import', new DOMParser().parseFromString(await r.text(), 'text/html'))
+          // Somebody may be about to press the button, so it stays while it is the same.
+          const focused = progress.contains(document.activeElement), title = one('strong', progress)?.textContent
+          progress.innerHTML = now.innerHTML
+          if (focused) one('button, a', progress)?.focus({ preventScroll: true })
+          const head = one('strong, p', progress)?.textContent
+          if (head !== title) heard.textContent = head
+          if (!now.hasAttribute('data-again')) return
+        }
+      } catch { /* Reader may be starting again. */ }
+      next()
+    }, 2000)
+    next()
+  }
   if (!panes) return
 
   const say = document.body.appendChild(document.createElement('div'))

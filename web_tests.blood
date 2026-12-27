@@ -33,7 +33,7 @@ test "only the proxy can sign someone in" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     assert http.call(.Get, "/all", "Remote-User: sam\r\n").status == 403
                     assert http.call(.Get, "/all", "Remote-User: sam\r\nX-Reader-Proxy: ${SECRET}x\r\n").status == 403
                     assert http.call(.Get, "/all", "X-Reader-Proxy: $SECRET\r\n").status == 403
@@ -65,7 +65,7 @@ test "every page has the safety headers" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     for r in [http.call(.Get, "/all", signed("sam")), http.call(.Get, "/nothing", signed("sam")), http.call(.Get, "/all")] {
                         assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'; script-src 'self';")
                         assert r.header("Referrer-Policy") == .Some("same-origin")
@@ -82,7 +82,7 @@ test "files of the site are served and nothing else" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     let r = http.call(.Get, "/static/reader.css?v=1", signed("sam"))
                     assert r.status == 200
                     assert r.header("Cache-Control") == .Some("public, max-age=31536000, immutable")
@@ -99,7 +99,7 @@ test "the health page needs no sign-in" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     assert http.call(.Get, "/healthz").status == 503
                     let now = reader.work.now()
                     reader.store.heartbeat(now - 100)?
@@ -138,7 +138,7 @@ test "lists and articles have their own addresses" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")
                     let home = http.call(.Get, "/", ann)
@@ -164,7 +164,7 @@ test "broken addresses never harm the server" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")
                     for path in ["/feed/abc", "/feed/99999999999999999999", "/feed/0", "/feed/-1", "/feed/%ff", "/folder/7", "/feed/1/article/x", "/all/article/99", "/feed/1/article/"] {
@@ -185,7 +185,7 @@ test "one user never sees the pages of another" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let bo = signed("bo")
                     for path in ["/feed/1", "/folder/1", "/all/article/1", "/feed/2/article/1"] {
@@ -204,7 +204,7 @@ test "a pane comes alone when the script asks for it" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")
                     for pane in ["feeds", "list", "more", "article"] {
@@ -225,7 +225,7 @@ test "a page of fifty articles is small" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for i in 100i64..160 { entry(i, 1, "A title that is about as long as most titles are, number $i", "https://e.org/$i")? }
                     let first = body(http.call(.Get, "/feed/1", signed("ann")))
@@ -263,7 +263,7 @@ test "only forms of this site change something" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     sql.exec_script("UPDATE feeds SET next_check = 99999999999")?
                     let before = state()?
@@ -302,7 +302,7 @@ test "a change only leads back to this site" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for back in ["", "//evil.example", "https://evil.example", "/%5Cevil.example", "%5C%5Cevil.example", "javascript:alert(1)", "all", "/%09/evil.example", "/a%0D%0ASet-Cookie: a=b", "%ff"] {
                         let r = http.call(.Post, "/read", "${signed("ann")}$ORIGIN", "id=1&value=1&back=$back")
@@ -319,7 +319,7 @@ test "broken forms change nothing" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let before = state()?
                     for c in [("/read", ""), ("/read", "id=1"), ("/read", "value=1"), ("/read", "id=1&value=2"), ("/read", "id=x&value=1"), ("/read", "id=1&id=x&value=1"), ("/star", "id=1"), ("/star", "value=1"), ("/star", "id=%ff&value=1"),
@@ -339,7 +339,7 @@ test "a page has the buttons for its place" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let html = body(http.call(.Get, "/folder/1/article/1", signed("ann")))
                     assert html.contains("name=\"place\" value=\"folder/1\"") && html.contains("name=\"upto\" value=\"2\"")
@@ -370,7 +370,7 @@ test "a locked database is only a short trouble" {
                 let status = sql.tx_write { mut tx: sql.Tx =>
                     let _ = tx.exec(sql"DELETE FROM starred")?
                     provide { sql.sqlite.Open("$folder/t.db", sql.sqlite.OpenOptions { trusted: true, busy_ms: 50 }) } {
-                        provide { Web(site(), "v1") } {
+                        provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                             let r = http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=1&value=1")
                             assert body(r).contains("Reader is busy. Try again in a moment.")
                             r.status
@@ -378,7 +378,7 @@ test "a locked database is only a short trouble" {
                     }
                 }?
                 assert status == 503
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     assert http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=1&value=1").status == 303
                 }
             }
@@ -390,7 +390,7 @@ test "search" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for i in 100i64..160 { entry(i, 1, "Box $i", "https://e.org/$i")? }
                     while reader.search.catch_up()? > 0 {}
@@ -418,7 +418,7 @@ test "adding a feed" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")
                     let form = "$ann$ORIGIN"
@@ -455,7 +455,7 @@ test "folder names are unique" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let form = "${signed("ann")}$ORIGIN"
                     let r = http.call(.Post, "/folder/new", form, "name=Life")
@@ -475,7 +475,7 @@ test "settings" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")
                     let form = "$ann$ORIGIN"
@@ -518,7 +518,7 @@ test "only admins see and remove people" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")
                     let bo = signed("bo", "admins")
@@ -549,7 +549,7 @@ test "a mark that cannot be kept is not answered as kept" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let headers = "${signed("ann")}$ORIGIN"
                     assert http.call(.Post, "/star", headers, "id=1&value=1").status == 303
@@ -574,7 +574,7 @@ test "app passwords in the settings" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")
                     let bo = signed("bo")
@@ -615,7 +615,7 @@ test "the whole article, for those who want it" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { Web(site(), "v1") } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     let _ = http.call(.Get, "/all", signed("ann"))
                     let _ = http.call(.Get, "/all", signed("bob"))
                     sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'u'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 1), (2, 1);
@@ -652,6 +652,112 @@ test "the whole article, for those who want it" {
                     assert http.call(.Post, "/feed/1/full", ours, "value=0").status == 303
                     assert reader.library.contents(1, [5])?[0].html == "own words"
                     assert http.call(.Post, "/feed/1/full", ours, "value=2").status == 400
+                }
+            }
+        }
+    }
+}
+
+/// Reads files as the child process does, and starts nothing else.
+layer Parser: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        match reader.parse.command(args[1..], input) {
+            .Ok(json) => .Done { stdout: std.bytes.of_str(json), stderr: "" }
+            .Err(why) => .Failed { code: reader.parse.NOT_USABLE, stderr: why }
+        }
+    }
+}
+
+const FORM: str = "Content-Type: multipart/form-data; boundary=XX\r\n"
+
+priv fn form_with(file: str) -> str { "--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\n\r\n$file\r\n--XX--\r\n" }
+
+test "importing from Miniflux" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    let ann = signed("ann", "admins")
+                    let form = "$ann$ORIGIN"
+                    let start = body(http.call(.Get, "/settings/import", ann))
+                    assert start.contains("Miniflux address") && start.contains("Check Miniflux") && start.contains("Upload OPML file") && start.contains("href=\"/settings/import\" aria-current")
+                    assert !start.contains("data-again")
+                    // Others see the files only.
+                    let bo = body(http.call(.Get, "/settings/import", signed("bo")))
+                    assert bo.contains("Upload OPML file") && !bo.contains("Miniflux")
+                    for path in ["/import/check", "/import/start", "/import/stop"] {
+                        assert http.call(.Post, path, "${signed("bo")}$ORIGIN", "address=a.test&key=k&id=1").status == 404
+                        assert http.call(.Post, path, ann, "address=a.test&key=k&id=1").status == 403
+                    }
+                    for bad in ["", "address=a.test", "key=k", "address=+&key=k"] { assert http.call(.Post, "/import/check", form, bad).status == 400 }
+                    assert count("SELECT count(*) AS n FROM imports")? == 0
+
+                    let r = http.call(.Post, "/import/check", form, "address=flux.test&key=s3cret")
+                    assert r.status == 303 && r.header("Location") == .Some("/settings/import")
+                    let checking = body(http.call(.Get, "/settings/import", ann))
+                    assert checking.contains("Checking Miniflux")
+                    assert checking.contains("data-again")
+                    assert checking.contains("http-equiv=\"refresh\"")
+                    assert !checking.contains("s3cret")
+                    // Another admin.
+                    let eve = signed("eve", "admins")
+                    let other = body(http.call(.Get, "/settings/import", eve))
+                    assert other.contains("Another admin is importing") && !other.contains("Check Miniflux") && !other.contains("flux.test")
+                    let _ = http.call(.Post, "/import/check", "$eve$ORIGIN", "address=b.test&key=k")
+                    assert count("SELECT count(*) AS n FROM imports")? == 1
+
+                    sql.exec_script("UPDATE imports SET state = 'review', feeds = 65, folders = 8, total = 3057, skipped = '[{\"title\":\"Team <Wiki>\",\"url\":\"u\",\"why\":\"needs a password\"},{\"title\":\"Release Watch\",\"url\":\"u\",\"why\":\"uses custom filter rules\"}]'")?
+                    let review = body(http.call(.Get, "/settings/import", ann))
+                    assert review.contains("Found 65 feeds in 8 folders, and 3,057 articles.") && review.contains("Reader cannot follow 2 feeds yet")
+                    assert review.contains("Team &lt;Wiki&gt; needs a password.") && review.contains("Import the other 63 feeds") && !review.contains("data-again")
+                    let _ = http.call(.Post, "/import/start", "$eve$ORIGIN", "id=1")
+                    assert count("SELECT count(*) AS n FROM imports WHERE state = 'review'")? == 1
+                    assert http.call(.Post, "/import/start", form, "id=1").status == 303
+                    sql.exec_script("UPDATE imports SET done = 1902")?
+                    let running = body(http.call(.Get, "/settings/import", ann))
+                    assert running.contains("Importing articles") && running.contains("1,902 of 3,057") && running.contains("63 feeds, 8 folders") && running.contains("Stop import") && running.contains("data-again")
+                    let _ = http.call(.Post, "/import/stop", form, "id=1")
+                    assert body(http.call(.Get, "/settings/import", ann)).contains("Stopping")
+
+                    sql.exec_script("UPDATE imports SET state = 'done', done = 3057, lost = 1, problems = '[{\"title\":\"Boats\",\"url\":\"u\",\"why\":\"The site has a problem (502).\"}]'")?
+                    let done = body(http.call(.Get, "/settings/import", ann))
+                    assert done.contains("Import finished") && done.contains("Import again") && done.contains("1 article could not be read.") && done.contains("Boats: The site has a problem (502).") && !done.contains("data-again")
+                    assert body(http.call(.Get, "/settings/import?again=1", ann)).contains("Check Miniflux")
+                    // Something that ended early says why, and offers the form again.
+                    sql.exec_script("UPDATE imports SET state = 'failed', done = 0, why = 'Miniflux does not know this API key.'")?
+                    let failed = body(http.call(.Get, "/settings/import", ann))
+                    assert failed.contains("Miniflux does not know this API key.") && failed.contains("value=\"flux.test\"") && failed.contains("Check Miniflux")
+                    sql.exec_script("UPDATE imports SET state = 'stopped', done = 100, why = ''")?
+                    assert body(http.call(.Get, "/settings/import", ann)).contains("Import stopped")
+                }
+            }
+        }
+    }
+}
+
+test "feeds as a file" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    let bo = signed("bo")
+                    let form = "$bo$ORIGIN$FORM"
+                    let file = "<opml><body><outline text=\"News\"><outline text=\"A &amp; B\" xmlUrl=\"https://a.test/\"/></outline><outline text=\"C\" xmlUrl=\"https://c.test/\"/><outline text=\"Bad &lt;one&gt;\" xmlUrl=\"javascript:1\"/></body></opml>"
+                    assert http.call(.Post, "/import/opml", "$bo$FORM", form_with(file)).status == 403
+                    let r = http.call(.Post, "/import/opml", form, form_with(file))
+                    assert r.status == 200 && body(r).contains("2 feeds added") && body(r).contains("Bad &lt;one&gt;")
+                    assert body(http.call(.Post, "/import/opml", form, form_with(file))).contains("You already follow 2 feeds of this file.")
+                    assert count("SELECT count(*) AS n FROM subscriptions")? == 2
+
+                    for (bad, why) in [(form_with("hello"), "This is not an OPML file."), (form_with(""), "Choose a file first."), ("x", "Choose a file first."), (form_with("<opml/>"), "This file has no feeds."), (form_with("x".repeat(1_100_000)), "This file is larger than 1 MB.")] {
+                        let r = http.call(.Post, "/import/opml", form, bad)
+                        assert r.status == 400 && body(r).contains(why)
+                    }
+
+                    let mine = http.call(.Get, "/feeds.opml", bo)
+                    assert mine.status == 200 && (mine.header("Content-Disposition") ?? "").contains("attachment") && (mine.header("Content-Type") ?? "").contains("opml")
+                    assert body(mine).contains("A &amp; B") && body(mine).contains("https://c.test/")
+                    assert !body(http.call(.Get, "/feeds.opml", signed("ann"))).contains("xmlUrl")
                 }
             }
         }
