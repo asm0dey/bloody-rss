@@ -135,14 +135,18 @@ pub fn beside(user: i64, view: View, id: i64) -> (Option<i64>, Option<i64>) need
     (before.map({ move b => b.id }), after.map({ move a => a.id }))
 }
 
-/// The previous and the next one of the found articles.
+/// The previous and the next one of the found articles. A search can find very many, so this goes through them once.
 pub fn found_beside(user: i64, place: Place, ids: Vec<i64>, id: i64) -> (Option<i64>, Option<i64>) needs { sql.Db } fails { sql.Error } {
     let here = sql"SELECT published, id FROM entries WHERE id = $id".query_opt<Cursor>()?
     if here is .None { return (.None, .None) }
-    let before = paged(matching(user, place, ids), sql"e.id", here, true, 1).query_opt<Cursor>()?
-    let after = paged(matching(user, place, ids), sql"e.id", here, false, 1).query_opt<Cursor>()?
-    (before.map({ move b => b.id }), after.map({ move a => a.id }))
+    let both = sql"WITH m AS MATERIALIZED (${matching(user, place, ids)})
+        SELECT coalesce((SELECT id FROM (${paged(sql"SELECT id, published FROM m WHERE 1", sql"id", here, true, 1)})), 0) AS before,
+          coalesce((SELECT id FROM (${paged(sql"SELECT id, published FROM m WHERE 1", sql"id", here, false, 1)})), 0) AS after".query_one<Beside>()?
+    (if both.before > 0 { .Some(both.before) } else { .None }, if both.after > 0 { .Some(both.after) } else { .None })
 }
+
+@derive(sql.Row, Copy)
+struct Beside { before: i64, after: i64 }
 
 /// The highest article id. "Mark all as read" goes up to the one that existed when the page was made.
 pub fn newest() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT coalesce(max(id), 0) AS n FROM entries".query_one<Number>()?.n }

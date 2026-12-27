@@ -290,12 +290,12 @@ priv fn read(req: http.Request, user: reader.account.User, version: str) -> http
     let typed = http.Form.get_cloned(query, "q")
     let searching = !(typed ?? "").trim().is_empty()
     let ids = if searching { reader.search.Index.ids(typed ?? "")? } else { [] }
-    let matches = if searching { reader.library.found_count(user.id, place, ids)? } else { 0 }
+    let part = req.header("X-Pane") ?? ""
+    let matches = if searching && part != "article" && part != "more" { reader.library.found_count(user.id, place, ids)? } else { 0 }
     let f = reader.page.Frame {
         user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?,
         view, pane, opened: id, newest: reader.library.newest()?, typed, matches, now: reader.work.now(), version: version.clone()
     }
-    let part = req.header("X-Pane") ?? ""
     if part == "feeds" { return page(200, reader.page.feeds_pane(f)) }
     let beside: (Option<i64>, Option<i64>) = if !opened { (.None, .None) } else if searching { reader.library.found_beside(user.id, place, ids, id)? } else { reader.library.beside(user.id, view, id)? }
     if part == "article" && article is .Some(a) { return page(200, reader.page.article_pane(f, a, beside)) }

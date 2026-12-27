@@ -344,7 +344,7 @@ priv fn line(f: Frame, l: reader.library.Line) -> html.Html {
     let url = article_url(f, l.id)
     let typed = f.typed ?? ""
     let under = if searching(f) { html"<span class=\"snippet\">${marked(l.snippet, typed)}</span>" } else { html"<small>${l.minutes} min read</small>" }
-    let inside = html"<span class=\"grow\"><span class=\"from\"><i class=\"dot\" role=\"img\" aria-label=\"Unread\"></i>${l.feed}, ${time(l.published)}</span><span class=\"title\">${marked(name_of(l.title, l.snippet), typed)}</span>$under</span>$picture"
+    let inside = html"<span class=\"grow\"><span class=\"from\"><i class=\"dot\" role=\"img\" aria-label=\"Unread\"></i><bdi>${l.feed}</bdi>, ${time(l.published)}</span><span class=\"title\" dir=\"auto\">${marked(name_of(l.title, l.snippet), typed)}</span>$under</span>$picture"
     if l.id == f.opened { html"<a class=\"$class\" id=\"a${l.id}\" data-feed=\"${l.feed_id}\" aria-current=\"true\" href=\"$url\">$inside</a>" } else { html"<a class=\"$class\" id=\"a${l.id}\" data-feed=\"${l.feed_id}\" href=\"$url\">$inside</a>" }
 }
 
@@ -379,11 +379,11 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
         button(f, "/star", [("id", "${a.id}"), ("value", "1")], html"<button class=\"round star\" aria-label=\"Add star\" title=\"Add star\">${icon(STAR)}</button>")
     }
     let audio = if web_address(a.audio) { html"<p><a href=\"${a.audio}\" target=\"_blank\" rel=\"noopener noreferrer\">Audio file</a></p>" } else { html"" }
-    let author = if a.author.trim().is_empty() { "" } else { ", ${a.author}" }
+    let author = if a.author.trim().is_empty() { html"" } else { html", <bdi>${a.author}</bdi>" }
     html"<a class=\"up\" href=\"${place_url(f, f.view.place)}\">${icon(BACK)}${heading(f)}</a>
-<article data-id=\"${a.id}\" data-feed=\"${a.feed_id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span>${a.feed}$author</span></div>
-<h2 tabindex=\"-1\">${name_of(a.title, "")}</h2><div class=\"soft\">${time(a.published)}, ${a.minutes} min read</div>
-<div class=\"text\">${html.Html.raw_trusted(a.html.clone())}</div>$audio</article>
+<article data-id=\"${a.id}\" data-feed=\"${a.feed_id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span><bdi>${a.feed}</bdi>$author</span></div>
+<h2 tabindex=\"-1\" dir=\"auto\">${name_of(a.title, "")}</h2><div class=\"soft\">${time(a.published)}, ${a.minutes} min read</div>
+<div class=\"text\" dir=\"auto\">${html.Html.raw_trusted(a.html.clone())}</div>$audio</article>
 <div class=\"tools\">$previous$next$read$star$original</div>"
 }
 

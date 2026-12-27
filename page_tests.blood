@@ -173,3 +173,11 @@ test "pages tell the script what it needs" {
     f.user.preferences.read_on_scroll = true
     assert whole(f, [], .None, (.None, .None)).as_str().contains("data-scroll")
 }
+
+test "names in Arabic or Hebrew keep their own direction" {
+    let f = frame([shelf(1, "One", "")])
+    let page = whole(f, [a_line("خبر")], .Some(an_article("خبر", "")), (.None, .None)).as_str().to_owned()
+    assert page.contains("<bdi>خبر</bdi>, <time")
+    assert page.contains("<bdi>خبر</bdi>, <bdi>خبر</bdi>")
+    assert page.contains("<span class=\"title\" dir=\"auto\">") && page.contains("<h2 tabindex=\"-1\" dir=\"auto\">") && page.contains("<div class=\"text\" dir=\"auto\">")
+}

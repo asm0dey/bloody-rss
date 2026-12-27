@@ -16,6 +16,10 @@
   }
   local(document)
 
+  // Wide code and tables scroll, also with the keyboard.
+  const reach = () => { for (const e of all('.text pre, .text table')) if (e.scrollWidth > e.clientWidth) e.tabIndex = 0 }
+  reach()
+
   // The button next to a folder choice is only needed after a change.
   document.addEventListener('change', (e) => { if (e.target.matches('.move select')) e.target.form.classList.add('changed') })
   if (!panes) return
@@ -150,6 +154,7 @@
     for (const l of all('.line[aria-current]')) l.removeAttribute('aria-current')
     if (id) {
       fill('article', sheet)
+      reach()
       const line = document.getElementById('a' + id)
       line?.setAttribute('aria-current', 'true')
       line?.scrollIntoView({ block: 'nearest' })

@@ -86,3 +86,33 @@ Throwaway programs, not kept. Release builds on the owner's computer.
   ended in 0.2 s and left no child behind.
 - **Search pages at 100,000 articles, 300 feeds, through the real server (part 3).** A word in 30,000 articles: middle 78 ms, worst 96 ms of
   ten requests; in one folder 71 ms; an open article in that search 124 ms; a word in every article 211 ms; no match 26 ms.
+
+## Part 3: the website, measured
+
+Release build on the owner's computer, 27 December 2026. 100,000 articles, 300 feeds, while the worker stored 4,100 new articles.
+100 requests of each kind, one after the other; the last run of three.
+
+| Request | Middle | 95 % under | Worst | Size |
+|---|---|---|---|---|
+| List of unread articles | 35 ms | 44 ms | 59 ms | 79 kB |
+| List of all articles | 38 ms | 47 ms | 55 ms | 82 kB |
+| Article, whole page | 88 ms | **104 ms** | 120 ms | 86 kB |
+| Article, as the script asks for it | 71 ms | 86 ms | 94 ms | 4 kB |
+| Search with 30,000 results | 91 ms | **105 ms** | 119 ms | 99 kB |
+| Search with few results | 33 ms | 41 ms | 45 ms | 65 kB |
+| Mark all as read | 18 ms | 33 ms | 146 ms | 0 |
+| Feeds page, 300 feeds in 20 folders | 10 ms | 15 ms | 18 ms | **666 kB** |
+
+- **The goal was 95 % under 100 ms and pages under 100 kB.** The three bold values miss it. A click on an article uses the 4 kB answer, which
+  meets it. The feeds page is large because every feed carries the whole list of folders.
+- **Blood's SQLite does not walk an index in order:** an index on the date made the list slower or no faster, in seven spellings of the
+  query. Looking for the previous and next article therefore reads all articles of the user's feeds.
+- **Extreme names** (500 letters without a space, Arabic, emoji, 300 feeds in one folder, no feeds): 15 pages at 390, 900 and 1440 px, no
+  sideways scrolling. Found and fixed: Arabic names moved the date to the wrong place, and long names filled the screen.
+- **Accessibility:** axe finds no violation of WCAG A or AA on these pages, in light (390 and 1440 px) and dark (all three widths). Found and
+  fixed: contrast of marked words in dark, and wide code that the keyboard could not scroll. With the keyboard alone I opened and starred
+  an article and renamed a feed. No screen reader was tried.
+- **Behind a small proxy that sets Authelia's headers:** sign-in works. Forged headers through the proxy change nothing, and past the proxy
+  they get 403. Real Authelia and openresty come in part 6.
+- **10,000 random broken requests:** no crash, nothing in the log, `/healthz` 200, database sound. Most were refused early, as they should be;
+  355 got through to a page or a change.
