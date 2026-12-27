@@ -110,13 +110,13 @@ priv fn store(a: Answer) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { 
             } catch { e => {
                 // The cause can be this feed, so it waits like any other failure.
                 log(a.due, "not stored: $e")
-                reader.store.failed(a.due.id, "The articles of this feed could not be stored.", reader.schedule.next_check(t, a.due.errors + 1, a.due.ttl_minutes, a.cache_control, a.retry_after))?
+                reader.store.failed(a.due.id, "The articles of this feed could not be stored.", reader.schedule.next_check(t, a.due.errors + 1, a.due.ttl_minutes, a.cache_control, a.retry_after), t)?
             } }
         }
-        .Same => reader.store.unchanged(a.due.id, reader.schedule.next_check(t, 0, a.due.ttl_minutes, a.cache_control, a.retry_after))?
+        .Same => reader.store.unchanged(a.due.id, reader.schedule.next_check(t, 0, a.due.ttl_minutes, a.cache_control, a.retry_after), t)?
         .Bad { why } => {
             log(a.due, why)
-            reader.store.failed(a.due.id, why, reader.schedule.next_check(t, a.due.errors + 1, a.due.ttl_minutes, a.cache_control, a.retry_after))?
+            reader.store.failed(a.due.id, why, reader.schedule.next_check(t, a.due.errors + 1, a.due.ttl_minutes, a.cache_control, a.retry_after), t)?
         }
     }
 }

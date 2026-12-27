@@ -44,12 +44,12 @@ test "a changed article keeps its id, date and read mark" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         set_up()?
         save(1, feed([item("a", "A", .Some(NOW - 10)), item("b", "B", .Some(NOW - 20))]), "", "", 0, NOW)?
-        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) VALUES(1, 2, 1, 0)")?
+        sql.exec_script("DELETE FROM unread WHERE user_id = 1 AND entry_id = 2")?
         save(1, feed([item("a", "A2", .Some(NOW)), item("b", "B", .Some(NOW - 20))]), "", "", 0, NOW)?
         assert text("SELECT group_concat(id || title || revision, ' ') AS t FROM (SELECT * FROM entries ORDER BY id)")? == "1B1 2A22"
         assert count("SELECT published AS n FROM entries WHERE id = 2")? == NOW - 10
         assert text("SELECT html AS t FROM entry_body WHERE entry_id = 2")? == "<p>A2</p>"
-        assert count("SELECT read AS n FROM entry_state")? == 1
+        assert text("SELECT group_concat(user_id || entry_id, ' ') AS t FROM (SELECT * FROM unread ORDER BY user_id, entry_id)")? == "11 21 22"
     }
 }
 
@@ -77,12 +77,14 @@ test "failures are counted until a check succeeds" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         set_up()?
         save(1, feed([item("a", "A", .None)]), "v1", "", 0, NOW)?
-        failed(1, "No answer.", 5)?
-        failed(1, "Gone.", 6)?
+        failed(1, "No answer.", 5, NOW + 3)?
+        failed(1, "Gone.", 6, NOW + 4)?
         assert text("SELECT errors || last_error || next_check || etag AS t FROM feeds WHERE id = 1")? == "2Gone.6v1"
+        assert text("SELECT checked_at || ' ' || updated_at AS t FROM feeds WHERE id = 1")? == "${NOW + 4} $NOW"
         assert count("SELECT count(*) AS n FROM entries")? == 1
-        unchanged(1, 7)?
+        unchanged(1, 7, NOW + 9)?
         assert text("SELECT errors || last_error || next_check || etag AS t FROM feeds WHERE id = 1")? == "07v1"
+        assert text("SELECT checked_at || ' ' || updated_at AS t FROM feeds WHERE id = 1")? == "${NOW + 9} ${NOW + 9}"
     }
 }
 
@@ -90,8 +92,8 @@ test "an article still in the feed never expires" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         set_up()?
         save(1, feed([item("a", "A", .None)]), "", "", 0, NOW)?
-        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) VALUES(1, 1, 1, 0), (2, 1, 1, 0)")?
-        unchanged(1, 0)?
+        sql.exec_script("DELETE FROM unread")?
+        unchanged(1, 0, NOW)?
         clean_up(NOW + 365 * DAY)?
         assert count("SELECT count(*) AS n FROM entries")? == 1
         assert count("SELECT value AS n FROM revision")? == 1
@@ -105,16 +107,17 @@ test "articles that left the feed expire when everybody has read them" {
         let all: Vec<reader.feed.Item> = [item("a", "1", .Some(NOW - 5)), item("b", "2", .Some(NOW - 4)), item("c", "3", .Some(NOW - 3)), item("d", "4", .Some(NOW - 2))]
         save(1, feed(all), "", "", 0, NOW)?
         save(1, feed([item("e", "5", .Some(NOW))]), "", "", 0, NOW + 1)?
-        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) VALUES(1, 1, 1, 0), (2, 1, 1, 0), (1, 2, 1, 1), (2, 2, 1, 0), (1, 3, 1, 0), (1, 4, 0, 1)")?
+        sql.exec_script("DELETE FROM unread WHERE entry_id < 3 OR user_id = 1 AND entry_id = 3; INSERT INTO starred(user_id, entry_id, published) VALUES(1, 2, 0), (1, 4, 0)")?
         clean_up(NOW + 89 * DAY)?
         assert count("SELECT count(*) AS n FROM entries")? == 5
         clean_up(NOW + 91 * DAY)?
         assert text("SELECT group_concat(id, ' ') AS t FROM (SELECT id FROM entries ORDER BY id)")? == "2 3 4 5"
         assert count("SELECT count(*) AS n FROM entry_body")? == 4
-        assert count("SELECT count(*) AS n FROM entry_state WHERE entry_id = 1")? == 0
+        assert count("SELECT count(*) AS n FROM unread WHERE entry_id = 1")? == 0
         assert text("SELECT id || ' ' || revision AS t FROM deleted_entries")? == "1 3"
         clean_up(NOW + 181 * DAY)?
         assert text("SELECT group_concat(id, ' ') AS t FROM (SELECT id FROM entries ORDER BY id)")? == "2 4 5"
+        assert count("SELECT count(*) AS n FROM unread WHERE entry_id NOT IN (SELECT id FROM entries)")? == 0
     }
 }
 
@@ -137,13 +140,13 @@ test "a feed nobody follows is deleted after 30 days, unless something is starre
         assert count("SELECT orphaned_at AS n FROM feeds WHERE id = 2")? == NOW
         clean_up(NOW + 29 * DAY)?
         assert count("SELECT count(*) AS n FROM feeds")? == 2
-        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) VALUES(1, 1, 1, 1)")?
+        sql.exec_script("INSERT INTO starred(user_id, entry_id, published) VALUES(1, 1, 0)")?
         clean_up(NOW + 31 * DAY)?
         assert count("SELECT count(*) AS n FROM feeds")? == 2
         sql.exec_script("INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 2)")?
         clean_up(NOW + 32 * DAY)?
         assert count("SELECT count(*) AS n FROM feeds WHERE orphaned_at IS NULL")? == 2
-        sql.exec_script("DELETE FROM subscriptions WHERE feed_id = 2; DELETE FROM entry_state")?
+        sql.exec_script("DELETE FROM subscriptions WHERE feed_id = 2; DELETE FROM starred")?
         clean_up(NOW + 33 * DAY)?
         clean_up(NOW + 64 * DAY)?
         assert count("SELECT id AS n FROM feeds")? == 1
@@ -164,7 +167,7 @@ test "articles missing from the first change after a long quiet time get their 9
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         set_up()?
         save(1, feed([item("a", "A", .None), item("b", "B", .None)]), "", "", 0, NOW)?
-        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) SELECT u.id, e.id, 1, 0 FROM users u, entries e")?
+        sql.exec_script("DELETE FROM unread")?
         let later = NOW + 200 * DAY
         save(1, feed([item("c", "C", .None)]), "", "", 0, later)?
         clean_up(later)?
@@ -180,7 +183,7 @@ test "a feed that broke off removes nothing and is fetched whole again" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         set_up()?
         save(1, feed([item("a", "A", .None), item("b", "B", .None)]), "v1", "x", 0, NOW)?
-        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) SELECT u.id, e.id, 1, 0 FROM users u, entries e")?
+        sql.exec_script("DELETE FROM unread")?
         let broken = feed([item("c", "C", .None)])
         broken.partial = true
         save(1, broken, "v2", "y", 0, NOW + DAY)?
@@ -209,5 +212,37 @@ test "an article stays itself when its id starts or stops being shared" {
         save(1, feed([alone]), "", "", 0, NOW + 2)?
         assert count("SELECT count(*) AS n FROM entries")? == 2
         assert text("SELECT key AS t FROM entries WHERE id = 1")? == "g"
+    }
+}
+
+test "a new article is unread for every subscriber" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(2, feed([item("x", "X", .Some(NOW - 5))]), "", "", 0, NOW)?
+        save(1, feed([item("a", "A", .Some(NOW - 10)), item("b", "B", .Some(NOW - 20))]), "", "", 0, NOW)?
+        assert text("SELECT group_concat(user_id || entry_id || feed_id || ':' || ($NOW - published), ' ') AS t FROM (SELECT * FROM unread ORDER BY user_id, entry_id)")? == "121:20 131:10 221:20 231:10"
+    }
+}
+
+test "an article older than the subscription's date arrives as read" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        sql.exec_script("UPDATE subscriptions SET read_before = 500 WHERE user_id = 1")?
+        save(1, feed([item("a", "A", .Some(400)), item("b", "B", .Some(500))]), "", "", 0, NOW)?
+        assert text("SELECT group_concat(user_id || entry_id, ' ') AS t FROM (SELECT * FROM unread ORDER BY user_id, entry_id)")? == "12 21 22"
+    }
+}
+
+test "an article with a new key keeps its marks" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        let first = item("old", "A", .None)
+        first.link = "https://e.org/1"
+        save(1, feed([first.clone()]), "", "", 0, NOW)?
+        sql.exec_script("DELETE FROM unread WHERE user_id = 1")?
+        first.key = "new"
+        first.other_key = "old"
+        save(1, feed([first]), "", "", 0, NOW + 1)?
+        assert text("SELECT group_concat(user_id || entry_id, ' ') AS t FROM unread")? == "21"
     }
 }
