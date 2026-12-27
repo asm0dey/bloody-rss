@@ -37,6 +37,9 @@ pub struct Due { id: i64, url: str, etag: str, last_modified: str, errors: i64, 
 @derive(sql.Row, Copy)
 struct Number { n: i64 }
 
+@derive(sql.Row)
+struct Renamed { id: i64, key: str }
+
 @derive(std.Json)
 struct Stored { hash: str, item: reader.feed.Item }
 
@@ -45,10 +48,15 @@ pub fn due(now: i64, limit: i64) -> Vec<Due> needs { sql.Db } fails { sql.Error 
     sql"SELECT id, url, etag, last_modified, errors, ttl_minutes FROM feeds WHERE next_check <= $now AND EXISTS(SELECT 1 FROM subscriptions WHERE feed_id = feeds.id) ORDER BY next_check, id LIMIT $limit".query_as<Due>()?
 }
 
-/// Stores a fetched feed. A changed article keeps its id, its date and its read marks.
+/// Stores a fetched feed. A changed article keeps its id, its date and its read marks. After a partial feed the next
+/// request asks for the whole feed again, and no article counts as gone.
 pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str, next_check: i64, now: i64) needs { sql.Db } fails { sql.Error } {
     let rows = std.json.encode(feed.items.map({ i => Stored { hash: fingerprint(i), item: i.clone() } }))
     sql.tx_write { mut tx: sql.Tx =>
+        let renamed = tx.query_as<Renamed>(sql"WITH j(key, other, link) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.item.other_key', value ->> '$$.item.link' FROM json_each($rows))
+            SELECT e.id, j.key FROM j JOIN entries e ON e.feed_id = $feed_id AND e.key = j.other AND e.link = j.link
+            WHERE j.other <> '' AND j.key NOT IN (SELECT key FROM entries WHERE feed_id = $feed_id)")?
+        for r in renamed { let _ = tx.exec(sql"UPDATE entries SET key = ${r.key} WHERE id = ${r.id}")? }
         // Blood's SQLite only uses the index for a join with a materialised table, not with json_each itself.
         let changed = tx.query_one<Number>(sql"WITH j(key, hash) AS MATERIALIZED (SELECT value ->> '$$.item.key', value ->> '$$.hash' FROM json_each($rows))
             SELECT count(*) AS n FROM j LEFT JOIN entries e ON e.feed_id = $feed_id AND e.key = j.key WHERE e.hash IS NOT j.hash")?
@@ -68,7 +76,13 @@ pub fn save(feed_id: i64, feed: reader.feed.Feed, etag: str, last_modified: str,
                 SELECT e.id, j.html, j.text FROM j JOIN entries e ON e.feed_id = $feed_id AND e.key = j.key WHERE e.revision = (SELECT value FROM revision)
                 ON CONFLICT(entry_id) DO UPDATE SET html = excluded.html, text = excluded.text")?
         }
-        let _ = tx.exec(sql"UPDATE feeds SET title = ${feed.title}, link = ${feed.link}, etag = $etag, last_modified = $last_modified, next_check = $next_check, ttl_minutes = ${feed.ttl_minutes}, body_at = $now, errors = 0, last_error = '' WHERE id = $feed_id")?
+        if feed.partial {
+            let _ = tx.exec(sql"UPDATE feeds SET title = coalesce(nullif(${feed.title}, ''), title), etag = '', last_modified = '', next_check = $next_check, errors = 0, last_error = '' WHERE id = $feed_id")?
+        } else {
+            // Articles that were in the last version and are not in this one have been seen until now.
+            let _ = tx.exec(sql"UPDATE entries SET last_seen = $now - 1 WHERE feed_id = $feed_id AND last_seen < $now AND last_seen >= (SELECT body_at FROM feeds WHERE id = $feed_id)")?
+            let _ = tx.exec(sql"UPDATE feeds SET title = ${feed.title}, link = ${feed.link}, etag = $etag, last_modified = $last_modified, next_check = $next_check, ttl_minutes = ${feed.ttl_minutes}, body_at = $now, errors = 0, last_error = '' WHERE id = $feed_id")?
+        }
     }?
 }
 

@@ -23,7 +23,7 @@ test "RSS 2.0" {
     assert feed.ttl_minutes == 180
     assert feed.items.len() == 2
     assert feed.items[0] == Item {
-        key: "leeds-1", link: "https://example.org/leeds", title: "The 9:15 to Leeds", author: "Ann Reed", published: .Some(1798354800),
+        key: "leeds-1", other_key: "https://example.org/leeds", link: "https://example.org/leeds", title: "The 9:15 to Leeds", author: "Ann Reed", published: .Some(1798354800),
         html: "<p>Late <em>again</em>.</p><img src=\"https://example.org/t.jpg\" loading=\"lazy\" referrerpolicy=\"no-referrer\">",
         text: "Late again.", snippet: "Late again.", image: "https://example.org/t.jpg", audio: "https://example.org/a.mp3", minutes: 1,
     }
@@ -38,7 +38,7 @@ test "Atom with a prefix and xhtml content" {
     assert feed.link == "https://example.org/notes"
     assert feed.items.len() == 1
     assert feed.items[0] == Item {
-        key: "urn:uuid:1", link: "https://example.org/notes/1", title: "How the <video> tag works", author: "Bo Lind", published: .Some(1798365600),
+        key: "urn:uuid:1", other_key: "https://example.org/notes/1", link: "https://example.org/notes/1", title: "How the <video> tag works", author: "Bo Lind", published: .Some(1798365600),
         html: "<div>1 &lt; 2 <a href=\"https://example.org/notes/more\" target=\"_blank\" rel=\"noopener noreferrer\">more</a><br></div>",
         text: "1 < 2 more", snippet: "1 < 2 more", image: "", audio: "https://example.org/n.ogg", minutes: 1,
     }
@@ -48,7 +48,7 @@ test "RDF 1.0" {
     let feed = provide { std.sys.Host } { fixture("rdf.xml")? }
     assert feed.title == "Old news"
     assert feed.items[0] == Item {
-        key: "https://example.org/1", link: "https://example.org/1", title: "First", author: "Cy", published: .Some(1798365600),
+        key: "https://example.org/1", other_key: "", link: "https://example.org/1", title: "First", author: "Cy", published: .Some(1798365600),
         html: "Text one", text: "Text one", snippet: "Text one", image: "", audio: "", minutes: 1,
     }
 }
@@ -65,7 +65,7 @@ test "JSON Feed" {
     assert feed.title == "JSON notes"
     assert feed.link == "https://example.org/"
     assert feed.items[0] == Item {
-        key: "7", link: "https://example.org/7", title: "Seven", author: "Di", published: .Some(1798365600),
+        key: "7", other_key: "https://example.org/7", link: "https://example.org/7", title: "Seven", author: "Di", published: .Some(1798365600),
         html: "<p>Seven <b>seas</b></p>", text: "Seven seas", snippet: "Seven seas", image: "", audio: "https://example.org/7.mp3", minutes: 1,
     }
     assert feed.items[1].key == "https://example.org/8"
@@ -76,6 +76,34 @@ test "articles that share an id are all kept" {
     let same = "<item><guid>x</guid><link>https://e.org/1</link></item><item><guid>x</guid><link>https://e.org/2</link></item><item><guid>x</guid><link>https://e.org/3</link></item><item><guid>x</guid><link>https://e.org/3</link></item>"
     let feed = parse(std.bytes.of_str(rss(same)), "", URL)?
     assert std.text.join(feed.items.map({ i => i.key.clone() }), " ") == "https://e.org/1 https://e.org/2 https://e.org/3"
+}
+
+test "articles that share an id and have no link of their own are all kept" {
+    let bodies = [
+        "<item><guid>x</guid><title>a</title></item><item><guid>x</guid><title>b</title></item><item><guid>x</guid><link>https://e.org/3</link><title>c</title></item>",
+        "<item><guid>x</guid><link>https://e.org/</link><title>a</title></item><item><guid>x</guid><link>https://e.org/</link><title>b</title></item><item><guid>x</guid><link>https://e.org/3</link><title>c</title></item>",
+        "<item><link>https://e.org/</link><title>a</title></item><item><link>https://e.org/</link><title>b</title></item><item><title>c</title></item>",
+    ]
+    for body in bodies { assert titles(rss(body)) == "a|b|c" }
+    let feed = parse(std.bytes.of_str(rss(bodies[0])), "", URL)?
+    assert feed.items[2].key == "https://e.org/3"
+    assert feed.items[2].other_key == "x"
+}
+
+test "a feed that broke off says so" {
+    assert parse(std.bytes.of_str("<rss><channel><item><title>a</title></item><item><title>b"), "", URL)?.partial
+    assert parse(std.bytes.of_str("<rss><channel><item><title>a</title></item><item><ti<<"), "", URL)?.partial
+    assert !parse(std.bytes.of_str(rss("<item><title>a</title></item>")), "", URL)?.partial
+    assert titles("<rss><channel><title>x</title><item><title>cut off he").starts_with("FeedError.Malformed")
+}
+
+test "a giant article is cut, and its markup stays whole" {
+    let long = "&lt;p&gt;${"&amp;amp; ж ".repeat(400_000)}&lt;/p&gt;"
+    let item = parse(std.bytes.of_str(rss("<item><description>$long</description></item>")), "", URL)?.items[0].clone()
+    assert item.html.len() > 900_000
+    assert item.html.len() < 1_100_000
+    assert item.text.len() < 1_100_000
+    assert item.html.ends_with("</p>")
 }
 
 test "an article without id and link gets a stable key" {

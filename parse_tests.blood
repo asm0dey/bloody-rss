@@ -3,7 +3,7 @@ namespace reader.parse
 layer Fake: reader.child.Runner {
     fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
         match args[2] {
-            "ok" => .Done { stdout: std.bytes.of_str("{\"title\":\"T\",\"link\":\"\",\"ttl_minutes\":5,\"items\":[]}"), stderr: "" }
+            "ok" => .Done { stdout: std.bytes.of_str("{\"title\":\"T\",\"link\":\"\",\"ttl_minutes\":5,\"partial\":false,\"items\":[]}"), stderr: "" }
             "args" => .Failed { code: 3, stderr: "$program ${std.text.join(args.to_vec(), " ")} ${input.len} $limit_ms $max_output\nmore" }
             "trap" => .Failed { code: 134, stderr: "blood failure: index out of bounds" }
             "slow" => .TimedOut
@@ -37,7 +37,7 @@ test "the child's answer becomes a feed or a sentence" {
 
 test "the command reads a feed or says why not" {
     let good = "<rss><channel><title>T</title></channel></rss>"
-    assert command(["feed", "https://e.org/", "text/xml"], std.bytes.of_str(good)) == .Ok("{\"title\":\"T\",\"link\":\"\",\"ttl_minutes\":0,\"items\":[]}")
+    assert command(["feed", "https://e.org/", "text/xml"], std.bytes.of_str(good)) == .Ok("{\"title\":\"T\",\"link\":\"\",\"ttl_minutes\":0,\"partial\":false,\"items\":[]}")
     assert command(["feed", "https://e.org/", ""], std.bytes.of_str("<html>")) == .Err("This address is not a feed.")
     assert command(["feed", "https://e.org/", ""], std.bytes.of_str("<?xml version=\"1.0\" encoding=\"big5\"?><rss/>")) == .Err("This feed uses an unknown text encoding.")
     assert command(["feed", "https://e.org/", ""], std.bytes.of_str("<rss><channel><item><title>a<")) == .Err("This feed is broken XML.")

@@ -105,7 +105,13 @@ priv fn store(a: Answer) needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { 
     let t = now()
     match a.found {
         .New { feed, etag, last_modified } => {
-            reader.store.save(a.due.id, feed, etag, last_modified, reader.schedule.next_check(t, 0, feed.ttl_minutes.to_i64(), a.cache_control, a.retry_after), t)?
+            try {
+                reader.store.save(a.due.id, feed, etag, last_modified, reader.schedule.next_check(t, 0, feed.ttl_minutes.to_i64(), a.cache_control, a.retry_after), t)?
+            } catch { e => {
+                // The cause can be this feed, so it waits like any other failure.
+                log(a.due, "not stored: $e")
+                reader.store.failed(a.due.id, "The articles of this feed could not be stored.", reader.schedule.next_check(t, a.due.errors + 1, a.due.ttl_minutes, a.cache_control, a.retry_after))?
+            } }
         }
         .Same => reader.store.unchanged(a.due.id, reader.schedule.next_check(t, 0, a.due.ttl_minutes, a.cache_control, a.retry_after))?
         .Bad { why } => {

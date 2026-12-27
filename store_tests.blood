@@ -14,10 +14,10 @@ priv fn count(query: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.quer
 priv fn text(query: str) -> str needs { sql.Db } fails { sql.Error } { sql.query_one<Text>(query, [])?.t }
 
 priv fn item(key: str, title: str, published: Option<i64>) -> reader.feed.Item {
-    reader.feed.Item { key: key.clone(), link: "https://e.org/$key", title: title.clone(), author: "", published, html: "<p>$title</p>", text: title.clone(), snippet: title.clone(), image: "", audio: "", minutes: 1 }
+    reader.feed.Item { key: key.clone(), other_key: "", link: "https://e.org/$key", title: title.clone(), author: "", published, html: "<p>$title</p>", text: title.clone(), snippet: title.clone(), image: "", audio: "", minutes: 1 }
 }
 
-priv fn feed(items: Vec<reader.feed.Item>) -> reader.feed.Feed { reader.feed.Feed { title: "T", link: "https://e.org/", ttl_minutes: 0, items: items.clone() } }
+priv fn feed(items: Vec<reader.feed.Item>) -> reader.feed.Feed { reader.feed.Feed { title: "T", link: "https://e.org/", ttl_minutes: 0, partial: false, items: items.clone() } }
 
 /// Feed 1 with subscribers 1 and 2, and feed 2 with none.
 priv fn set_up() needs { sql.Db } fails { sql.Error } {
@@ -157,5 +157,57 @@ test "the worker's last run is kept" {
         heartbeat(5)?
         heartbeat(6)?
         assert count("SELECT last_run AS n FROM worker")? == 6
+    }
+}
+
+test "articles missing from the first change after a long quiet time get their 90 days" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(1, feed([item("a", "A", .None), item("b", "B", .None)]), "", "", 0, NOW)?
+        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) SELECT u.id, e.id, 1, 0 FROM users u, entries e")?
+        let later = NOW + 200 * DAY
+        save(1, feed([item("c", "C", .None)]), "", "", 0, later)?
+        clean_up(later)?
+        clean_up(later + 89 * DAY)?
+        assert text("SELECT group_concat(key, ' ') AS t FROM (SELECT key FROM entries ORDER BY key)")? == "a b c"
+        save(1, feed([item("c", "C", .None)]), "", "", 0, later + 90 * DAY)?
+        clean_up(later + 91 * DAY)?
+        assert text("SELECT group_concat(key, ' ') AS t FROM entries")? == "c"
+    }
+}
+
+test "a feed that broke off removes nothing and is fetched whole again" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        save(1, feed([item("a", "A", .None), item("b", "B", .None)]), "v1", "x", 0, NOW)?
+        sql.exec_script("INSERT INTO entry_state(user_id, entry_id, read, starred) SELECT u.id, e.id, 1, 0 FROM users u, entries e")?
+        let broken = feed([item("c", "C", .None)])
+        broken.partial = true
+        save(1, broken, "v2", "y", 0, NOW + DAY)?
+        assert text("SELECT etag || last_modified || body_at AS t FROM feeds WHERE id = 1")? == "$NOW"
+        clean_up(NOW + 365 * DAY)?
+        assert count("SELECT count(*) AS n FROM entries")? == 3
+    }
+}
+
+test "an article stays itself when its id starts or stops being shared" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        let alone = item("g", "One", .None)
+        alone.link = "https://e.org/1"
+        alone.other_key = alone.link.clone()
+        save(1, feed([alone.clone()]), "", "", 0, NOW)?
+        let shared = alone.clone()
+        shared.key = alone.link.clone()
+        shared.other_key = "g"
+        let second = item("https://e.org/2", "Two", .None)
+        second.link = "https://e.org/2"
+        second.other_key = "g"
+        save(1, feed([shared, second]), "", "", 0, NOW + 1)?
+        assert text("SELECT group_concat(id || title, ' ') AS t FROM (SELECT * FROM entries ORDER BY title)")? .starts_with("1One ")
+        assert count("SELECT count(*) AS n FROM entries")? == 2
+        save(1, feed([alone]), "", "", 0, NOW + 2)?
+        assert count("SELECT count(*) AS n FROM entries")? == 2
+        assert text("SELECT key AS t FROM entries WHERE id = 1")? == "g"
     }
 }

@@ -14,8 +14,8 @@ layer World: reader.child.Runner needs { std.sys.Clock } {
         }
         let title = std.text.from_utf8_lossy(input)
         if program != "reader" || title == "trap" { return .Failed { code: 134, stderr: "blood failure: index out of bounds" } }
-        let one = reader.feed.Item { key: "k", link: args[2].clone(), title: "Article", author: "", published: .None, html: "", text: "", snippet: "", image: "", audio: "", minutes: 1 }
-        .Done { stdout: std.bytes.of_str(std.json.encode(reader.feed.Feed { title, link: "", ttl_minutes: 0, items: [one] })), stderr: "" }
+        let one = reader.feed.Item { key: "k", other_key: "", link: args[2].clone(), title: "Article", author: "", published: .None, html: "", text: "", snippet: "", image: "", audio: "", minutes: 1 }
+        .Done { stdout: std.bytes.of_str(std.json.encode(reader.feed.Feed { title, link: "", ttl_minutes: 0, partial: false, items: [one] })), stderr: "" }
     }
 }
 
@@ -109,15 +109,24 @@ test "eight requests at a time in all" {
     }
 }
 
-test "a database error on one feed does not stop the others" {
+test "a feed that cannot be stored gets an error and waits like any other" {
     provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
         for name in ["good", "same"] { std.sys.DnsTable.set("$name.test", ["93.184.215.14"]) }
         follow(1, "http://good.test/")?
         follow(2, "http://same.test/")?
         sql.exec_script("DROP TABLE entry_body")?
-        assert round(here())? == Round { checked: 2, broken: true }
-        assert count("SELECT next_check AS n FROM feeds WHERE id = 1")? == 0
-        assert count("SELECT next_check AS n FROM feeds WHERE id = 2")? > 0
+        assert round(here())? == Round { checked: 2, broken: false }
+        assert text("SELECT last_error || errors AS t FROM feeds WHERE id = 1")? == "The articles of this feed could not be stored.1"
+        assert count("SELECT count(*) AS n FROM feeds WHERE next_check > 0")? == 2
+    }
+}
+
+test "a database that takes nothing is reported" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
+        std.sys.DnsTable.set("good.test", ["93.184.215.14"])
+        follow(1, "http://good.test/")?
+        sql.exec_script("CREATE TRIGGER t BEFORE UPDATE ON feeds BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        assert round(here())? == Round { checked: 1, broken: true }
     }
 }
 

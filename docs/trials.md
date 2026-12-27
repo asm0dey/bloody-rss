@@ -70,3 +70,5 @@ CREATE VIRTUAL TABLE entry_search USING fts5(title, body, content='', contentles
 - **20 times `kill -9`** at random moments of a full round, against a local copy of the feeds: both files stayed sound, no article
   was lost or doubled, and after one quiet round every article was in the search index with its latest title.
 - **One processor core:** 65 local feeds in 1.6 s. A database locked at start ends the worker with a message. A full disk was not tried.
+- **After the review:** Blood's SQLite refuses a text of 5 MB, so article text is cut at 1 MB. A feed that still cannot be stored gets its
+  own error and waits like any other failure. The reviewer saw 364 MB of memory with three large feeds.
