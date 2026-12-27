@@ -1,0 +1,192 @@
+/// Fetches web pages and feeds through curl. Every address is checked first and then pinned, so a
+/// feed can never make the server call a private host.
+namespace reader.fetch
+
+pub const MAX_BODY: u64 = 10_485_760
+const MAX_HEADERS: u64 = 1_048_576
+const MAX_REDIRECTS: u64 = 5
+const CURL_TIMED_OUT: u8 = 28
+const CURL_TOO_LARGE: u8 = 63
+
+pub struct Target { scheme: str, host: str, port: u16, url: str }
+
+pub struct Response { status: u16, headers: Vec<(str, str)>, body: Vec<u8>, final_url: str }
+
+@derive(Eq, Show)
+pub enum FetchFailure {
+    BadUrl
+    Refused { host: str }
+    NoAddress { host: str }
+    TooManyRedirects
+    TimedOut
+    TooLarge
+    Network { why: str }
+}
+
+/// The first header called `name` in any letter case, or an empty string.
+pub fn Response.header(r: Response, name: str) -> str {
+    for h in r.headers {
+        if std.text.eq_ignore_ascii_case(h.0, name) { return h.1.clone() }
+    }
+    ""
+}
+
+/// Reads an `http` or `https` address and rewrites it in one plain form. Refuses addresses with a user name.
+pub fn parse_target(url: str) -> Option<Target> {
+    for b in std.bytes.of_str(url) {
+        if b <= ' ' || b == 0x7f { return .None }
+    }
+    let .Ok(u) = try std.url.parse(url) else { return .None }
+    let port: u16 = match u.scheme {
+        "http" => 80
+        "https" => 443
+        _ => return .None
+    }
+    if !u.userinfo.is_empty() { return .None }
+    let host = u.host.replace("[", "").replace("]", "")
+    let six = host.contains(":")
+    if !six {
+        let .Ok(ascii) = try std.url.domain_to_ascii(host) else { return .None }
+        host = if ascii.ends_with(".") { ascii[..ascii.len() - 1].clone() } else { ascii.clone() }
+    }
+    if host.is_empty() { return .None }
+    let clean = if six { "${u.scheme}://[$host]" } else { "${u.scheme}://$host" }
+    if u.port is .Some(p) {
+        if p != port { clean.push(":$p") }
+        port = p
+    }
+    clean.push(if u.path.is_empty() { "/" } else { u.path })
+    if u.query is .Some(q) { clean.push("?$q") }
+    .Some(Target { scheme: u.scheme.clone(), host, port, url: clean })
+}
+
+/// curl's arguments for one request that can only connect to `address`.
+pub fn curl_args(target: Target, address: str, etag: str, last_modified: str) -> Vec<str> {
+    // `-q` must come first: it stops curl from reading a settings file.
+    let args: Vec<str> = []
+    for a in ["-q", "--silent", "--show-error", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-redirs", "0", "--max-time", "30", "--max-filesize", "$MAX_BODY", "--compressed", "--include", "--suppress-connect-headers", "--user-agent", "Reader/0.1"] {
+        args.push(a.clone())
+    }
+    let place = if address.contains(":") { "[$address]" } else { address.clone() }
+    args.push("--connect-to")
+    args.push("::$place:${target.port}")
+    if is_header_value(etag) {
+        args.push("--header")
+        args.push("If-None-Match: $etag")
+    }
+    if is_header_value(last_modified) {
+        args.push("--header")
+        args.push("If-Modified-Since: $last_modified")
+    }
+    args.push("--url")
+    args.push(target.url.clone())
+    args
+}
+
+priv fn is_header_value(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if b < ' ' || b == 0x7f { return false }
+    }
+    !s.is_empty()
+}
+
+/// Fetches `url`, following redirects and checking every step. Hosts in `private_hosts` may have private addresses.
+pub fn fetch(url: str, etag: str, last_modified: str, private_hosts: [str]) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
+    let next = url.clone()
+    for _ in 0..=MAX_REDIRECTS {
+        let .Some(target) = parse_target(next) else { return .Err(.BadUrl) }
+        let address = match checked_address(target.host, private_hosts) {
+            .Ok(a) => a
+            .Err(e) => return .Err(e)
+        }
+        let args = curl_args(target, address, etag, last_modified)
+        let outcome = reader.child.Runner.run("curl", args, [], 35_000, MAX_BODY + MAX_HEADERS)
+        if failure(outcome) is .Some(e) { return .Err(e.clone()) }
+        let .Done { stdout: raw, .. } = outcome else { return .Err(.TimedOut) }
+        let .Some(response) = parse_response(raw, target.url) else {
+            return .Err(.Network { why: "the server's answer made no sense" })
+        }
+        if response.body.len() > MAX_BODY { return .Err(.TooLarge) }
+        let place = response.header("location")
+        let moved = match response.status {
+            301 | 302 | 303 | 307 | 308 => !place.is_empty()
+            _ => false
+        }
+        if !moved { return .Ok(response) }
+        let .Ok(resolved) = try std.url.resolve(target.url, place) else { return .Err(.BadUrl) }
+        next = resolved.href()
+    }
+    .Err(.TooManyRedirects)
+}
+
+priv fn failure(outcome: reader.child.Outcome) -> Option<FetchFailure> {
+    match outcome {
+        .Done { .. } => .None
+        .Failed { code: CURL_TIMED_OUT, .. } | .TimedOut => .Some(.TimedOut)
+        .Failed { code: CURL_TOO_LARGE, .. } | .TooLarge => .Some(.TooLarge)
+        .Failed { stderr, .. } => .Some(.Network { why: stderr.trim().lines().get_cloned(0) ?? "curl failed" })
+        .Killed => .Some(.Network { why: "curl was stopped" })
+        .NotStarted { why } => .Some(.Network { why: why.clone() })
+    }
+}
+
+/// One address for `host`, or a refusal if any of its addresses is not public.
+priv fn checked_address(host: str, private_hosts: [str]) -> Result<str, FetchFailure> needs { std.sys.Dns } {
+    let found: Vec<str> = []
+    if http.parse_ip(host) is .Some(_) {
+        found.push(host.clone())
+    } else {
+        let .Ok(resolved) = try std.sys.Dns.resolve(host) else { return .Err(.NoAddress { host: host.clone() }) }
+        found = resolved
+    }
+    if found.is_empty() { return .Err(.NoAddress { host: host.clone() }) }
+    let allowed = false
+    for h in private_hosts {
+        if h == host { allowed = true }
+    }
+    if !allowed {
+        for a in found {
+            if !reader.address.is_public(a) { return .Err(.Refused { host: host.clone() }) }
+        }
+    }
+    // Containers often have no IPv6 route, so an IPv4 address wins when there is one.
+    for a in found {
+        if !a.contains(":") { return .Ok(a.clone()) }
+    }
+    .Ok(found[0].clone())
+}
+
+/// Splits curl's `--include` output, skipping interim 1xx answers.
+priv fn parse_response(raw: Vec<u8>, url: str) -> Option<Response> {
+    let at: u64 = 0
+    while true {
+        let head: Vec<str> = []
+        while true {
+            let end = at
+            while end < raw.len() && raw[end] != '\n' { end += 1 }
+            if end >= raw.len() { return .None }
+            let line = std.text.from_utf8_lossy(raw.view_of()[at..end]).trim()
+            at = end + 1
+            if line.is_empty() { break }
+            head.push(line)
+        }
+        if head.is_empty() || !head[0].starts_with("HTTP/") { return .None }
+        let words = head[0].split(" ")
+        if words.len() < 2 { return .None }
+        let parsed: Option<u64> = try std.num.parse_u64(words[1])
+        let .Some(status) = parsed else { return .None }
+        if status < 100 || status > 599 { return .None }
+        if status < 200 { continue }
+        let headers: Vec<(str, str)> = []
+        for i in 1..head.len() {
+            if (try head[i].find(":")) is .Ok(colon) {
+                let name: str = head[i][..colon].clone()
+                let rest: str = head[i][colon + 1..].clone()
+                let value: str = rest.trim().clone()
+                headers.push((name, value))
+            }
+        }
+        return .Some(Response { status: status.to_u16(), headers, body: raw.slice(at, raw.len()), final_url: url.clone() })
+    }
+    .None
+}

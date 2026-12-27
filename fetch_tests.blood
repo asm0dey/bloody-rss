@@ -1,0 +1,153 @@
+namespace reader.fetch
+
+fn target(url: str) -> str {
+    let .Some(t) = parse_target(url) else { return "none" }
+    "${t.scheme} ${t.host} ${t.port} ${t.url}"
+}
+
+test "web addresses are parsed and normalised" {
+    assert target("https://example.com/feed") == "https example.com 443 https://example.com/feed"
+    assert target("http://Example.COM") == "http example.com 80 http://example.com/"
+    assert target("http://example.com.:8080/a?b=c#d") == "http example.com 8080 http://example.com:8080/a?b=c"
+    assert target("https://пример.рф/лента") == "https xn--e1afmkfd.xn--p1ai 443 https://xn--e1afmkfd.xn--p1ai/%D0%BB%D0%B5%D0%BD%D1%82%D0%B0"
+    assert target("http:///x") == "http x 80 http://x/"
+    assert target("http://[::1]:81/x") == "http ::1 81 http://[::1]:81/x"
+}
+
+test "anything else is not an address we fetch" {
+    let wrong = ""
+    for url in ["file:///etc/passwd", "gopher://x", "http://user:pw@host/", "http://a b/", "http://host/\nx", "http://", "example.com", "", "-o/tmp/x"] {
+        if !(parse_target(url) is .None) { wrong.push("[$url]") }
+    }
+    assert wrong == ""
+}
+
+fn args_for(address: str, etag: str, modified: str) -> str {
+    let .Some(t) = parse_target("https://example.com/feed") else { return "none" }
+    std.text.join(curl_args(t, address, etag, modified), "|")
+}
+
+const COMMON: str = "-q|--silent|--show-error|--globoff|--noproxy|*|--proto|=http,https|--max-redirs|0|--max-time|30|--max-filesize|10485760|--compressed|--include|--suppress-connect-headers|--user-agent|Reader/0.1"
+
+test "curl gets the pinned address and nothing it could misread" {
+    assert args_for("93.184.215.14", "\"a\"", "") == "$COMMON|--connect-to|::93.184.215.14:443|--header|If-None-Match: \"a\"|--url|https://example.com/feed"
+    assert args_for("2606:4700::1111", "", "Sun, 27 Dec 2026 10:00:00 GMT") == "$COMMON|--connect-to|::[2606:4700::1111]:443|--header|If-Modified-Since: Sun, 27 Dec 2026 10:00:00 GMT|--url|https://example.com/feed"
+}
+
+test "a stored etag with a line break is left out" {
+    assert args_for("93.184.215.14", "a\r\nX-Evil: 1", "") == "$COMMON|--connect-to|::93.184.215.14:443|--url|https://example.com/feed"
+}
+
+/// Fails the test if curl is started at all.
+layer NoCurl: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        assert false
+        .Killed
+    }
+}
+
+/// Answers by address, and fails the test on one it does not know.
+layer FakeCurl: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        assert program == "curl"
+        let url = args[args.len() - 1]
+        let answer = match url {
+            "http://good.test/feed" => "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Type: text/xml\r\n\r\n<rss/>"
+            "http://hints.test/" => "HTTP/2 103 \r\nlink: x\r\n\r\nHTTP/2 200 \r\n\r\nbody\r\n\r\nmore"
+            "http://same.test/" => "HTTP/1.1 304 Not Modified\r\n\r\n"
+            "http://moved.test/a/b" => "HTTP/1.1 301 Moved\r\nLocation: ../c?d=1\r\n\r\nold"
+            "http://moved.test/c?d=1" => "HTTP/1.1 200 OK\r\n\r\nnew"
+            "http://sneaky.test/" => "HTTP/1.1 302 Found\r\nlocation: http://inside.test/admin\r\n\r\n"
+            "http://scheme.test/" => "HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\n\r\n"
+            "http://loop.test/" => "HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n"
+            "http://inside.test/admin" => "HTTP/1.1 200 OK\r\n\r\nsecret"
+            "http://slow.test/" => return .Failed { code: 28, stderr: "timed out" }
+            "http://big.test/" => return .Failed { code: 63, stderr: "too big" }
+            "http://down.test/" => return .Failed { code: 7, stderr: "refused\nMore details here" }
+            "http://garbage.test/" => "nonsense"
+            _ => {
+                assert url == "known"
+                ""
+            }
+        }
+        .Done { stdout: std.bytes.of_str(answer), stderr: "" }
+    }
+}
+
+fn names() needs { std.sys.DnsTable } {
+    for host in ["good", "hints", "same", "moved", "sneaky", "scheme", "loop", "slow", "big", "down", "garbage"] {
+        std.sys.DnsTable.set("$host.test", ["93.184.215.14"])
+    }
+    std.sys.DnsTable.set("inside.test", ["127.0.0.1"])
+    std.sys.DnsTable.set("mixed.test", ["93.184.215.14", "10.0.0.1"])
+    std.sys.DnsTable.set("127.1", ["127.0.0.1"])
+}
+
+fn body(r: Result<Response, FetchFailure>) -> str {
+    match r {
+        .Ok(x) => "${x.status} ${x.final_url} ${std.text.from_utf8_lossy(x.body)}"
+        .Err(e) => "$e"
+    }
+}
+
+test "a private address is refused before curl starts" {
+    provide { std.sys.Dns.Memory, NoCurl } {
+        names()
+        let wrong = ""
+        for url in ["http://inside.test/", "http://mixed.test/", "http://127.0.0.1/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://127.1/", "http://inside.test./"] {
+            if !(fetch(url, "", "", []) is .Err(.Refused { .. })) { wrong.push("[$url]") }
+        }
+        assert wrong == ""
+        assert fetch("http://unknown.test/", "", "", []) is .Err(.NoAddress { .. })
+        assert fetch("ftp://good.test/", "", "", []) is .Err(.BadUrl)
+    }
+}
+
+test "pages are fetched and redirects followed" {
+    provide { std.sys.Dns.Memory, FakeCurl } {
+        names()
+        assert body(fetch("http://good.test/feed", "", "", [])) == "200 http://good.test/feed <rss/>"
+        assert body(fetch("http://hints.test/", "", "", [])) == "200 http://hints.test/ body\r\n\r\nmore"
+        assert body(fetch("http://same.test/", "\"v1\"", "", [])) == "304 http://same.test/ "
+        assert body(fetch("http://moved.test/a/b", "", "", [])) == "200 http://moved.test/c?d=1 new"
+    }
+}
+
+test "headers are found whatever their case" {
+    provide { std.sys.Dns.Memory, FakeCurl } {
+        names()
+        let .Ok(r) = fetch("http://good.test/feed", "", "", []) else {
+            assert false
+            return
+        }
+        assert r.header("etag") == "\"v1\""
+        assert r.header("content-type") == "text/xml"
+        assert r.header("missing") == ""
+    }
+}
+
+test "a redirect cannot reach a private address, another scheme, or go on forever" {
+    provide { std.sys.Dns.Memory, FakeCurl } {
+        names()
+        assert fetch("http://sneaky.test/", "", "", []) is .Err(.Refused { host: "inside.test" })
+        assert fetch("http://scheme.test/", "", "", []) is .Err(.BadUrl)
+        assert fetch("http://loop.test/", "", "", []) is .Err(.TooManyRedirects)
+    }
+}
+
+test "a private host on the list is allowed" {
+    provide { std.sys.Dns.Memory, FakeCurl } {
+        names()
+        assert body(fetch("http://sneaky.test/", "", "", ["inside.test"])) == "200 http://inside.test/admin secret"
+    }
+}
+
+test "curl's failures are told apart" {
+    provide { std.sys.Dns.Memory, FakeCurl } {
+        names()
+        assert fetch("http://slow.test/", "", "", []) is .Err(.TimedOut)
+        assert fetch("http://big.test/", "", "", []) is .Err(.TooLarge)
+        assert fetch("http://down.test/", "", "", []) is .Err(.Network { why: "refused" })
+        assert fetch("http://garbage.test/", "", "", []) is .Err(.Network { .. })
+    }
+}

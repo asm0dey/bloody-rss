@@ -1,0 +1,44 @@
+/// Decides which network addresses the server may connect to.
+namespace reader.address
+
+/// IPv4 ranges that are private, reserved or otherwise not on the public internet: base and prefix length.
+const NOT_PUBLIC_V4: [(u32, u32); 16] = [
+    (0x0000_0000, 8), // this network
+    (0x0a00_0000, 8), // private
+    (0x6440_0000, 10), // carrier NAT
+    (0x7f00_0000, 8), // loopback
+    (0xa9fe_0000, 16), // link-local, cloud metadata
+    (0xac10_0000, 12), // private
+    (0xc000_0000, 24), // protocol assignments
+    (0xc000_0200, 24), // documentation
+    (0xc058_6300, 24), // 6to4 relay
+    (0xc0a8_0000, 16), // private
+    (0xc612_0000, 15), // benchmarking
+    (0xc633_6400, 24), // documentation
+    (0xcb00_7100, 24), // documentation
+    (0xe000_0000, 4), // multicast
+    (0xf000_0000, 4), // reserved, broadcast
+    (0xffff_ffff, 32), // broadcast
+]
+
+/// Whether `address` is a well-formed address on the public internet.
+pub fn is_public(address: str) -> bool {
+    match http.parse_ip(address) {
+        .Some(.V4 { addr }) => {
+            for r in NOT_PUBLIC_V4 {
+                let shift: u32 = 32 - r.1
+                if addr >> shift == r.0 >> shift { return false }
+            }
+            true
+        }
+        // Only 2000::/3 is handed out, so mapped, translated, local and multicast addresses all fail here.
+        .Some(.V6 { hi, .. }) => {
+            hi >> 61 == 1
+                && hi >> 41 != 0x2001_0000 >> 9 // Teredo and other protocol assignments
+                && hi >> 32 != 0x2001_0db8 // documentation
+                && hi >> 48 != 0x2002 // 6to4, which embeds an IPv4 address
+                && hi >> 44 != 0x3_fff0 // documentation
+        }
+        .None => false
+    }
+}

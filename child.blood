@@ -15,7 +15,7 @@ pub enum Outcome {
 
 pub service Runner default Runner.Live {
     /// Starts `program` directly, never through a shell, and waits for it to end.
-    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> Outcome;
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> Outcome from {};
 }
 
 pub layer Runner.Live: Runner needs { std.sys.Process } {
