@@ -21,6 +21,14 @@ It runs as user 10001 without capabilities, and only its volume can be written t
 
 `mise run image` builds the image `reader:dev` here, and `bash trials/container.sh` tries it.
 
+### Making a release
+
+1. Set the version in `package.blood` and in `compose.yaml`, and commit.
+2. `git tag v0.1.0`, then `git push origin main v0.1.0`.
+
+GitHub then tests everything, tries the image, and pushes that very image as `0.1.0`, `0.1` and `latest`, from version 1 on also as `1`. A tag that differs from `package.blood` stops
+at once. `v0.2.0-rc.1` is a candidate: it gets only its own tag. **A released migration must never change again**; a test holds their hashes.
+
 ## Settings
 
 All settings are environment variables. A wrong one stops the start with a message.

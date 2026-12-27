@@ -415,3 +415,12 @@ test "a database of a newer version is noticed" {
         assert is_newer()?
     }
 }
+
+test "a released migration stays as it is" {
+    // Databases with it are out there, and Reader does not start with a changed one. Add a new migration and its hash instead.
+    let released = "store 1 ac3a66c7827a91547c83cb5535feb05ca4f1a934a1ff531436a53b40739c6f8e search 1 98c949433c031b651e81f6c1135a3441dad31d5d7b01db8f513f2a8df997f74f "
+    let all = ""
+    for m in migrations() { all = "${all}store ${m.version} ${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(m.up)))} " }
+    for m in reader.search.migrations() { all = "${all}search ${m.version} ${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(m.up)))} " }
+    assert all == released
+}

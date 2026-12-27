@@ -8,6 +8,8 @@ RUN apk add --no-cache curl ca-certificates \
  && chown 10001:10001 /out/data
 
 FROM bellsoft/hardened-base:distroless-glibc@sha256:2448855182a648a96f7dd0048321f84f5d84f7d2cfd92c4eef0cee8b779e431e
+# So that GitHub shows the image at the repository.
+LABEL org.opencontainers.image.source=https://github.com/asm0dey/bloody-rss
 # Reader fetches feeds with curl. The base has no package manager.
 COPY --from=curl /out/ /
 COPY build/reader /app/reader

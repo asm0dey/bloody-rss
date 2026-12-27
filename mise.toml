@@ -1,6 +1,10 @@
 [tools]
 "github:anomalyco/blood" = "0.0.25"
 
+# Once after a fresh checkout.
+[tasks.fetch]
+run = "blood pkg fetch"
+
 [tasks.check]
 run = "blood check && blood lint"
 
