@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Add subscription</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&display=swap">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;cursor:pointer}
+input,select{font:inherit;color:inherit}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #bf3519;outline-offset:-2px}
+</style>
+</helmet>
+<div style="width: 640px; min-height: 844px; box-sizing: border-box; background: #c4cacf; color: #1b1f23; font-family: Figtree, system-ui, sans-serif; font-size: 16px; line-height: 1.45; padding: 48px 40px">
+  <section aria-labelledby="add-title" style="background: #ffffff; border-radius: 16px; padding: 28px; box-shadow: 0 8px 28px rgba(0,0,0,.2); display: flex; flex-direction: column; gap: 20px">
+    <h1 id="add-title" style="margin: 0; font-size: 24px">Add subscription</h1>
+    <div><label for="site" style="display: block; font-weight: 600; margin-bottom: 6px">Website or feed address</label>
+      <div style="display: flex; gap: 8px"><input id="site" type="url" value="https://harbour-birds.example" style="width: 100%; box-sizing: border-box; height: 48px; border: 1px solid #77828b; border-radius: 10px; background: #ffffff; padding: 0 14px"><button style="height: 48px; border: 0; border-radius: 10px; background: #d5dade; padding: 0 18px; font-weight: 600; white-space: nowrap">Find feeds</button></div></div>
+    <fieldset style="border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px"><legend style="font-weight: 600; padding: 0; margin-bottom: 8px">2 feeds found</legend>
+      <sc-for list="{{ feeds }}" as="x" hint-placeholder-count="2">
+        <button onClick="{{ x.pick }}" aria-pressed="{{ x.on }}" style="text-align: left; border: 2px solid {{ x.edge }}; border-radius: 12px; background: #ffffff; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">{{ x.name }}</span><span style="font-size: 14px; color: #505960">{{ x.info }}</span></button>
+      </sc-for></fieldset>
+    <div><label for="folder" style="display: block; font-weight: 600; margin-bottom: 6px">Folder</label>
+      <select id="folder" style="width: 100%; box-sizing: border-box; height: 48px; border: 1px solid #77828b; border-radius: 10px; background: #ffffff; padding: 0 14px"><option>Life</option><option>Tech</option><option>Design</option><option>New folder</option></select></div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px"><button style="height: 48px; border: 0; border-radius: 24px; background: transparent; padding: 0 20px; font-weight: 600">Cancel</button><button style="height: 48px; border: 0; border-radius: 24px; background: #bf3519; color: #ffffff; padding: 0 24px; font-weight: 600">Subscribe</button></div>
+    <div style="border-top: 1px solid #cdd3d8; padding-top: 20px"><h2 style="margin: 0 0 4px; font-size: 18px">Moving from another reader?</h2><p style="margin: 0 0 12px; color: #505960">Miniflux import keeps your folders, stars and read articles. An OPML file brings only feeds and folders.</p>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px"><button style="height: 44px; border: 1px solid #77828b; border-radius: 22px; background: #ffffff; padding: 0 16px">Import from Miniflux</button><button style="height: 44px; border: 1px solid #77828b; border-radius: 22px; background: #ffffff; padding: 0 16px">Upload OPML file</button></div></div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":640,"height":844}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { on: 0 }; }
+  renderVals() {
+    return { feeds: [['Harbour Birds', 'Full articles, about 3 a week'], ['Harbour Birds comments', 'Reader comments, about 40 a week']].map(([name, info], i) => ({ name, info, on: this.state.on === i, edge: this.state.on === i ? '#bf3519' : '#cdd3d8', pick: () => this.setState({ on: i }) })) };
+  }
+}
+</script>
+</body>
+</html>

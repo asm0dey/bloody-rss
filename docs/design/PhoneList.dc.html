@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phone article list</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&display=swap">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #bf3519;outline-offset:-2px}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; overflow: hidden; display: flex; flex-direction: column; background: {{ t.ground }}; color: {{ t.ink }}; font-family: Figtree, system-ui, sans-serif; font-size: 16px; line-height: 1.4">
+  <sc-if value="{{ onFeeds }}" hint-placeholder-val="{{ false }}">
+    <header style="display: flex; align-items: center; padding: 14px 8px 8px 20px"><h1 style="margin: 0 auto 0 0; font-size: 24px">Feeds</h1><button aria-label="Add subscription" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"></path></svg></button></header>
+    <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 20px; display: flex; flex-direction: column; gap: 2px"><sc-for list="{{ nav }}" as="n" hint-placeholder-count="10">
+      <button onClick="{{ n.pick }}" aria-pressed="{{ n.on }}" style="flex: 0 0 auto; min-height: 46px; border: 0; border-radius: 10px; text-align: left; padding: 0 12px 0 10px; display: flex; align-items: center; gap: 10px; background: {{ n.bg }}; font-weight: {{ n.weight }}; margin-top: {{ n.top }}">
+        <sc-if value="{{ n.letter }}" hint-placeholder-val="{{ true }}"><span aria-hidden="true" style="flex: 0 0 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: #ffffff; background: {{ n.tint }}">{{ n.letter }}</span></sc-if>
+        <span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ n.name }}</span>
+        <span style="font-size: 13px; font-weight: 400; color: {{ t.soft }}">{{ n.count }}</span>
+      </button>
+    </sc-for></div>
+  </sc-if>
+  <sc-if value="{{ onList }}" hint-placeholder-val="{{ true }}">
+    <header style="display: flex; align-items: center; padding: 14px 8px 8px">
+      <button onClick="{{ goFeeds }}" aria-label="Show feeds" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"></path></svg></button>
+      <div style="flex: 1; padding-left: 6px"><h1 style="margin: 0; font-size: 20px; line-height: 1.3">{{ heading }}</h1><div style="font-size: 13px; color: {{ t.soft }}">{{ unread }} unread</div></div>
+      <button onClick="{{ markAll }}" aria-label="Mark all as read" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12.5l5 5L17 8M12 16.5l1.5 1.5L22 9"></path></svg></button>
+    </header>
+    <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; display: flex; flex-direction: column; gap: 4px"><sc-if value="{{ empty }}" hint-placeholder-val="{{ false }}"><p style="padding: 24px 12px; margin: 0; color: {{ t.soft }}">Nothing here. Switch to All to see older articles.</p></sc-if>
+    <sc-for list="{{ items }}" as="i" hint-placeholder-count="7">
+      <button onClick="{{ i.pick }}" aria-pressed="{{ i.on }}" style="flex: 0 0 auto; border: 0; border-radius: 12px; text-align: left; padding: 11px 12px; background: {{ i.bg }}; display: flex; gap: 12px; align-items: center">
+        <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+          <span style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: {{ t.soft }}"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 4px; background: {{ i.dot }}"></span>{{ i.feed }}, {{ i.time }}</span>
+          <span style="font-size: 16px; line-height: 1.3; font-weight: {{ i.weight }}; color: {{ i.ink }}">{{ i.title }}</span>
+          <span style="font-size: 13px; color: {{ t.soft }}">{{ i.mins }} min read</span>
+        </span>
+        <sc-if value="{{ i.pic }}" hint-placeholder-val="{{ true }}"><svg aria-hidden="true" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice" style="flex: 0 0 76px; width: 76px; height: 76px; border-radius: 10px; background: {{ i.sky }}"><circle cx="{{ i.cx }}" cy="{{ i.cy }}" r="{{ i.r }}" fill="{{ i.sun }}"></circle><path d="{{ i.back }}" fill="{{ i.mid }}"></path><path d="{{ i.front }}" fill="{{ i.tint }}"></path></svg></sc-if>
+      </button>
+    </sc-for>
+</div>
+    <div role="group" aria-label="Show" style="display: flex; gap: 4px; padding: 4px; border-radius: 26px; background: {{ t.well }}; margin: 6px 16px 18px"><sc-for list="{{ tabs }}" as="b" hint-placeholder-count="3"><button onClick="{{ b.pick }}" aria-pressed="{{ b.on }}" style="flex: 1; min-height: 44px; border: 0; border-radius: 22px; font-weight: 600; background: {{ b.bg }}; color: {{ b.ink }}">{{ b.name }}</button></sc-for></div>
+  </sc-if>
+  <sc-if value="{{ onArticle }}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; overflow-y: auto; background: {{ t.sheet }}">
+      <button onClick="{{ goList }}" style="min-height: 48px; border: 0; background: transparent; padding: 0 16px; display: flex; align-items: center; gap: 8px; font-weight: 600"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg>{{ heading }}</button>
+      <article style="max-width: 640px; margin: 0 auto; padding: 20px 20px 40px">
+        <div style="display: flex; align-items: center; gap: 10px; color: {{ t.soft }}"><span aria-hidden="true" style="flex: 0 0 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: #ffffff; background: {{ cur.tint }}">{{ cur.letter }}</span>{{ cur.feed }}, {{ cur.author }}</div>
+        <h2 style="font-size: 29px; line-height: 1.12; margin: 12px 0 8px; text-wrap: balance">{{ cur.title }}</h2>
+        <div style="color: {{ t.soft }}">{{ cur.time }}, {{ cur.mins }} min read</div>
+        <svg aria-hidden="true" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice" style="display: block; width: 100%; height: 190px; border-radius: 12px; margin: 18px 0; background: {{ cur.sky }}"><circle cx="{{ cur.cx }}" cy="{{ cur.cy }}" r="{{ cur.r }}" fill="{{ cur.sun }}"></circle><path d="{{ cur.back }}" fill="{{ cur.mid }}"></path><path d="{{ cur.front }}" fill="{{ cur.tint }}"></path></svg>
+        <p style="font-size: 18px; line-height: 1.65; margin: 0 0 18px">{{ cur.snippet }} {{ cur.body }}</p>
+        <p style="font-size: 18px; line-height: 1.65; margin: 0">{{ cur.body2 }}</p>
+      </article>
+    </div>
+    <div style="display: flex; justify-content: space-around; padding: 6px 12px 18px; background: {{ t.sheet }}; border-top: 1px solid {{ t.line }}">
+      <button onClick="{{ prev }}" aria-label="Previous article" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 6l-6 6 6 6"></path></svg></button>
+      <button onClick="{{ cur.star }}" aria-label="{{ cur.starLabel }}" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="{{ cur.starFill }}" stroke="{{ cur.starStroke }}" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4 6.4 20.4l1.1-6.3L3 9.7l6.2-.9z"></path></svg></button>
+      <button onClick="{{ cur.toggleRead }}" style="min-height: 44px; border: 0; background: transparent; padding: 0 8px">{{ readLabel }}</button>
+      <button aria-label="Open original" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg></button>
+      <button onClick="{{ next }}" aria-label="Next article" style="width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; display: grid; place-items: center; flex: 0 0 44px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"></path></svg></button>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+const F = [['Tech', ['Kernel Notes', 'Heap & Stack', 'Small Servers']], ['Design', ['Type & Paper', 'Grid Letter']], ['Life', ['Slow Kitchen', 'Harbour Birds']]];
+const A = [
+['Kernel Notes','What a scheduler tick really costs','I measured it on three machines and got three different stories.','09:42','Ines Calder',0],
+['Type & Paper','The return of the ink trap','Notches cut for cheap newsprint now show up on phone screens.','09:15','Tomas Reil',0],
+['Small Servers','Running a household on one 8-watt box','Mail, photos, backups and a feed reader, with room to spare.','08:50','Ada Whitlock',1],
+['Heap & Stack','Escape analysis, explained with moving boxes','If the box never leaves the room, you never call the movers.','08:31','Jonas Pell',0],
+['Slow Kitchen','Beans want salt early','The old rule about tough skins does not survive a side-by-side test.','08:02','Mara Quist',0],
+['Harbour Birds','First goldeneyes of the winter','Eleven on the north basin before sunrise, diving in turns.','07:40','Piet Oland',1],
+['Grid Letter','Eight columns are enough','Twelve became a habit. Count what you actually align to.','07:12','Lena Ruiz',0],
+['Kernel Notes','Reading a flame graph from the bottom','Start with the widest plateau, not the tallest tower.','Yesterday','Ines Calder',0],
+['Heap & Stack','A queue is a promise about time','Unbounded queues only move the failure to a worse moment.','Yesterday','Jonas Pell',0],
+['Small Servers','Backups you have actually restored','A drill for the first Sunday of each month.','Yesterday','Ada Whitlock',0],
+['Slow Kitchen','Bread on a weeknight','Mix at breakfast, shape at six, eat at eight.','Yesterday','Mara Quist',0],
+['Type & Paper','Margins for thumbs','Paperbacks solved the phone reading problem a century ago.','Fri','Tomas Reil',0]];
+const L = { ground: '#e6e9ec', sheet: '#ffffff', well: '#d5dade', line: '#cdd3d8', ink: '#1b1f23', soft: '#505960', sel: '#ffffff', accent: '#bf3519', on: '#ffffff', read: '#505960' };
+const D = { ground: '#101214', sheet: '#1c1f22', well: '#25292d', line: '#31363b', ink: '#eef0f1', soft: '#a7afb5', sel: '#262a2e', accent: '#ff8a68', on: '#1b1210', read: '#a7afb5' };
+const FEED = { 'Kernel Notes': '#28589c', 'Heap & Stack': '#6a4a9c', 'Small Servers': '#35606b', 'Type & Paper': '#a63a24', 'Grid Letter': '#7a5a00', 'Slow Kitchen': '#8a4b1f', 'Harbour Birds': '#1f6473' };
+const ART = [
+{ cx: 120, cy: 28, r: 13, back: 'M0 64L40 34L72 60L104 40L160 70V100H0Z', front: 'M0 82L50 62L98 84L160 66V100H0Z' },
+{ cx: 46, cy: 40, r: 20, back: 'M0 70H160V100H0Z', front: 'M84 100V30H104V100ZM112 100V46H134V100Z' },
+{ cx: 80, cy: 58, r: 26, back: 'M0 60H160V100H0Z', front: 'M0 78Q20 70 40 78T80 78T120 78T160 78V100H0Z' }];
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { view: 'list', sel: 'All items', tab: 'All', dark: false, open: 5, read: { 1: 1, 2: 1, 5: 1, 9: 1 }, star: { 3: 1 } }; }
+  renderVals() {
+    const s = this.state, set = (o) => this.setState(o);
+    const inSel = (a, i) => s.sel === 'All items' || (s.sel === 'Starred' ? s.star[i] : a[0] === s.sel || (F.find((f) => f[0] === s.sel) || [0, []])[1].includes(a[0]));
+    const cnt = (fn) => A.filter((a, i) => !s.read[i] && fn(a)).length || '';
+    const body = 'The short version fits in a paragraph, but the interesting part is where the usual advice stops working.';
+    const body2 = 'I kept notes for a month and changed one thing at a time. Most of what I expected turned out to be true, and the exceptions were worth the trouble.';
+    const mk = (a, i) => ({ feed: a[0], title: a[1], snippet: a[2], time: a[3], author: a[4], body, body2, isRead: !!s.read[i],
+      starFill: s.star[i] ? (s.dark ? D : L).accent : 'none', starStroke: s.star[i] ? (s.dark ? D : L).accent : 'currentColor', starLabel: s.star[i] ? 'Remove star' : 'Add star',
+      star: () => set({ star: { ...s.star, [i]: !s.star[i] } }), unread: () => set({ read: { ...s.read, [i]: 0 } }), toggleRead: () => set({ read: { ...s.read, [i]: s.read[i] ? 0 : 1 } }),
+      pick: () => set({ view: 'article', open: i, read: { ...s.read, [i]: 1 } }), i });
+    const all = A.map(mk), shown = all.filter((x) => inSel(A[x.i], x.i));
+    const markAll = () => set({ read: Object.fromEntries(A.map((a, i) => [i, inSel(a, i) ? 1 : s.read[i]])) });
+    const t = s.dark ? D : L;
+    const deco = (x) => ({ ...x, letter: x.feed[0], tint: FEED[x.feed], sky: ['#c9dcea', '#f0d9c4', '#d3e3dd'][x.i % 3], sun: ['#fff6dc', '#e58a5b', '#f4b860'][x.i % 3], mid: ['#7f9db5', '#cfa98a', '#86a8a4'][x.i % 3], ...ART[x.i % 3], mins: 2 + (x.i * 5) % 9, pic: x.i % 4 !== 3 });
+    const row = (name, count, feed, top) => ({ name, count, letter: feed ? name[0] : '', tint: FEED[name] || '', top: top || '0px', on: s.sel === name, bg: s.sel === name ? t.sel : 'transparent', weight: feed ? 400 : 600, pick: () => set({ sel: name, view: 'list' }) });
+    const nav = [row('All items', cnt(() => true))];
+    F.forEach(([g, fs]) => { nav.push(row(g, cnt((a) => fs.includes(a[0])), 0, '10px')); fs.forEach((f) => nav.push(row(f, cnt((a) => a[0] === f), 1))); });
+    const list = shown.filter((x) => s.tab === 'All' || (s.tab === 'Starred' ? s.star[x.i] : !x.isRead || x.i === s.open)).map(deco);
+    const items = list.map((x) => ({ ...x, on: s.open === x.i, bg: s.open === x.i ? t.sel : 'transparent', weight: x.isRead ? 400 : 700, ink: x.isRead ? t.read : t.ink, dot: x.isRead ? 'transparent' : t.accent }));
+    const at = list.findIndex((x) => x.i === s.open), cur = deco(all[s.open]);
+    const tabs = ['Starred', 'Unread', 'All'].map((name) => ({ name, on: s.tab === name, bg: s.tab === name ? t.accent : 'transparent', ink: s.tab === name ? t.on : t.ink, pick: () => set({ tab: name }) }));
+    return { onFeeds: s.view === 'feeds', onList: s.view === 'list', onArticle: s.view === 'article', goFeeds: () => set({ view: 'feeds' }), goList: () => set({ view: 'list' }), t, nav, items, tabs, cur, markAll, heading: s.sel, empty: !items.length, unread: shown.filter((x) => !x.isRead).length, readLabel: cur.isRead ? 'Keep unread' : 'Mark as read',
+      flip: () => set({ dark: !s.dark }), flipLabel: s.dark ? 'Switch to light' : 'Switch to dark',
+      prev: () => at > 0 && list[at - 1].pick(), next: () => at < list.length - 1 && list[at + 1].pick() };
+  }
+}
+</script>
+</body>
+</html>

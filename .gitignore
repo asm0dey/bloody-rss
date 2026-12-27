@@ -1,0 +1,7 @@
+.blood/
+build/
+trials/private/
+*.db
+*.db-wal
+*.db-shm
+.superpowers/
