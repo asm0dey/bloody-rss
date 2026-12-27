@@ -44,7 +44,7 @@ on desktop, phone and in Capy Reader, and has switched the other two services of
 
 ## Constraints
 
-- Blood 0.0.24, pinned in `mise.toml` and in the package. Blood is pre-alpha: no backward
+- Blood 0.0.25, pinned in `mise.toml` and in the package. Blood is pre-alpha: no backward
   compatibility before 1.0, and its cryptography is unaudited.
 - A runtime trap in a request handler exits the whole server (status 101). Handlers and parsers
   use recoverable operations (`get_view`, `checked_add`, `parse_*`) on any outside data.
