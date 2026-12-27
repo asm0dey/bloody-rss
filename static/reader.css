@@ -176,6 +176,32 @@ details[open] .open { display: inline }
 .naming .field { flex: 1 1 220px }
 .question .grow { flex: 1 1 260px }
 
+.setting { padding: 14px 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px }
+.setting .grow { flex: 1 1 260px }
+.setting strong, .table strong { font-weight: 600 }
+.setting small, .table small { font-size: 15px }
+.segments { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 26px; background: var(--well) }
+.segments button { min-height: 44px; padding: 0 16px; border-radius: 22px; font-weight: 600 }
+.segments [aria-pressed="true"] { background: var(--accent); color: var(--on) }
+.segments [aria-pressed="true"]:focus-visible { outline-color: var(--on); outline-offset: -4px }
+.switch { width: 56px; height: 44px; display: grid; place-items: center }
+.switch i { width: 48px; height: 28px; padding: 3px; border-radius: 14px; background: var(--field); display: flex }
+.switch i::before { content: ""; width: 22px; height: 22px; border-radius: 11px; background: var(--sheet) }
+.switch[aria-checked="true"] i { background: var(--accent); justify-content: flex-end }
+.switch[aria-checked="true"] i::before { background: var(--on) }
+.keys { margin: 14px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 10px 32px }
+.keys div { display: flex; align-items: center; gap: 12px }
+.keys dt { flex: 0 0 84px }
+.keys dd { margin: 0 }
+kbd { padding: 3px 8px; border-radius: 6px; background: var(--well); font: inherit; font-size: 14px; font-weight: 600 }
+.table { position: relative; overflow-x: auto }
+table { border-collapse: collapse }
+.table table { width: 100%; min-width: 520px }
+.table th, .table td { height: 64px; padding: 10px 12px 10px 0; border-top: 1px solid var(--line); text-align: left; font-weight: 400 }
+.table thead th { height: auto; padding-top: 0; border: 0; font-size: 14px; font-weight: 600; color: var(--soft) }
+.remove { padding: 18px; border-radius: 12px; background: var(--warnbg); display: flex; flex-direction: column; gap: 12px }
+.remove p { max-width: 640px }
+
 /* Tablet: the list and the article. The feeds take the article's place. */
 @media (min-width: 760px) {
   body { font-size: 15px }

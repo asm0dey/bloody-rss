@@ -5,3 +5,4 @@ trials/private/
 *.db-wal
 *.db-shm
 .superpowers/
+.playwright-mcp/

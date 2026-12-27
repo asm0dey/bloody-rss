@@ -32,3 +32,28 @@ priv fn user(u: Stored, name: str, admin: bool) -> User {
     let preferences = (try std.json.decode<Preferences>(u.preferences)).ok() ?? Preferences {}
     User { id: u.id, name: name.clone(), display_name: u.display_name.clone(), admin, preferences }
 }
+
+pub fn save_preferences(user: i64, p: Preferences) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE users SET preferences = ${std.json.encode(p)} WHERE id = $user".exec()?
+}
+
+@derive(sql.Row)
+pub struct Person { id: i64, name: str, display_name: str, last_visit: i64, feeds: i64 }
+
+/// Everybody who was ever here. The last visitor comes first.
+pub fn people() -> Vec<Person> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT u.id, u.name, u.display_name, u.last_visit, count(s.feed_id) AS feeds FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id
+        GROUP BY u.id ORDER BY u.last_visit DESC, u.id".query_as<Person>()?
+}
+
+/// Deletes an account and everything that belongs to it.
+pub fn remove(id: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"DELETE FROM unread WHERE user_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM starred WHERE user_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM subscriptions WHERE user_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM folders WHERE user_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM lookups WHERE user_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM users WHERE id = $id")?
+    }?
+}

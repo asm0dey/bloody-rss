@@ -472,3 +472,77 @@ test "folder names are unique" {
         }
     }
 }
+
+test "settings" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    let form = "$ann$ORIGIN"
+                    let page = body(http.call(.Get, "/settings", ann))
+                    assert page.contains("data-theme=\"system\"") && page.contains("Article order") && page.contains("Shift + A")
+                    assert page.contains("href=\"https://auth.example/logout\">Sign out")
+                    assert !page.contains("/settings/people")
+                    assert body(http.call(.Get, "/all", ann)).contains("href=\"/settings\"")
+                    let newest = body(http.call(.Get, "/all?show=all", ann))
+                    let r = http.call(.Post, "/settings", form, "theme=dark&order=oldest&scroll=on")
+                    assert r.status == 303 && r.header("Location") == .Some("/settings")
+                    let after = body(http.call(.Get, "/settings", ann))
+                    assert after.contains("data-theme=\"dark\"") && after.contains("aria-checked=\"true\"")
+                    let oldest = body(http.call(.Get, "/all?show=all", ann))
+                    assert ids_of(oldest).len() == 2
+                    let turned = ids_of(oldest)
+                    turned.reverse()
+                    assert turned == ids_of(newest)
+                    for bad in ["theme=pink&order=oldest", "theme=dark&order=x", "order=newest", "theme=dark&order=newest&scroll=x", ""] {
+                        assert http.call(.Post, "/settings", form, bad).status == 400
+                    }
+                    assert http.call(.Post, "/settings", ann, "theme=light&order=newest").status == 403
+                    assert body(http.call(.Get, "/settings", ann)).contains("data-theme=\"dark\"")
+                    assert http.call(.Post, "/settings", form, "theme=light&order=newest").status == 303
+                    assert body(http.call(.Get, "/settings", ann)).contains("aria-checked=\"false\"")
+                    assert body(http.call(.Get, "/settings", signed("bo"))).contains("data-theme=\"system\"")
+                }
+            }
+        }
+    }
+}
+
+priv fn ids_of(page: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for part in page.split("id=\"a") { if part.contains("\"") { ids.push(part.split("\"")[0].clone()) } }
+    ids.filter({ i => number(.Some(i.clone())) > 0 })
+}
+
+test "only admins see and remove people" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")
+                    let bo = signed("bo", "admins")
+                    for path in ["/settings/people", "/settings/people?remove=2"] { assert http.call(.Get, path, ann).status == 404 }
+                    assert http.call(.Post, "/people/2/remove", "$ann$ORIGIN").status == 404
+                    let page = body(http.call(.Get, "/settings/people", bo))
+                    assert page.contains("ann") && page.contains("?remove=1") && !page.contains("?remove=2") && !page.contains("/people/1/remove")
+                    assert body(http.call(.Get, "/settings", bo)).contains("/settings/people")
+                    let asking = body(http.call(.Get, "/settings/people?remove=1", bo))
+                    assert asking.contains("action=\"/people/1/remove\"") && asking.contains("You cannot undo it.")
+                    assert !body(http.call(.Get, "/settings/people?remove=2", bo)).contains("/people/2/remove")
+                    assert !body(http.call(.Get, "/settings/people?remove=99", bo)).contains("/people/99/remove")
+                    assert http.call(.Post, "/people/1/remove", bo).status == 403
+                    assert http.call(.Post, "/people/2/remove", "$bo$ORIGIN").status == 400
+                    assert http.call(.Post, "/people/x/remove", "$bo$ORIGIN").status == 400
+                    assert count("SELECT count(*) AS n FROM users")? == 2
+                    let r = http.call(.Post, "/people/1/remove", "$bo$ORIGIN", "back=/settings/people")
+                    assert r.header("Location") == .Some("/settings/people")
+                    assert count("SELECT count(*) AS n FROM users WHERE id = 1")? == 0
+                    assert count("SELECT count(*) AS n FROM subscriptions WHERE user_id = 1")? == 0
+                }
+            }
+        }
+    }
+}

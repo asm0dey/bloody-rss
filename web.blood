@@ -16,6 +16,8 @@ const ARTICLE: u32 = 10
 const ADD: u32 = 25
 const LOOKUP: u32 = 26
 const FEEDS: u32 = 27
+const SETTINGS: u32 = 28
+const PEOPLE: u32 = 29
 /// From here on, addresses that change something.
 const READ: u32 = 30
 const STAR: u32 = 31
@@ -29,6 +31,8 @@ const FEED_LEAVE: u32 = 38
 const FOLDER_NEW: u32 = 39
 const FOLDER_NAME: u32 = 40
 const FOLDER_DROP: u32 = 41
+const PREFERENCES: u32 = 42
+const REMOVE: u32 = 43
 
 /// What became of a form.
 @derive(Copy)
@@ -52,7 +56,11 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Get, "/add/{lookup}", LOOKUP)?
         b.add(.Post, "/add", ASK)?
         b.add(.Post, "/subscribe", SUBSCRIBE)?
+        b.add(.Get, "/settings", SETTINGS)?
         b.add(.Get, "/settings/feeds", FEEDS)?
+        b.add(.Get, "/settings/people", PEOPLE)?
+        b.add(.Post, "/settings", PREFERENCES)?
+        b.add(.Post, "/people/{id}/remove", REMOVE)?
         b.add(.Post, "/feed/{id}/rename", FEED_NAME)?
         b.add(.Post, "/feed/{id}/move", FEED_MOVE)?
         b.add(.Post, "/feed/{id}/unsubscribe", FEED_LEAVE)?
@@ -86,9 +94,15 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     if req.route_id == HOME { return go("/all") }
     if req.route_id == ADD { return page(200, reader.page.add(user, version, reader.library.folders(user.id)?, .Empty)) }
     if req.route_id == LOOKUP { return looked(req, user, version)? }
-    if req.route_id == FEEDS {
+    // Other people do not learn that there is such a page.
+    if (req.route_id == PEOPLE || req.route_id == REMOVE) && !user.admin { return missing(user, version, "There is no page at this address.") }
+    if req.route_id >= FEEDS && req.route_id <= PEOPLE {
         let shell = reader.page.Shell { user: user.clone(), version: version.clone(), logout_url: settings.logout_url.clone() }
-        return page(200, reader.page.feeds_page(shell, reader.library.shelves(user.id)?, reader.library.folders(user.id)?))
+        return page(200, match req.route_id {
+            FEEDS => reader.page.feeds_page(shell, reader.library.shelves(user.id)?, reader.library.folders(user.id)?)
+            PEOPLE => reader.page.people_page(shell, reader.account.people()?, number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "remove")))
+            _ => reader.page.settings_page(shell)
+        })
     }
     if req.route_id < READ { return read(req, user, version)? }
     let form = match change(req, settings) {
@@ -98,6 +112,11 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     if req.route_id == ASK || req.route_id == SUBSCRIBE {
         let next = if req.route_id == ASK { ask(user, form)? } else { subscribe(user, form)? }
         return if next is .Some(path) { go(path) } else { unclear() }
+    }
+    if req.route_id == PREFERENCES {
+        let .Some(p) = preferences(form) else { return unclear() }
+        reader.account.save_preferences(user.id, p)?
+        return go("/settings")
     }
     match act(req.route_id, number(req.param(0)), user, form)? {
         .Done => {}
@@ -116,6 +135,16 @@ priv fn change(req: http.Request, settings: reader.serve.Settings) -> Result<Vec
 }
 
 priv fn unclear() -> http.Response { sentence(400, "Reader did not understand this form. Go back and try again.") }
+
+/// `None` if the form is not complete.
+priv fn preferences(form: [(str, str)]) -> Option<reader.account.Preferences> {
+    let theme = field(form, "theme")
+    let order = field(form, "order")
+    let scroll = field(form, "scroll")
+    let known = (theme == "system" || theme == "light" || theme == "dark") && (order == "newest" || order == "oldest") && (scroll.is_empty() || scroll == "on")
+    if !known { return .None }
+    .Some(reader.account.Preferences { theme, oldest_first: order == "oldest", read_on_scroll: scroll == "on" })
+}
 
 /// The page for a lookup, or `None` if the form is not complete.
 priv fn ask(user: reader.account.User, form: [(str, str)]) -> Option<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -194,6 +223,11 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             reader.library.move_feed(user.id, id, if folder == 0 { .None } else { .Some(folder) })?
         }
         FEED_LEAVE => reader.library.unsubscribe(user.id, id)?
+        REMOVE => {
+            // Otherwise the next click would make an empty account.
+            if id == 0 || id == user.id { return .Unclear }
+            reader.account.remove(id)?
+        }
         FOLDER_DROP => reader.library.drop_folder(user.id, id)?
         FOLDER_NEW | FOLDER_NAME => {
             let name = field(form, "name")

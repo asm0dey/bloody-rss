@@ -42,3 +42,33 @@ test "broken preferences give the defaults" {
         assert !visit("ann", "", false, NOW)?.preferences.oldest_first
     }
 }
+
+test "saved preferences come back" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let sam = visit("sam", "", false, NOW)?
+        let _ = visit("ann", "", false, NOW)?
+        save_preferences(sam.id, Preferences { theme: "dark", oldest_first: true, read_on_scroll: true })?
+        let p = visit("sam", "", false, NOW)?.preferences
+        assert p.theme == "dark" && p.oldest_first && p.read_on_scroll
+        assert visit("ann", "", false, NOW)?.preferences.theme == "system"
+    }
+}
+
+test "removing an account removes only its own rows" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let _ = visit("sam", "Sam", false, NOW)?
+        let _ = visit("ann", "Ann", false, NOW + 9)?
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a');
+            INSERT INTO folders(user_id, name) VALUES(1, 'A'), (2, 'A'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 1), (2, 1);
+            INSERT INTO unread(user_id, entry_id, feed_id, published) VALUES(1, 1, 1, 1), (2, 1, 1, 1);
+            INSERT INTO starred(user_id, entry_id, published) VALUES(1, 1, 1), (2, 1, 1); INSERT INTO lookups(user_id, address, created) VALUES(1, 'a', 1), (2, 'a', 1)")?
+        let all = people()?
+        assert all.len() == 2 && all[0].name == "ann" && all[0].display_name == "Ann" && all[0].last_visit == NOW + 9 && all[0].feeds == 1
+        remove(1)?
+        for table in ["subscriptions", "folders", "unread", "starred", "lookups"] {
+            assert count("SELECT count(*) AS n FROM $table")? == 1
+            assert count("SELECT user_id AS n FROM $table")? == 2
+        }
+        assert people()?.len() == 1
+    }
+}

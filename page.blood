@@ -193,7 +193,7 @@ pub fn feeds_pane(f: Frame) -> html.Html {
         let bad = if s.errors > 0 { html"<span class=\"warn\" role=\"img\" aria-label=\"This feed has a problem\" title=\"This feed has a problem\">${icon(WARNING)}</span>" } else { html"" }
         rows.push(row(f, .Feed { id: s.feed_id }, s.feed, if folder == 0 { "place loose" } else { "place" }, bad))
     }
-    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div>${button(f, "/refresh", [], round_button("Refresh feeds", icon(REFRESH)))}${icon_link("Add subscription", "add", "/add", icon(PLUS))}</div><div class=\"places\">$rows</div><a class=\"place gear\" href=\"/settings/feeds\">${icon(GEAR)}Settings</a>"
+    html"<div class=\"bar\"><div class=\"grow\"><strong>Reader</strong>$when</div>${button(f, "/refresh", [], round_button("Refresh feeds", icon(REFRESH)))}${icon_link("Add subscription", "add", "/add", icon(PLUS))}</div><div class=\"places\">$rows</div><a class=\"place gear\" href=\"/settings\">${icon(GEAR)}Settings</a>"
 }
 
 priv fn row(f: Frame, place: reader.library.Place, name: str, class: str, extra: html.Html) -> html.Html {
@@ -429,7 +429,9 @@ priv fn choices(feeds: Vec<reader.find.Found>, folders: Vec<reader.library.Folde
 
 /// The frame around the pages of the settings.
 priv fn settings(shell: Shell, path: str, title: str, side: html.Html, content: html.Html) -> html.Html {
-    let links = html.each([("/settings/feeds", "Feeds and folders")], { x =>
+    let pages: Vec<(str, str)> = [("/settings", "Reading"), ("/settings/feeds", "Feeds and folders")]
+    if shell.user.admin { pages.push(("/settings/people", "People")) }
+    let links = html.each(pages, { x =>
         let here = if x.0 == path { html.attr("aria-current", "page") } else { html.attr("data-page", "") }
         html"<a class=\"place\" href=\"${x.0}\" $here>${x.1}</a>"
     })
@@ -486,6 +488,50 @@ priv fn feed_row(s: reader.library.Shelf, folders: Vec<reader.library.Folder>) -
     let rename = opener("Rename", s.feed, "Cancel", name_form("Your name for this feed", "/feed/${s.feed_id}/rename", s.feed))
     let leave = opener("Unsubscribe", "from ${s.feed}", "Keep it", question("/feed/${s.feed_id}/unsubscribe", "Unsubscribe from ${s.feed}?", html"Its articles leave your lists. Articles you starred stay in Starred.", "Unsubscribe"))
     html"<div class=\"feed\" id=\"feed${s.feed_id}\">${badge(s.feed_id, s.feed)}<div class=\"grow\"><strong>${s.feed}</strong><small class=\"url\">${s.url}</small>$bad</div>$to$rename$leave</div>"
+}
+
+/// Every button sends all preferences, with its own one changed.
+pub fn settings_page(shell: Shell) -> html.Html {
+    let p = shell.user.preferences
+    let order = if p.oldest_first { "oldest" } else { "newest" }
+    let scroll = if p.read_on_scroll { "on" } else { "" }
+    let theme = segments("theme", p.theme, [("system", "System"), ("light", "Light"), ("dark", "Dark")], html"${hidden("order", order)}${hidden("scroll", scroll)}")
+    let orders = segments("order", order, [("newest", "Newest first"), ("oldest", "Oldest first")], html"${hidden("theme", p.theme)}${hidden("scroll", scroll)}")
+    let switch = html"<form method=\"post\" action=\"/settings\">${hidden("theme", p.theme)}${hidden("order", order)}<button class=\"switch\" role=\"switch\" aria-checked=\"${if p.read_on_scroll { "true" } else { "false" }}\" aria-label=\"Mark as read while scrolling\" name=\"scroll\" value=\"${if p.read_on_scroll { "" } else { "on" }}\"><i></i></button></form>"
+    let keys = html.each([("j / k", "Next, previous"), ("s", "Star"), ("m", "Read or unread"), ("v", "Open original"), ("r", "Refresh"), ("Shift + A", "Mark all as read"), ("/", "Search"), ("?", "Show this list")], { k =>
+        html"<div><dt><kbd>${k.0}</kbd></dt><dd>${k.1}</dd></div>"
+    })
+    settings(shell, "/settings", "Reading", html"", html"<div>${choice("Theme", "System follows your device.", theme)}${choice("Article order", "Applies to every list.", orders)}${choice("Mark as read while scrolling", "Articles become read when they leave the top of the list.", switch)}</div>
+<section id=\"keys\"><h2>Keyboard shortcuts</h2><dl class=\"keys\">$keys</dl></section>")
+}
+
+priv fn choice(title: str, text: str, control: html.Html) -> html.Html {
+    html"<div class=\"setting\"><div class=\"grow\"><strong>$title</strong><small>$text</small></div>$control</div>"
+}
+
+priv fn hidden(name: str, value: str) -> html.Html { html"<input type=\"hidden\" name=\"$name\" value=\"$value\">" }
+
+priv fn segments(name: str, now: str, options: [(str, str)], rest: html.Html) -> html.Html {
+    let buttons = html.each(options, { x => html"<button name=\"$name\" value=\"${x.0}\" aria-pressed=\"${if x.0 == now { "true" } else { "false" }}\">${x.1}</button>" })
+    html"<form method=\"post\" action=\"/settings\">$rest<div class=\"segments\" role=\"group\" aria-label=\"${if name == "theme" { "Theme" } else { "Article order" }}\">$buttons</div></form>"
+}
+
+/// `asked` is the account that the admin is about to remove, or 0.
+pub fn people_page(shell: Shell, people: [reader.account.Person], asked: i64) -> html.Html {
+    let question = html""
+    let rows: Vec<html.Html> = []
+    for p in people {
+        let name = if p.display_name.is_empty() { p.name.clone() } else { p.display_name.clone() }
+        let other = p.id != shell.user.id
+        let remove = if other { html"<a class=\"edge\" href=\"/settings/people?remove=${p.id}#remove\">Remove<span class=\"hidden\"> $name</span></a>" } else { html"" }
+        rows.push(html"<tr><th scope=\"row\"><strong>$name</strong><small>${p.name}</small></th><td>${time(p.last_visit)}</td><td>${p.feeds}</td><td>$remove</td></tr>")
+        if other && p.id == asked {
+            question = html"<section class=\"remove\" id=\"remove\"><h2>Remove $name?</h2><p>This deletes their subscriptions and stars. You cannot undo it. To keep them out, also remove them in Authelia. Otherwise their next visit creates an empty account.</p>
+<div class=\"choices\"><form method=\"post\" action=\"/people/${p.id}/remove\">${hidden("back", "/settings/people")}<button class=\"main\">Remove account</button></form><a class=\"plain\" href=\"/settings/people\">Keep account</a></div></section>"
+        }
+    }
+    settings(shell, "/settings/people", "People", html"", html"<p class=\"soft\">Authelia decides who can sign in. An account appears here on the first visit. Only admins see this page.</p>
+<div class=\"table\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Last visit</th><th scope=\"col\">Feeds</th><th scope=\"col\"><span class=\"hidden\">Actions</span></th></tr></thead><tbody>$rows</tbody></table></div>$question")
 }
 
 /// Folders inside a `<select>`, where the template package takes no pieces of HTML.
