@@ -138,3 +138,24 @@ Release build on the owner's computer, 27 December 2026. 100,000 articles of 4 k
 - **A plain join with the subscriptions** made 250 articles take 279 ms. A left join, as in the lists, brought it to 14.
 - **20,000 random broken requests** in two rounds: no crash, nothing in the log. 1,136 of them got an answer with 200.
 - Not tried: the app on a phone, and the openresty snippet.
+
+## Part 5: moving in, measured
+
+Release build on the owner's computer, 27 December 2026.
+
+- **A real Miniflux 2.3.7 in containers** (`trials/miniflux/run.sh`): 7 feeds with 910 articles, among them feeds without ids and with doubled ids, one with a
+  password and one with filter rules, its media proxy on. Feeds, folders, names, articles, unread, starred and dates agree on both sides after the import,
+  after the feeds were fetched, and after a second import. Pictures point to their own sites. Miniflux is unchanged, and the key is in no file.
+- **The owner's own Miniflux,** only read from: 27 feeds in 6 folders and 6,042 articles in 26 seconds. All articles and all 5,486 unread marks arrived. The feeds themselves
+  then brought 173 more, 23 of them newer than Miniflux's last check and so unread.
+
+| Import from a fast stand-in | Time | Memory | List page meanwhile, middle / 95 % / worst |
+|---|---|---|---|
+| 3,055 articles in 65 feeds | 2.7 s | 34 MB | 4 / 7 / 7 ms |
+| 20,000 in 20 feeds | 11 s | 41 MB | 12 / 22 / 22 ms |
+| 100,000 in 20 feeds | 60 s | 42 MB | 37 / 64 / 75 ms |
+
+- **Killed ten times** at random moments and then finished: the same result as in one go, database sound.
+- **10,000 broken files:** 7,000 OPML files, Miniflux answers and pages, 3,000 uploads. No crash, not even in the child processes.
+- **The page "Import and export":** axe finds no violation in any state, light and dark, at 390, 800 and 1360 px; no sideways scrolling.
+- Not tried: a Miniflux behind a custom media proxy (its picture addresses cannot be recognised and stay as they are), and starred articles from the owner's Miniflux, because it has none.

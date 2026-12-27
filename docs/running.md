@@ -19,7 +19,7 @@ All settings are environment variables. A wrong one stops the start with a messa
 | `READER_SYNC_LISTEN` | no, `127.0.0.1:8081` | IPv4 address and port for phone apps. |
 | `READER_STATIC` | no, `static` | Folder with the styles, script, font and icon. |
 | `READER_LOGOUT_URL` | no | Where "Sign out" leads, such as `https://auth.example/logout`. Without it there is no such link. |
-| `READER_ADMIN_GROUP` | no, `admins` | People in this Authelia group see the "People" page. |
+| `READER_ADMIN_GROUP` | no, `admins` | People in this Authelia group see the "People" page and may import from Miniflux. |
 | `READER_PRIVATE_HOSTS` | no | Hosts inside your own network that may be read as feeds, separated by commas. All other private addresses are refused. |
 | `READER_DEV_USER` | no | Signs everybody in as this user. Only for development, and only on `127.0.0.1`. |
 
@@ -98,6 +98,16 @@ the address of the site, your user name, and that password.
 
 - One password for each device, so that a lost phone can be revoked alone.
 - Somebody whom you remove from Authelia can still sync until an admin removes the account under "People".
+
+## Moving from Miniflux
+
+1. In Miniflux: Settings, API Keys, create a key.
+2. In Reader, as an admin: Settings, "Import and export". Enter the address of Miniflux and the key, then "Check Miniflux".
+3. Read what Reader cannot follow, then import. It only reads from Miniflux. 6,000 articles took half a minute.
+4. Delete the key in Miniflux.
+
+A Miniflux in your own network must be in `READER_PRIVATE_HOSTS`. The key is kept in memory for the import and stored nowhere, so an import that
+Reader's restart ends must be started again with the key. Nothing is added twice. Everybody can upload and download feeds as OPML, up to 1 MB and 5,000 feeds.
 
 ## Is it well?
 

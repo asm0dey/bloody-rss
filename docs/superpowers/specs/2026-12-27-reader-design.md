@@ -81,8 +81,7 @@ The search index is a second SQLite file that only `work` writes, because Blood 
 that held the write lock for seconds. After a crash `work` indexes whatever is missing.
 
 Namespaces: `store` (all SQL), `feed` (RSS, Atom, RDF, JSON Feed, dates, encodings), `clean` (the
-sanitiser), `extract` (full articles), `fetch` (curl and address rules), `web` (routes, pages), `sync` (Google Reader protocol), `account`, `transfer` (OPML,
-Miniflux). Each reaches the outside world only through Blood services, so tests swap in fakes.
+sanitiser), `extract` (full articles), `fetch` (curl and address rules), `web` (routes, pages), `sync` (Google Reader protocol), `account`, `opml`, `miniflux` (its API), `import`. Each reaches the outside world only through Blood services, so tests swap in fakes.
 
 ## Data
 
@@ -99,6 +98,7 @@ Miniflux). Each reaches the outside world only through Blood services, so tests 
   row for each subscriber, unless it was published before the subscription's read-before date. Working it out from
   read marks took 300 ms for the counts at 100,000 articles; with this table they take 1.2 ms.
 - `starred`: user, entry, published.
+- `imports`: imports from Miniflux with their state and numbers, never the API key.
 - `lookups`: an address that a user typed under "Add subscription", and the feeds found there. Deleted after a day.
 - `entry_search`, in its own file: full-text index over title and plain text.
 
@@ -140,7 +140,10 @@ Ideas taken from Miniflux: conditional requests, polite scheduling, back-off.
 - **Experimental in the first version** (see "Try first").
 - Each subscription has a "Fetch full articles" switch, off by default, and each article has a "Full article" button.
 - With the switch on, the worker fetches new articles' pages before the articles appear for that user, so Capy Reader
-  gets the full text too. If the page is slow or fails, the article appears with the feed's own text.
+  gets the full text too. If the page is slow or fails, the article appears with the feed's own text. At most 20 pages and 60 seconds for
+  each feed and round; the articles beyond that appear with the feed's text.
+- The button stands next to the reading time. It says "Getting the full article…", then the full text appears and the button becomes
+  "Feed's own text". On a failure the reason and "Open original" appear. With the switch on, the full text shows at once.
 - Pages go through the same address checks, limits and per-host pacing as feeds, then the same sanitiser.
 - The main text is found by scoring: text length, link density, headings and tag names, as Readability does.
   A result shorter than the feed's own text is discarded.
@@ -240,9 +243,12 @@ the generic "reader" one). Capy is GPL-3.0: we read it to learn the calls and co
 
 1. The user enters the Miniflux address and an API key. The key is used for the import and never stored.
 2. First it lists feeds that Reader cannot handle yet, such as those with a password or custom filter rules.
-   Then it brings folders, feeds, the full-article switch (Miniflux's "crawler"), and all starred, unread and read articles that Miniflux still has. Each
-   imported subscription also gets the import date as its read-before date, so older articles found by the
-   first fetch do not show up as unread. It shows progress and can be run again without duplicates.
+   Then it brings folders, feeds, the full-article switch (Miniflux's "crawler"), and all starred, unread and read articles that Miniflux still has. A
+   feed that Reader cannot handle still brings its starred articles. The read-before date of each imported subscription is the time of
+   Miniflux's last check of that feed, so what Miniflux has not seen is unread and older articles from the first fetch are not. For a feed that
+   Miniflux currently fails to read, it is the date of its newest article there.
+   Progress has two steps, "Folders and feeds" and "Articles". It can be run again without duplicates, and never undoes what the user did in
+   Reader since then. The one exception: a feed that the user left in Reader comes back.
 3. Capy Reader gets a new account pointing at Reader.
 4. Both systems run side by side. When the owner is satisfied, openresty points
    `news.asm0dey.site` at Reader, and the Miniflux address is redirected or removed. The owner does this step.
