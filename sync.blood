@@ -5,8 +5,16 @@ const LOGIN: u32 = 1
 const TOKEN: u32 = 2
 const SUBSCRIPTIONS: u32 = 3
 const TAGS: u32 = 4
+const IDS: u32 = 5
+const CONTENTS: u32 = 6
 
 const LABEL: str = "user/-/label/"
+const STATE: str = "user/-/state/com.google/"
+const ITEM: str = "tag:google.com,2005:reader/item/"
+
+const MOST_IDS: i64 = 10_000
+/// Their texts must fit into memory together.
+const MOST_CONTENTS: u64 = 1_000
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -24,12 +32,50 @@ struct Tag { id: str, @std.Json(rename: "type") kind: str }
 @derive(std.Json)
 struct Tags { tags: Vec<Tag> }
 
+@derive(std.Json)
+struct ItemRef { id: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ItemRefs { item_refs: Vec<ItemRef>, @std.Json(omit_empty) continuation: str }
+
+@derive(std.Json)
+struct Link { href: str }
+
+@derive(std.Json)
+struct Summary { content: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Origin { stream_id: str, html_url: str, title: str }
+
+@derive(std.Json)
+struct Enclosure { href: str, @std.Json(rename: "type") kind: str }
+
+@derive(std.Json)
+struct Item {
+    id: str
+    published: i64
+    title: str
+    author: str
+    canonical: Vec<Link>
+    summary: Summary
+    origin: Origin
+    categories: Vec<str>
+    @std.Json(omit_empty) enclosure: Vec<Enclosure>
+}
+
+@derive(std.Json)
+struct Items { items: Vec<Item> }
+
 pub layer Sync(settings: reader.serve.Settings): http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Post, "/accounts/ClientLogin", LOGIN)?
         b.add(.Get, "/reader/api/0/token", TOKEN)?
         b.add(.Get, "/reader/api/0/subscription/list", SUBSCRIPTIONS)?
         b.add(.Get, "/reader/api/0/tag/list", TAGS)?
+        b.add(.Get, "/reader/api/0/stream/items/ids", IDS)?
+        b.add(.Post, "/reader/api/0/stream/items/contents", CONTENTS)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -55,7 +101,98 @@ priv fn answer(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock
         // Tokens against forged forms protect cookies, and there are none here.
         TOKEN => http.Response.text(200, "reader")
         SUBSCRIPTIONS => http.Response.json(200, Subscriptions { subscriptions: reader.library.shelves(user.id)?.map({ s => subscription(s) }) })
+        IDS => item_ids(user.id, http.Form.parse(std.text.from_utf8_lossy(req.query())))?
+        CONTENTS => contents(user.id, all(form, "i"))?
         _ => http.Response.json(200, Tags { tags: reader.library.folders(user.id)?.map({ d => Tag { id: "$LABEL${d.name}", kind: "folder" } }) })
+    }
+}
+
+priv fn bad(why: str) -> http.Response { http.Response.text(400, why.clone()) }
+
+/// The values of every field with this name.
+priv fn all(form: [(str, str)], name: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for f in form { if f.0 == name { found.push(f.1.clone()) } }
+    found
+}
+
+priv fn number(text: str) -> Option<i64> { (try std.num.parse_i64(text)).ok() }
+
+/// What comes after `user/-/state/com.google/` or, with `kind` "label", after `user/-/label/`. Some apps write the user instead of "-".
+priv fn after(id: str, kind: str) -> Option<str> {
+    let parts = id.split("/")
+    let skip: u64 = if kind == "label" { 3 } else { 4 }
+    if parts.len() <= skip || parts[0] != "user" || parts[2] != kind || kind == "state" && parts[3] != "com.google" { return .None }
+    let rest = std.text.join(parts[skip..].to_vec(), "/")
+    if rest.is_empty() { .None } else { .Some(rest) }
+}
+
+priv fn feed_id(id: str) -> Option<i64> {
+    let parts = id.split("feed/")
+    if parts.len() == 2 && parts[0].is_empty() { number(parts[1]) } else { .None }
+}
+
+/// The number of an article, which apps send as a decimal number or as 16 hex digits in a long name.
+priv fn item_id(id: str) -> Option<i64> {
+    let parts = id.split(ITEM)
+    if parts.len() != 2 || !parts[0].is_empty() { return number(id) }
+    let .Ok(bytes) = try std.enc.hex_decode_vec(parts[1]) else { return .None }
+    if bytes.len() != 8 || bytes[0] > 127 { return .None }
+    let n: i64 = 0
+    for b in bytes { n = n * 256 + b.to_i64() }
+    .Some(n)
+}
+
+priv fn item_ids(user: i64, query: [(str, str)]) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let stream = http.Form.get_cloned(query, "s") ?? ""
+    let place = reader.library.Place.Everything
+    let only = reader.library.Only.Any
+    if feed_id(stream) is .Some(id) {
+        place = .Feed { id }
+    } else if after(stream, "label") is .Some(name) {
+        // No folder has the number 0.
+        place = .Folder { id: reader.library.folder_named(user, name)? ?? 0 }
+    } else {
+        match after(stream, "state") ?? "" {
+            "reading-list" => {}
+            "starred" => { only = .Starred }
+            "read" => { only = .Read }
+            _ => return bad("Unknown stream")
+        }
+    }
+    let without = http.Form.get_cloned(query, "xt") ?? ""
+    let unread = after(without, "state") == .Some("read")
+    if !without.is_empty() && !unread { return bad("Only read articles can be left out") }
+    let start = http.Form.get_cloned(query, "c") ?? ""
+    if !start.is_empty() && number(start) is .None { return bad("Unknown continuation") }
+    let asked = number(http.Form.get_cloned(query, "n") ?? "") ?? MOST_IDS
+    let limit = if asked < 1 || asked > MOST_IDS { MOST_IDS } else { asked }
+    let ids = reader.library.stream_ids(user, place, only, unread, number(http.Form.get_cloned(query, "ot") ?? "") ?? std.i64.MIN, number(start), limit + 1)?
+    let more = ids.len() > limit.to_u64()
+    if more { ids.truncate(limit.to_u64()) }
+    let continuation = if more { "${ids[ids.len() - 1]}" } else { "" }
+    http.Response.json(200, ItemRefs { item_refs: ids.map({ id => ItemRef { id: "$id" } }), continuation })
+}
+
+/// Articles that are gone or not the user's are left out.
+priv fn contents(user: i64, names: Vec<str>) -> http.Response needs { sql.Db } fails { sql.Error } {
+    if names.len() > MOST_CONTENTS { return bad("At most $MOST_CONTENTS articles at once") }
+    let ids: Vec<i64> = []
+    for n in names { if item_id(n) is .Some(id) { ids.push(id) } }
+    http.Response.json(200, Items { items: reader.library.contents(user, ids)?.map({ c => item(c) }) })
+}
+
+priv fn item(c: reader.library.Content) -> Item {
+    let categories: Vec<str> = ["${STATE}reading-list"]
+    if c.unread == 0 { categories.push("${STATE}read") }
+    if c.starred > 0 { categories.push("${STATE}starred") }
+    Item {
+        id: "$ITEM${std.text.fmt_hex_u64(c.id.to_u64(), 16)}", published: c.published, title: c.title.clone(), author: c.author.clone()
+        canonical: if c.link.is_empty() { [] } else { [Link { href: c.link.clone() }] }
+        summary: Summary { content: c.html.clone() }
+        origin: Origin { stream_id: "feed/${c.feed_id}", html_url: c.site.clone(), title: c.feed.clone() }
+        categories
+        enclosure: if c.audio.is_empty() { [] } else { [Enclosure { href: c.audio.clone(), kind: "audio/mpeg" }] }
     }
 }
 

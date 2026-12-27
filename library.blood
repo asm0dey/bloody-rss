@@ -151,6 +151,33 @@ struct Beside { before: i64, after: i64 }
 /// The highest article id. "Mark all as read" goes up to the one that existed when the page was made.
 pub fn newest() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT coalesce(max(id), 0) AS n FROM entries".query_one<Number>()?.n }
 
+@derive(Copy)
+pub enum Only { Any, Starred, Read }
+
+/// Ids for a phone app, highest first, so that new articles do not move the pages. Only of feeds that the user follows.
+pub fn stream_ids(user: i64, place: Place, only: Only, unread: bool, since: i64, below: Option<i64>, limit: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let feeds = feeds_in(user, place)
+    let source = if unread { sql"SELECT entry_id AS n FROM unread WHERE user_id = $user AND entry_id" } else { sql"SELECT id AS n FROM entries WHERE id" }
+    let kind = match only {
+        .Any => sql""
+        .Starred => sql" AND n IN (SELECT entry_id FROM starred WHERE user_id = $user)"
+        .Read => sql" AND n NOT IN (SELECT entry_id FROM unread WHERE user_id = $user)"
+    }
+    sql"$source < ${below ?? std.i64.MAX} AND published >= $since AND feed_id IN ($feeds)$kind ORDER BY n DESC LIMIT $limit".query_as<Number>()?.map({ i => i.n })
+}
+
+@derive(sql.Row)
+pub struct Content { id: i64, feed_id: i64, feed: str, site: str, title: str, author: str, link: str, audio: str, published: i64, html: str, unread: i64, starred: i64 }
+
+/// The articles with these ids for a phone app. Only of feeds that the user follows.
+pub fn contents(user: i64, ids: Vec<i64>) -> Vec<Content> needs { sql.Db } fails { sql.Error } {
+    sql"WITH p AS MATERIALIZED (SELECT DISTINCT value AS id FROM json_each(${std.json.encode(ids)}))
+        SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, f.link AS site, coalesce(nullif(e.title, ''), e.snippet) AS title, e.author, e.link, e.audio, e.published, b.html,
+          EXISTS(SELECT 1 FROM unread u WHERE u.user_id = $user AND u.entry_id = e.id) AS unread, EXISTS(SELECT 1 FROM starred x WHERE x.user_id = $user AND x.entry_id = e.id) AS starred
+        FROM p JOIN entries e ON e.id = p.id JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id JOIN feeds f ON f.id = e.feed_id JOIN entry_body b ON b.entry_id = e.id
+        ORDER BY e.id DESC".query_as<Content>()?
+}
+
 /// Ids of articles that the user does not follow are ignored. False if nothing could be kept unread.
 pub fn set_read(user: i64, ids: Vec<i64>, read: bool) -> bool needs { sql.Db } fails { sql.Error } {
     let list = std.json.encode(ids)

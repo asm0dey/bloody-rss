@@ -111,3 +111,98 @@ test "the feeds and folders of a user" {
         }
     }
 }
+
+priv fn numbers(r: http.Response) -> str {
+    let ids: Vec<str> = []
+    for part in body(r).split("{\"id\":\"") {
+        let number = part.split("\"").get_cloned(0) ?? ""
+        let parsed: Option<i64> = try std.num.parse_i64(number)
+        if parsed is .Some(_) { ids.push(number) }
+    }
+    std.text.join(ids, " ")
+}
+
+priv fn ids(who: str, query: str) -> str needs { http.App, std.sys.Clock } { numbers(http.call(.Get, "$API/stream/items/ids?output=json&$query", who)) }
+
+/// Articles 1 to 4 in feed 1, 5 in feed 2, 6 in feed 3. Ann has read 2 and starred 3.
+priv fn articles() needs { sql.Db } fails { sql.Error } {
+    for e in [(1i64, 1i64), (2, 1), (3, 1), (4, 1), (5, 2), (6, 3)] { entry(e.0, e.1, "T${e.0}", "https://e.org/a/${e.0}")? }
+    sql.exec_script("DELETE FROM unread WHERE entry_id = 2; INSERT INTO starred(user_id, entry_id, published) VALUES(1, 3, 1), (2, 6, 1)")?
+}
+
+test "the ids of each stream" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let (ann, bo) = set_up()?
+            articles()?
+            let state = "user/-/state/com.google"
+            assert ids(ann, "s=$state/reading-list") == "5 4 3 2 1"
+            assert ids(ann, "s=$state/reading-list&xt=$state/read") == "5 4 3 1"
+            assert ids(ann, "s=$state/read") == "2"
+            assert ids(ann, "s=$state/starred") == "3"
+            assert ids(ann, "s=$state/starred&xt=$state/read") == "3"
+            assert ids(ann, "s=feed/1") == "4 3 2 1"
+            assert ids(ann, "s=feed/1&xt=$state/read") == "4 3 1"
+            assert ids(ann, "s=feed%2F1&ot=${NOW + 3}") == "4 3"
+            assert ids(ann, "s=$state/reading-list&xt=$state/read&ot=${NOW + 4}") == "5 4"
+            assert ids(ann, "s=user/-/label/%D0%9D%D0%BE%D0%B2%D0%BE%D1%81%D1%82%D0%B8+/+%E6%96%B0%E8%81%9E+%26+%F0%9F%A6%86") == "4 3 2 1"
+            // Some apps write the number or name of the user.
+            assert ids(ann, "s=user/1/state/com.google/starred") == "3"
+            assert ids(bo, "s=$state/reading-list") == "6"
+            assert ids(bo, "s=feed/1") == "" && ids(bo, "s=user/-/label/none") == "" && ids(bo, "s=feed/99") == ""
+            for bad in ["", "s=", "s=x", "s=feed/x", "s=feed/", "s=$state/kept-unread", "s=user/-/label/", "s=$state/reading-list&xt=$state/starred"] {
+                assert http.call(.Get, "$API/stream/items/ids?$bad", ann).status == 400
+            }
+            // A phone could only count a starred article without its feed.
+            reader.library.unsubscribe(1, 1)?
+            assert ids(ann, "s=$state/starred") == ""
+            assert ids(ann, "s=$state/reading-list") == "5"
+        }
+    }
+}
+
+test "ids come in pages without gaps, also when an article arrives" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let ann = set_up()?.0
+            articles()?
+            let first = http.call(.Get, "$API/stream/items/ids?s=user/-/state/com.google/reading-list&n=2", ann)
+            assert numbers(first) == "5 4"
+            assert body(first).contains("\"continuation\":\"4\"")
+            entry(7, 1, "New", "")?
+            let second = http.call(.Get, "$API/stream/items/ids?s=user/-/state/com.google/reading-list&n=2&c=4", ann)
+            assert numbers(second) == "3 2" && body(second).contains("\"continuation\":\"2\"")
+            let last = http.call(.Get, "$API/stream/items/ids?s=user/-/state/com.google/reading-list&n=2&c=2", ann)
+            assert body(last) == "{\"itemRefs\":[{\"id\":\"1\"}]}"
+            for n in ["0", "-1", "1000000", "x", ""] { assert ids(ann, "s=feed/1&n=$n") == "7 4 3 2 1" }
+            assert http.call(.Get, "$API/stream/items/ids?s=feed/1&c=x", ann).status == 400
+        }
+    }
+}
+
+test "the contents of articles" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { Sync(site()) } {
+            let (ann, bo) = set_up()?
+            articles()?
+            let _ = sql"UPDATE entries SET audio = 'https://e.org/a.mp3', title = '', link = '' WHERE id = 5".exec()?
+            let long = "tag:google.com,2005:reader/item/"
+            let r = http.call(.Post, "$API/stream/items/contents?output=json", ann, "i=${long}0000000000000003&T=reader")
+            assert r.status == 200
+            assert body(r) == "{\"items\":[{\"id\":\"${long}0000000000000003\",\"published\":${NOW + 3},\"title\":\"T3\",\"author\":\"Ann\",\"canonical\":[{\"href\":\"https://e.org/a/3\"}],\"summary\":{\"content\":\"<p>Body 3</p>\"},\"origin\":{\"streamId\":\"feed/1\",\"htmlUrl\":\"https://e.org/\",\"title\":\"One\"},\"categories\":[\"user/-/state/com.google/reading-list\",\"user/-/state/com.google/starred\"]}]}"
+            let read = body(http.call(.Post, "$API/stream/items/contents", ann, "i=2"))
+            assert read.contains("com.google/read\"") && !read.contains("starred")
+            let audio = body(http.call(.Post, "$API/stream/items/contents", ann, "i=5"))
+            assert audio.contains("\"title\":\"Start of the text\"") && audio.contains("\"canonical\":[]")
+            assert audio.contains("\"enclosure\":[{\"href\":\"https://e.org/a.mp3\",\"type\":\"audio/mpeg\"}]")
+            // Gone, broken, not mine, and one that is there.
+            let some = body(http.call(.Post, "$API/stream/items/contents", ann, "i=99&i=x&i=&i=12345678901234567890&i=${long}zz&i=${long}FFFFFFFFFFFFFFFF&i=6&i=${long}0000000000000001"))
+            assert some.split("\"published\"").len() == 2 && some.contains("Body 1")
+            assert body(http.call(.Post, "$API/stream/items/contents", bo, "i=1&i=5")) == "{\"items\":[]}"
+            let thousand = "i=1${"&i=1".repeat(999)}"
+            assert http.call(.Post, "$API/stream/items/contents", ann, thousand).status == 200
+            assert http.call(.Post, "$API/stream/items/contents", ann, "$thousand&i=1").status == 400
+            assert body(http.call(.Post, "$API/stream/items/contents", ann, "")) == "{\"items\":[]}"
+        }
+    }
+}
