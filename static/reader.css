@@ -72,6 +72,14 @@ form { display: contents }
 .dot { display: none; width: 8px; height: 8px; margin-right: 8px; border-radius: 4px; background: var(--accent) }
 .unread .dot { display: inline-block }
 .more { flex: 0 0 auto; min-height: 44px; display: grid; place-items: center; font-weight: 600; color: var(--accent) }
+.search { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 14px 16px 4px 8px }
+input { font: inherit; font-size: 16px; color: var(--ink); height: 48px; padding: 0 14px; border: 1px solid var(--field); border-radius: 10px; background: var(--sheet) }
+.search input { flex: 1; min-width: 0; border-radius: 24px }
+.found { flex: 0 0 auto; padding: 6px 20px 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 12px; color: var(--soft); overflow-wrap: anywhere }
+.found a { min-height: 44px; display: grid; align-items: center; color: var(--accent); font-weight: 600; text-underline-offset: 3px }
+.snippet { font-size: 14px; color: var(--soft) }
+mark { background: var(--mark); color: inherit; border-radius: 3px }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 .tabs { order: 1; flex: 0 0 auto; display: flex; gap: 4px; margin: 6px 16px 18px; padding: 4px; border-radius: 26px; background: var(--well) }
 .tabs a { flex: 1; min-height: 44px; border-radius: 22px; display: grid; place-items: center; font-weight: 600; text-decoration: none }
 .tabs [aria-current] { background: var(--accent); color: var(--on) }

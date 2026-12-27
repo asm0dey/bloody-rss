@@ -87,11 +87,26 @@ priv fn rebuild() -> u64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
 }
 
 test "anything can be typed" {
-    assert query("c++ \"quoted") == "\"c++\" \"\"\"quoted\""
+    assert query("c++ \"quoted") == "\"c++\"* \"\"\"quoted\"*"
     assert query("  ") == ""
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { Index.Live } {
             for typed in ["c++ \"quoted", "AND", "*", "привет", "", "title:", "NEAR(", "-x", "^", "'"] { assert Index.ids(typed)?.is_empty() }
+        }
+    }
+}
+
+test "typed words find longer words and authors" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                article(1, "Moving boxes", "Ёлка и рыжий кот", 1)?
+                sql.exec_script("UPDATE entries SET author = 'Jonas Pell'")?
+                let _ = catch_up()?
+                for typed in ["box", "BOX mov", "ёлк", "jonas", "pell box"] { assert Index.ids(typed)? == [1] }
+                for typed in ["oxes", "box cat", "xbox"] { assert Index.ids(typed)?.is_empty() }
+                for typed in ["\"", "*", "NEAR(", "a AND", "box*", "title:box", "(", "\0", "box\0", "- box", "{box}"] { let _ = Index.ids(typed)? }
+            }
         }
     }
 }

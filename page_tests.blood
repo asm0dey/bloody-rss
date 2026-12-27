@@ -7,7 +7,7 @@ priv fn shelf(id: i64, name: str, folder: str) -> reader.library.Shelf {
 }
 
 priv fn frame(shelves: Vec<reader.library.Shelf>) -> Frame {
-    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, newest: 9, version: "v1" }
+    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, newest: 9, typed: .None, matches: 0, version: "v1" }
 }
 
 priv fn a_line(title: str) -> reader.library.Line {
@@ -81,4 +81,33 @@ test "the open article and unread ones are marked in the list" {
     let html = list_pane(f, [a_line("T")]).as_str().to_owned()
     assert html.contains("class=\"line unread\" id=\"a1\" aria-current=\"true\"")
     assert html.contains("aria-label=\"Unread\"")
+}
+
+test "found words are marked" {
+    assert marked("Moving boxes", "box").as_str() == "Moving <mark>box</mark>es"
+    assert marked("Box, box and inbox", "BOX").as_str() == "<mark>Box</mark>, <mark>box</mark> and inbox"
+    assert marked("Ёлка", "ёл").as_str() == "<mark>Ёл</mark>ка"
+    assert marked("a <b> c", "<b>").as_str() == "a &lt;<mark>b</mark>&gt; c"
+    assert marked("foo-bar", "foo-ba").as_str() == "<mark>foo</mark>-<mark>ba</mark>r"
+    assert marked("boxer box", "box boxe").as_str() == "<mark>boxe</mark>r <mark>box</mark>"
+    for typed in ["", "*", "\""] { assert marked("a & b", typed).as_str() == "a &amp; b" }
+    assert marked("", "a").as_str() == ""
+}
+
+test "a search says what it found" {
+    let f = frame([shelf(1, "One", "")])
+    f.typed = .Some("box & co")
+    f.matches = 1
+    let html = list_pane(f, [a_line("A box")]).as_str().to_owned()
+    assert html.contains("1 article in all items") && html.contains("A <mark>box</mark>")
+    assert html.contains("href=\"/all/article/1?q=box%20%26%20co\"") && html.contains("value=\"box &amp; co\"")
+    assert !html.contains("Search all items")
+    f.view.place = .Feed { id: 1 }
+    f.matches = 2
+    assert list_pane(f, [a_line("A")]).as_str().contains("2 articles in One")
+    f.matches = 0
+    let none = list_pane(f, []).as_str().to_owned()
+    assert none.contains("No articles in One match “box &amp; co”")
+    assert none.contains("Check the spelling or try fewer words. Search looks at titles, authors and article text.")
+    assert none.contains("href=\"/all?q=box%20%26%20co\"") && none.contains("Search all items")
 }

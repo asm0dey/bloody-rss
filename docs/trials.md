@@ -84,3 +84,5 @@ Throwaway programs, not kept. Release builds on the owner's computer.
   `..` in both spellings. A catch-all route is written `/static/*path`. Two equal routes or a wrong pattern stop the start.
 - **Supervision:** a forked task starts children, sees them end, restarts them with a growing delay. After SIGTERM the server
   ended in 0.2 s and left no child behind.
+- **Search pages at 100,000 articles, 300 feeds, through the real server (part 3).** A word in 30,000 articles: middle 78 ms, worst 96 ms of
+  ten requests; in one folder 71 ms; an open article in that search 124 ms; a word in every article 211 ms; no match 26 ms.

@@ -15,6 +15,10 @@ pub struct Frame {
     opened: i64
     /// The newest article when this page was made.
     newest: i64
+    /// What the visitor typed into the search field, if it is open.
+    typed: Option<str>
+    /// How many articles the search found.
+    matches: i64
     version: str
 }
 
@@ -26,6 +30,7 @@ const MENU: str = "M4 7h16M4 12h16M4 17h10"
 const CHECKS: str = "M3 12.5l5 5L17 8M12 16.5l1.5 1.5L22 9"
 const REFRESH: str = "M20 11a8 8 0 0 0-14.5-4L3 9.5M3 4v5.5h5.5M4 13a8 8 0 0 0 14.5 4L21 14.5M21 20v-5.5h-5.5"
 const STAR: str = "M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4 6.4 20.4l1.1-6.3L3 9.7l6.2-.9z"
+const GLASS: str = "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M16 16l4.5 4.5"
 const WARNING: str = "M12 4L2.8 19.5h18.4zM12 10v4.5M12 17v.2"
 
 priv fn icon(path: str) -> html.Html {
@@ -96,9 +101,21 @@ priv fn filter(show: reader.library.Show) -> str {
     }
 }
 
-priv fn place_url(f: Frame, place: reader.library.Place) -> str { "${address(place)}${filter(f.view.show)}" }
+/// The part of an address that keeps the search, or else the filter.
+priv fn kept(f: Frame) -> str {
+    let .Some(typed) = f.typed else { return filter(f.view.show) }
+    let q = "?q="
+    std.url.encode_component(mut q, typed)
+    q
+}
 
-priv fn article_url(f: Frame, id: i64) -> str { "${address(f.view.place)}/article/$id${filter(f.view.show)}" }
+/// A search goes on in the place that the visitor chooses.
+priv fn place_url(f: Frame, place: reader.library.Place) -> str { "${address(place)}${kept(f)}" }
+
+priv fn article_url(f: Frame, id: i64) -> str { "${address(f.view.place)}/article/$id${kept(f)}" }
+
+/// Whether the list shows what a search found.
+priv fn searching(f: Frame) -> bool { !(f.typed ?? "").trim().is_empty() }
 
 priv fn heading(f: Frame) -> str {
     match f.view.place {
@@ -165,19 +182,94 @@ priv fn letter(name: str) -> str {
 }
 
 pub fn list_pane(f: Frame, lines: [reader.library.Line]) -> html.Html {
+    let head = if f.typed is .Some(typed) { search_head(f, typed) } else { list_head(f) }
+    html"$head
+<div class=\"lines\">${if lines.is_empty() { empty(f) } else { more(f, lines) }}</div>"
+}
+
+priv fn list_head(f: Frame) -> html.Html {
     let tabs = html.each([("Starred", reader.library.Show.Starred), ("Unread", .Unread), ("All", .All)], { t =>
         let url = "${address(f.view.place)}${filter(t.1)}"
         let here = if filter(t.1) == filter(f.view.show) { html.attr("aria-current", "true") } else { html.attr("data-tab", "") }
         html"<a href=\"$url\" $here>${t.0}</a>"
     })
     let place = address(f.view.place).trim_matches("/")
-    html"<header class=\"bar\">${icon_link("Show feeds", "menu", "${address(f.view.place)}?pane=feeds", icon(MENU))}<div class=\"grow\"><h1>${heading(f)}</h1><small>${unread_in(f, f.view.place)} unread</small></div>${button(f, "/read-all", [("place", place), ("upto", "${f.newest}")], round_button("Mark all as read", icon(CHECKS)))}</header>
-<nav class=\"tabs\" aria-label=\"Show\">$tabs</nav>
-<div class=\"lines\">${if lines.is_empty() { empty(f) } else { more(f, lines) }}</div>"
+    let search = icon_link("Search", "glass", "${address(f.view.place)}?q=", icon(GLASS))
+    let all_read = button(f, "/read-all", [("place", place), ("upto", "${f.newest}")], round_button("Mark all as read", icon(CHECKS)))
+    html"<header class=\"bar\">${menu(f)}<div class=\"grow\"><h1>${heading(f)}</h1><small>${unread_in(f, f.view.place)} unread</small></div>$search$all_read</header>
+<nav class=\"tabs\" aria-label=\"Show\">$tabs</nav>"
+}
+
+priv fn menu(f: Frame) -> html.Html { icon_link("Show feeds", "menu", "${address(f.view.place)}?pane=feeds", icon(MENU)) }
+
+priv fn search_head(f: Frame, typed: str) -> html.Html {
+    let place = if f.view.place is .Everything { "all items" } else { heading(f) }
+    let found = if !searching(f) {
+        "Type to search $place"
+    } else if f.matches == 0 {
+        "No articles in $place match “${typed.trim()}”"
+    } else if f.matches == 1 { "1 article in $place" } else { "${f.matches} articles in $place" }
+    let everywhere = if f.view.place is .Everything { html"" } else { html"<a href=\"${place_url(f, .Everything)}\">Search all items</a>" }
+    let focus = if typed.is_empty() { html.attr("autofocus", "") } else { html.attr("data-q", "") }
+    html"<h1 class=\"hidden\">Search</h1><form class=\"search\" role=\"search\" action=\"${address(f.view.place)}\">${icon_link("Close search", "close", address(f.view.place), icon(BACK))}<input type=\"search\" name=\"q\" aria-label=\"Search articles\" maxlength=\"200\" value=\"$typed\" $focus></form>
+<div class=\"found\" aria-live=\"polite\"><span>$found</span>$everywhere</div>"
+}
+
+/// The text with the typed words in `<mark>`, also where they only start a word, as in the index.
+pub fn marked(text: str, typed: str) -> html.Html {
+    let words = words_of(std.text.lower(typed))
+    let parts: Vec<html.Html> = []
+    let plain = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let end = word_end(text, at)
+        if end == at {
+            end = at + std.text.decode_char(text, at).len
+            plain.push(text[at..end])
+            at = end
+            continue
+        }
+        let word = std.text.lower(text[at..end])
+        let hit: u64 = 0
+        for w in words { if word.starts_with(w) { hit = std.num.max<u64>(hit, std.text.char_count(w)) } }
+        let split = at
+        for _ in 0..hit { if split < end { split += std.text.decode_char(text, split).len } }
+        if hit > 0 {
+            parts.push(html"$plain<mark>${text[at..split]}</mark>")
+            plain = ""
+        }
+        plain.push(text[split..end])
+        at = end
+    }
+    html"$parts$plain"
+}
+
+/// Where the word that starts at `at` ends. No word starts at a sign or a space.
+priv fn word_end(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() {
+        let d = std.text.decode_char(text, end)
+        if !std.text.is_alphanumeric(d.c) { break }
+        end += d.len
+    }
+    end
+}
+
+priv fn words_of(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = word_end(text, at)
+        if end > at { words.push(text[at..end].clone()) } else { end = at + std.text.decode_char(text, at).len }
+        at = end
+    }
+    words
 }
 
 priv fn empty(f: Frame) -> html.Html {
-    let text = if f.shelves.is_empty() {
+    let text = if searching(f) {
+        "Check the spelling or try fewer words. Search looks at titles, authors and article text."
+    } else if f.shelves.is_empty() {
         "You have no feeds yet."
     } else {
         match f.view.show {
@@ -194,7 +286,7 @@ pub fn more(f: Frame, lines: [reader.library.Line]) -> html.Html {
     let shown = lines[0..std.num.min<u64>(lines.len(), reader.library.PAGE)]
     let rest = if lines.len() > shown.len() {
         let last = shown[shown.len() - 1]
-        let start = if f.view.show is .Unread { "?" } else { "&" }
+        let start = if kept(f).is_empty() { "?" } else { "&" }
         html"<a class=\"more\" href=\"${place_url(f, f.view.place)}${start}after=${last.published}.${last.id}\">More articles</a>"
     } else { html"" }
     html"${html.each(shown, { l => line(f, l) })}$rest"
@@ -204,7 +296,9 @@ priv fn line(f: Frame, l: reader.library.Line) -> html.Html {
     let picture = if l.image.starts_with("https://") { html"<img src=\"${l.image}\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\" width=\"76\" height=\"76\">" } else { html"" }
     let class = if l.unread == 1 { "line unread" } else { "line" }
     let url = article_url(f, l.id)
-    let inside = html"<span class=\"grow\"><span class=\"from\"><i class=\"dot\" role=\"img\" aria-label=\"Unread\"></i>${l.feed}, ${time(l.published)}</span><span class=\"title\">${name_of(l.title, l.snippet)}</span><small>${l.minutes} min read</small></span>$picture"
+    let typed = f.typed ?? ""
+    let under = if searching(f) { html"<span class=\"snippet\">${marked(l.snippet, typed)}</span>" } else { html"<small>${l.minutes} min read</small>" }
+    let inside = html"<span class=\"grow\"><span class=\"from\"><i class=\"dot\" role=\"img\" aria-label=\"Unread\"></i>${l.feed}, ${time(l.published)}</span><span class=\"title\">${marked(name_of(l.title, l.snippet), typed)}</span>$under</span>$picture"
     if l.id == f.opened { html"<a class=\"$class\" id=\"a${l.id}\" aria-current=\"true\" href=\"$url\">$inside</a>" } else { html"<a class=\"$class\" id=\"a${l.id}\" href=\"$url\">$inside</a>" }
 }
 

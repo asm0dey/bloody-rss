@@ -80,13 +80,31 @@ priv fn ids(user: i64, view: View, after: Option<Cursor>, rising: bool, limit: i
         (.Starred, .Everything) => sql"SELECT entry_id AS id, published FROM starred WHERE user_id = $user"
         (.Starred, _) => sql"SELECT entry_id AS id, published FROM starred WHERE user_id = $user AND EXISTS(SELECT 1 FROM entries e WHERE e.id = starred.entry_id AND e.feed_id IN ($feeds))"
     }
-    let id = if view.show is .All { sql"id" } else { sql"entry_id" }
+    paged(source, if view.show is .All { sql"id" } else { sql"entry_id" }, after, rising, limit)
+}
+
+/// Adds the order and the start to a query with `published` and an id.
+priv fn paged(source: sql.Query, id: sql.Query, after: Option<Cursor>, rising: bool, limit: i64) -> sql.Query {
     let rest = match after {
         .None => sql""
         .Some(c) => if rising { sql" AND (published > ${c.published} OR published = ${c.published} AND $id > ${c.id})" } else { sql" AND (published < ${c.published} OR published = ${c.published} AND $id < ${c.id})" }
     }
     let order = if rising { sql"published, $id" } else { sql"published DESC, $id DESC" }
     sql"$source$rest ORDER BY $order LIMIT $limit"
+}
+
+/// The part of `ids` that the user may read, newest first.
+pub fn found(user: i64, place: Place, ids: Vec<i64>, after: Option<Cursor>) -> Vec<Line> needs { sql.Db } fails { sql.Error } {
+    lines(user, paged(matching(user, place, ids), sql"e.id", after, false, PAGE.to_i64() + 1), false)?
+}
+
+pub fn found_count(user: i64, place: Place, ids: Vec<i64>) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) AS n FROM (${matching(user, place, ids)})".query_one<Number>()?.n
+}
+
+priv fn matching(user: i64, place: Place, ids: Vec<i64>) -> sql.Query {
+    let starred = if place is .Everything { sql" OR e.id IN (SELECT entry_id FROM starred WHERE user_id = $user)" } else { sql"" }
+    sql"SELECT e.id, e.published FROM json_each(${std.json.encode(ids)}) j JOIN entries e ON e.id = j.value WHERE (e.feed_id IN (${feeds_in(user, place)})$starred)"
 }
 
 /// The lines for a query of ids and dates.
@@ -114,6 +132,15 @@ pub fn beside(user: i64, view: View, id: i64) -> (Option<i64>, Option<i64>) need
     if here is .None { return (.None, .None) }
     let before = ids(user, view, here, !view.oldest_first, 1).query_opt<Cursor>()?
     let after = ids(user, view, here, view.oldest_first, 1).query_opt<Cursor>()?
+    (before.map({ move b => b.id }), after.map({ move a => a.id }))
+}
+
+/// The previous and the next one of the found articles.
+pub fn found_beside(user: i64, place: Place, ids: Vec<i64>, id: i64) -> (Option<i64>, Option<i64>) needs { sql.Db } fails { sql.Error } {
+    let here = sql"SELECT published, id FROM entries WHERE id = $id".query_opt<Cursor>()?
+    if here is .None { return (.None, .None) }
+    let before = paged(matching(user, place, ids), sql"e.id", here, true, 1).query_opt<Cursor>()?
+    let after = paged(matching(user, place, ids), sql"e.id", here, false, 1).query_opt<Cursor>()?
     (before.map({ move b => b.id }), after.map({ move a => a.id }))
 }
 

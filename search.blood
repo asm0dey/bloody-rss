@@ -22,7 +22,7 @@ pub struct Doc { id: i64, revision: i64, title: str, body: str }
 struct Id { id: i64 }
 
 pub service Index {
-    /// Articles with all the typed words.
+    /// Articles with all the typed words, or longer words that start like them.
     fn ids(typed: str) -> Vec<i64> fails { sql.Error };
     fn done() -> Done fails { sql.Error };
     /// Adds or replaces articles, and remembers the last one.
@@ -55,16 +55,16 @@ pub layer Index.Live: Index needs { sql.Db } {
     }
 }
 
-/// Every typed word becomes a quoted string, so nothing in it is query syntax.
+/// Every typed word becomes a quoted string, so nothing in it is query syntax. The star also finds longer words.
 pub fn query(typed: str) -> str {
-    std.text.join(typed.split_whitespace().map({ w => "\"${w.replace("\"", "\"\"")}\"" }), " ")
+    std.text.join(typed.replace("\0", " ").split_whitespace().map({ w => "\"${w.replace("\"", "\"\"")}\"*" }), " ")
 }
 
 priv fn last_of(docs: Vec<Doc>) -> Done { Done { revision: docs[docs.len() - 1].revision, entry_id: docs[docs.len() - 1].id } }
 
 /// The next articles to index, from the main database.
 priv fn after(done: Done) -> Vec<Doc> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT e.id, e.revision, e.title, b.text AS body FROM entries e JOIN entry_body b ON b.entry_id = e.id
+    sql"SELECT e.id, e.revision, e.title, e.author || ' ' || b.text AS body FROM entries e JOIN entry_body b ON b.entry_id = e.id
         WHERE e.revision >= ${done.revision} AND (e.revision > ${done.revision} OR e.id > ${done.entry_id}) ORDER BY e.revision, e.id LIMIT $BATCH".query_as<Doc>()?
 }
 

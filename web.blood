@@ -53,7 +53,7 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
     }
 }
 
-priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.search.Index, std.sys.Clock } fails { sql.Error } {
     if req.route_id == HOME { return go("/all") }
     if req.route_id < READ { return read(req, user, version)? }
     let form = match change(req, settings) {
@@ -134,7 +134,7 @@ priv fn back(form: [(str, str)]) -> str {
 }
 
 /// A list, or an article in its list.
-priv fn read(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+priv fn read(req: http.Request, user: reader.account.User, version: str) -> http.Response needs { sql.Db, reader.search.Index } fails { sql.Error } {
     let opened = req.route_id >= ALL + ARTICLE
     let place: reader.library.Place = match if opened { req.route_id - ARTICLE } else { req.route_id } {
         FOLDER => .Folder { id: number(req.param(0)) }
@@ -153,15 +153,24 @@ priv fn read(req: http.Request, user: reader.account.User, version: str) -> http
     let article: Option<reader.library.Article> = if opened { reader.library.article(user.id, id)? } else { .None }
     if opened && article is .None { return missing(user, version, "This article is gone. Reader deletes old articles that you have read.") }
     let pane: reader.page.Pane = if opened { .Article } else if http.Form.get_cloned(query, "pane") == .Some("feeds") { .Feeds } else { .List }
-    let f = reader.page.Frame { user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?, view, pane, opened: id, newest: reader.library.newest()?, version: version.clone() }
+    let typed = http.Form.get_cloned(query, "q")
+    let searching = !(typed ?? "").trim().is_empty()
+    let ids = if searching { reader.search.Index.ids(typed ?? "")? } else { [] }
+    let matches = if searching { reader.library.found_count(user.id, place, ids)? } else { 0 }
+    let f = reader.page.Frame {
+        user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?,
+        view, pane, opened: id, newest: reader.library.newest()?, typed, matches, version: version.clone()
+    }
+    let part = req.header("X-Pane") ?? ""
+    if part == "feeds" { return page(200, reader.page.feeds_pane(f)) }
+    let beside: (Option<i64>, Option<i64>) = if !opened { (.None, .None) } else if searching { reader.library.found_beside(user.id, place, ids, id)? } else { reader.library.beside(user.id, view, id)? }
+    if part == "article" && article is .Some(a) { return page(200, reader.page.article_pane(f, a, beside)) }
     let after = cursor(http.Form.get_cloned(query, "after") ?? "")
-    match (req.header("X-Pane") ?? "", article) {
-        ("feeds", _) => page(200, reader.page.feeds_pane(f))
-        ("list", _) => page(200, reader.page.list_pane(f, reader.library.list(user.id, view, after)?))
-        ("more", _) => page(200, reader.page.more(f, reader.library.list(user.id, view, after)?))
-        ("article", .Some(a)) => page(200, reader.page.article_pane(f, a, reader.library.beside(user.id, view, a.id)?))
-        (_, .Some(a)) => page(200, reader.page.whole(f, reader.library.list(user.id, view, after)?, .Some(a.clone()), reader.library.beside(user.id, view, a.id)?))
-        _ => page(200, reader.page.whole(f, reader.library.list(user.id, view, after)?, .None, (.None, .None)))
+    let lines = if searching { reader.library.found(user.id, place, ids, after)? } else { reader.library.list(user.id, view, after)? }
+    match part {
+        "list" => page(200, reader.page.list_pane(f, lines))
+        "more" => page(200, reader.page.more(f, lines))
+        _ => page(200, reader.page.whole(f, lines, article, beside))
     }
 }
 

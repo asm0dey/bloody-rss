@@ -371,3 +371,31 @@ test "a locked database is only a short trouble" {
         }
     }
 }
+
+test "search" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Web(site(), "v1") } {
+                    set_up()?
+                    for i in 100i64..160 { entry(i, 1, "Box $i", "https://e.org/$i")? }
+                    while reader.search.catch_up()? > 0 {}
+                    let ann = signed("ann")
+                    let r = body(http.call(.Get, "/all?q=sec", ann))
+                    assert r.contains("1 article in all items") && r.contains("<mark>Sec</mark>ond") && !r.contains("First")
+                    assert body(http.call(.Get, "/folder/1?q=sec", ann)).contains("No articles in Life match")
+                    assert body(http.call(.Get, "/all?q=first", signed("bo"))).contains("No articles in all items match")
+                    let boxes = body(http.call(.Get, "/feed/1?q=box", ann))
+                    assert boxes.contains("60 articles in One") && boxes.contains("href=\"/feed/1?q=box&amp;after=1798099800.110\"")
+                    let more = body(http.call(.Get, "/feed/1?q=box&after=1798099800.110", ann))
+                    assert more.contains("id=\"a109\"") && !more.contains("id=\"a110\"") && !more.contains("after=")
+                    let open = body(http.call(.Get, "/all/article/120?q=box", ann))
+                    assert open.contains("href=\"/all/article/121?q=box\"") && open.contains("href=\"/all/article/119?q=box\"")
+                    let empty = body(http.call(.Get, "/all?q=", ann))
+                    assert empty.contains("Type to search all items") && empty.contains("Second") == false && empty.contains("Box 159")
+                    for typed in ["%22", "*", "NEAR(", "a+AND", "%00", "%ff", "a%00b"] { assert http.call(.Get, "/all?q=$typed", ann).status == 200 }
+                }
+            }
+        }
+    }
+}

@@ -210,3 +210,21 @@ test "a refresh asks each site at most every five minutes" {
         assert numbers("SELECT next_check AS n FROM feeds ORDER BY id")? == "1300 1300 5000"
     }
 }
+
+test "found articles are the user's own" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        let all: Vec<i64> = [1, 2, 3, 4, 5, 6, 99]
+        assert std.text.join(found(1, .Everything, all, .None)?.map({ l => "${l.id}" }), " ") == "6 4 3 2 1 5"
+        assert std.text.join(found(1, .Folder { id: 1 }, all, .None)?.map({ l => "${l.id}" }), " ") == "6 3 1"
+        assert std.text.join(found(1, .Everything, all, .Some(Cursor { published: 200, id: 3 }))?.map({ l => "${l.id}" }), " ") == "2 1 5"
+        assert std.text.join(found(2, .Everything, all, .None)?.map({ l => "${l.id}" }), " ") == "4 5"
+        assert found(2, .Folder { id: 1 }, all, .None)?.is_empty()
+        assert found(1, .Everything, [], .None)?.is_empty()
+        assert found_count(1, .Everything, all)? == 6
+        assert found_count(2, .Everything, all)? == 2
+        assert found_beside(1, .Everything, [1, 4, 6], 4)? == (.Some(6), .Some(1))
+        sql.exec_script("DELETE FROM subscriptions WHERE user_id = 1 AND feed_id = 3")?
+        assert found_count(1, .Everything, all)? == 5
+    }
+}
