@@ -97,7 +97,7 @@ priv fn articles(s: Source, path: str, settings: reader.work.Settings) -> Result
 
 /// One answer, read by `reader parse KIND`.
 priv fn get(s: Source, path: str, kind: str, settings: reader.work.Settings) -> Result<Vec<u8>, Trouble> needs { reader.child.Runner, std.sys.Dns } {
-    let .Some(base) = base(s.address) else { return .Err(.Final { why: reader.work.reason(.BadUrl) }) }
+    let .Some(base) = reader.fetch.base(s.address) else { return .Err(.Final { why: reader.work.reason(.BadUrl) }) }
     let key = s.key.trim()
     if key.is_empty() || !std.bytes.of_str(key).all({ b => b > 32 && b < 127 }) { return .Err(.Final { why: WRONG_KEY }) }
     let r = match reader.fetch.fetch_once("$base/v1/$path", "X-Auth-Token: $key", settings.private_hosts) {
@@ -121,14 +121,6 @@ priv fn get(s: Source, path: str, kind: str, settings: reader.work.Settings) -> 
         s if s == 429 || s >= 500 => .Err(.Passing { why: reader.work.refusal(s, "page") })
         _ => .Err(.Final { why: NO_MINIFLUX })
     }
-}
-
-/// The address without a last slash. A key only travels unencrypted if the address says `http`.
-priv fn base(typed: str) -> Option<str> {
-    let address = typed.trim()
-    if address.is_empty() { return .None }
-    let .Some(target) = reader.fetch.parse_target(if address.contains("://") { address.clone() } else { "https://$address" }) else { return .None }
-    .Some(target.url.split("?")[0].trim_matches("/").clone())
 }
 
 /// For `reader parse feeds`.

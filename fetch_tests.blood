@@ -193,3 +193,77 @@ test "a request with a secret keeps it out of the arguments and goes to one host
         assert fetch_once("nonsense", "X-Key: secret", []) is .Err(.BadUrl)
     }
 }
+
+fn sent(r: Result<Response, FetchFailure>) -> str { if r is .Ok(x) { std.text.from_utf8_lossy(x.body) } else { "failed" } }
+
+/// Every page says what came through standard input. The path is where a redirect leads.
+layer Locks: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        assert !args.any({ a => a.contains("Basic") || a.contains("QWxh") })
+        let url = args[args.len() - 1]
+        let next = match url {
+            "https://good.test/same" => "https://good.test:443/end"
+            "https://good.test/host" => "https://moved.test/end"
+            "https://good.test/plain" => "http://good.test/end"
+            "https://good.test/port" => "https://good.test:8443/end"
+            "https://good.test/round" => "https://moved.test/back"
+            "https://moved.test/back" => "https://good.test/end"
+            _ => return .Done { stdout: input.to_vec(), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
+        }
+        // Only the first origin is asked for with the header.
+        assert input.is_empty() == !url.starts_with("https://good.test/")
+        .Done { stdout: [], stderr: "HTTP/1.1 302 Found\r\nLocation: $next\r\n\r\n" }
+    }
+}
+
+test "an origin always has its port" {
+    assert origin("https://Good.test/a?b") == "https://good.test:443"
+    assert origin("http://good.test") == "http://good.test:80"
+    assert origin("http://[::1]:81/x") == "http://[::1]:81"
+    assert origin("nonsense") == ""
+}
+
+test "a login goes to its own origin only" {
+    provide { std.sys.Dns.Memory, Locks } {
+        names()
+        let pass = basic("https://good.test:443", reader.secret.Login { user: "Aladdin", password: "open sesame" })
+        let secret = "Authorization: Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==\n"
+        for with in ["/end", "/same", "/round"] { assert sent(fetch("https://good.test$with", "", "", [], .Some(pass.clone()))) == secret }
+        for without in ["/host", "/plain", "/port"] { assert sent(fetch("https://good.test$without", "", "", [], .Some(pass.clone()))) == "" }
+        assert sent(fetch("https://moved.test/end", "", "", [], .Some(pass.clone()))) == ""
+        assert sent(fetch("https://good.test/end", "", "", [])) == ""
+    }
+}
+
+layer Sent: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        let all = std.text.join(args.to_vec(), "|")
+        assert !all.contains("Bearer") && !all.contains("link") && all.contains("|--config|-|")
+        .Done { stdout: input.to_vec(), stderr: "HTTP/1.1 302 Found\r\nLocation: http://moved.test/end\r\n\r\n" }
+    }
+}
+
+test "what is sent stays out of the arguments and is not sent on" {
+    provide { std.sys.Dns.Memory, Sent } {
+        names()
+        let .Ok(r) = post("https://good.test/api", "Authorization: Bearer k\"e\\y", "{\"link\":\"a\\\"b\"}", []) else {
+            assert false
+            return
+        }
+        assert r.status == 302
+        assert std.text.from_utf8_lossy(r.body) == "header = \"Authorization: Bearer k\\\"e\\\\y\"\nheader = \"Content-Type: application/json\"\ndata-raw = \"{\\\"link\\\":\\\"a\\\\\\\"b\\\"}\"\n"
+    }
+    provide { std.sys.Dns.Memory, NoCurl } {
+        names()
+        assert post("https://good.test/api", "Authorization: Bearer a\nurl = \"http://evil.test\"", "{}", []) is .Err(.BadUrl)
+        assert post("https://good.test/api", "Authorization: Bearer a", "{\n}", []) is .Err(.BadUrl)
+        assert fetch_once("https://good.test/api", "X-Key: a\r\nX-Evil: 1", []) is .Err(.BadUrl)
+    }
+}
+
+test "an address without a scheme means https" {
+    assert base(" keep.example/ ") == .Some("https://keep.example")
+    assert base("http://keep.example/app/") == .Some("http://keep.example/app")
+    assert base("") is .None
+    assert base("a b") is .None
+}

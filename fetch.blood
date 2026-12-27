@@ -61,8 +61,33 @@ pub fn parse_target(url: str) -> Option<Target> {
     .Some(Target { scheme: u.scheme.clone(), host, port, url: clean })
 }
 
+/// The address of a service that somebody typed, without a last slash. A key only travels unencrypted if it says `http`.
+pub fn base(typed: str) -> Option<str> {
+    let address = typed.trim()
+    if address.is_empty() { return .None }
+    let .Some(target) = parse_target(if address.contains("://") { address.clone() } else { "https://$address" }) else { return .None }
+    .Some(target.url.split("?")[0].trim_matches("/").clone())
+}
+
+/// Scheme, host and port, always all three, or nothing for a bad address.
+pub fn origin(url: str) -> str {
+    let .Some(t) = parse_target(url) else { return "" }
+    "${t.scheme}://${if t.host.contains(":") { "[${t.host}]" } else { t.host.clone() }}:${t.port}"
+}
+
+/// A secret header for one origin.
+pub struct Pass { origin: str, header: str }
+
+pub fn basic(origin: str, login: reader.secret.Login) -> Pass {
+    Pass { origin: origin.clone(), header: "Authorization: Basic ${std.enc.base64_str(std.bytes.of_str("${login.user}:${login.password}"), .Standard)}" }
+}
+
+/// What curl reads from standard input.
+@derive(Copy)
+priv enum Input { Nothing, Header, Request }
+
 /// curl's arguments for one request that can only connect to `address`.
-pub fn curl_args(target: Target, address: str, etag: str, last_modified: str, limit_ms: u64, secret: bool = false) -> Vec<str> {
+pub fn curl_args(target: Target, address: str, etag: str, last_modified: str, limit_ms: u64, input: Input = .Nothing) -> Vec<str> {
     // `-q` must come first: it stops curl from reading a settings file.
     let args: Vec<str> = []
     for a in ["-q", "--silent", "--show-error", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-redirs", "0", "--max-time", "${limit_ms / 1_000}.${std.text.from_utf8_lossy(std.bytes.of_str("${1_000 + limit_ms % 1_000}")[1..])}", "--max-filesize", "$MAX_BODY", "--compressed", "--dump-header", "/dev/stderr", "--suppress-connect-headers", "--user-agent", "Reader/0.1"] {
@@ -79,11 +104,13 @@ pub fn curl_args(target: Target, address: str, etag: str, last_modified: str, li
         args.push("--header")
         args.push("If-Modified-Since: $last_modified")
     }
-    if secret {
-        // From standard input, because other programs can see arguments.
-        args.push("--header")
-        args.push("@-")
+    // From standard input, because other programs can see arguments.
+    let hidden: Vec<str> = match input {
+        .Nothing => []
+        .Header => ["--header", "@-"]
+        .Request => ["--config", "-"]
     }
+    for h in hidden { args.push(h.clone()) }
     args.push("--url")
     args.push(target.url.clone())
     args
@@ -97,13 +124,15 @@ priv fn is_header_value(s: str) -> bool {
 }
 
 /// Fetches `url`, following redirects and checking every step. Hosts in `private_hosts` may have private addresses.
-pub fn fetch(url: str, etag: str, last_modified: str, private_hosts: [str]) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
+/// `pass` goes only to steps on its own origin.
+pub fn fetch(url: str, etag: str, last_modified: str, private_hosts: [str], pass: Option<Pass> = .None) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
     let next = url.clone()
     let start = std.perf.now_ns()
     for _ in 0..=MAX_REDIRECTS {
         let spent = (std.perf.now_ns() - start) / 1_000_000
         if spent >= LIMIT_MS { return .Err(.TimedOut) }
-        let response = match step(next, etag, last_modified, "", LIMIT_MS - spent, private_hosts) {
+        let secret = if pass is .Some(p) && p.origin == origin(next) { p.header.clone() } else { "" }
+        let response = match step(next, etag, last_modified, secret, LIMIT_MS - spent, private_hosts) {
             .Ok(r) => r
             .Err(e) => return .Err(e)
         }
@@ -124,15 +153,27 @@ pub fn fetch_once(url: str, header: str, private_hosts: [str]) -> Result<Respons
     step(url, "", "", header, LIMIT_MS, private_hosts)
 }
 
-priv fn step(url: str, etag: str, last_modified: str, header: str, limit_ms: u64, private_hosts: [str]) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
+/// Sends `json` with a secret header. Follows no redirects.
+pub fn post(url: str, header: str, json: str, private_hosts: [str]) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
+    if json.is_empty() { return .Err(.BadUrl) }
+    step(url, "", "", header, LIMIT_MS, private_hosts, json)
+}
+
+/// In quotes for curl's settings.
+priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// With `json` it is a POST.
+priv fn step(url: str, etag: str, last_modified: str, header: str, limit_ms: u64, private_hosts: [str], json: str = "") -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
     let .Some(target) = parse_target(url) else { return .Err(.BadUrl) }
+    // A line break would start another header or setting.
+    if !header.is_empty() && !is_header_value(header) || !json.is_empty() && !is_header_value(json) { return .Err(.BadUrl) }
     let address = match checked_address(target.host, private_hosts) {
         .Ok(a) => a
         .Err(e) => return .Err(e)
     }
-    let secret = !header.is_empty()
-    let args = curl_args(target, address, etag, last_modified, limit_ms, secret)
-    let outcome = reader.child.Runner.run("curl", args, std.bytes.of_str(if secret { "$header\n" } else { "" }), limit_ms + 1_000, MAX_BODY)
+    let args = curl_args(target, address, etag, last_modified, limit_ms, if !json.is_empty() { .Request } else if !header.is_empty() { .Header } else { .Nothing })
+    let input = if !json.is_empty() { "header = ${quoted(header)}\nheader = \"Content-Type: application/json\"\ndata-raw = ${quoted(json)}\n" } else if !header.is_empty() { "$header\n" } else { "" }
+    let outcome = reader.child.Runner.run("curl", args, std.bytes.of_str(input), limit_ms + 1_000, MAX_BODY)
     if failure(outcome) is .Some(e) { return .Err(e.clone()) }
     let .Done { stdout: page, stderr: head } = outcome else { return .Err(.TimedOut) }
     if parse_response(head, page, target.url) is .Some(r) { .Ok(r) } else { .Err(.Network { why: "the server's answer made no sense" }) }
