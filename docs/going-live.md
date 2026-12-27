@@ -13,11 +13,9 @@ git tag v0.1.0
 git push origin main v0.1.0
 ```
 
-**You should see:** on GitHub under "Actions" the run "release" turns green, and the release `v0.1.0` appears. It takes roughly 5 to 10 minutes.
+**You should see:** on GitHub under "Actions" the run "release" turns green, and the release `v0.1.0` appears. It takes about 4 minutes.
 
 ## 2. Start Reader on the server
-
-The image is private like the repository. On GitHub: Settings, Developer settings, Personal access tokens, Tokens (classic), a new one with only `read:packages`.
 
 Copy the files, from your own computer:
 
@@ -30,7 +28,6 @@ Then on the server:
 
 ```sh
 cd reader
-docker login ghcr.io -u asm0dey      # paste the token as the password
 umask 077
 sed -e "s|^READER_URL=.*|READER_URL=https://reader.asm0dey.site|" \
     -e "s|^READER_PROXY_SECRET=.*|READER_PROXY_SECRET=$(openssl rand -hex 32)|" \
@@ -118,6 +115,5 @@ At any time: put the files of Nextflux and Miniflux back into openresty and relo
 
 1. Dump Miniflux's database with `pg_dump` and keep the file.
 2. Stop Miniflux and Nextflux.
-3. Revoke the token of step 2 only if you do not want updates: each new version needs it.
-4. Copy `backups/` to another computer now and then: `docker compose cp reader:/data/backups .`
-5. If you are happy: set the version `1.0.0` in `package.blood` and `compose.yaml`, and release it as in step 1.
+3. Copy `backups/` to another computer now and then: `docker compose cp reader:/data/backups .`
+4. If you are happy: set the version `1.0.0` in `package.blood` and `compose.yaml`, and release it as in step 1.
