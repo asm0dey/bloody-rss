@@ -1,7 +1,8 @@
 # Running Reader
 
-`mise run build` makes `build/reader`. `reader serve` runs the website and starts the two helpers it needs: `work`, which
-checks feeds, and `find`, which looks for the feeds of a new address. SIGTERM stops all three, with exit code 0. Any other end has exit code 1.
+`mise run build` makes `build/reader`. `reader serve` runs the website and starts the three helpers it needs: `work`, which
+checks feeds, `find`, which looks for the feeds of a new address, and `sync`, which serves phone apps on a port of its own. SIGTERM stops
+all four, with exit code 0. Any other end has exit code 1.
 
 On your own computer `mise run dev` is enough: everybody is the user `dev`, without a sign-in.
 
@@ -15,6 +16,7 @@ All settings are environment variables. A wrong one stops the start with a messa
 | `READER_DATA` | yes | Folder for the databases `reader.db` and `search.db`. |
 | `READER_PROXY_SECRET` | yes | At least 32 characters, known only to Reader and the proxy. `openssl rand -hex 32` makes one. |
 | `READER_LISTEN` | no, `127.0.0.1:8080` | IPv4 address and port. |
+| `READER_SYNC_LISTEN` | no, `127.0.0.1:8081` | IPv4 address and port for phone apps. |
 | `READER_STATIC` | no, `static` | Folder with the styles, script, font and icon. |
 | `READER_LOGOUT_URL` | no | Where "Sign out" leads, such as `https://auth.example/logout`. Without it there is no such link. |
 | `READER_ADMIN_GROUP` | no, `admins` | People in this Authelia group see the "People" page. |
@@ -59,14 +61,47 @@ server {
         proxy_set_header X-Reader-Proxy "the value of READER_PROXY_SECRET";
         proxy_pass http://127.0.0.1:8080;
     }
+
+    # Phone apps cannot show Authelia's page. They sign in with app passwords, on a port without the website.
+    location = /accounts/ClientLogin {
+        include snippets/reader-sync.conf;
+    }
+    location /reader/api/ {
+        include snippets/reader-sync.conf;
+    }
 }
 ```
 
+`snippets/reader-sync.conf`:
+
+```nginx
+auth_request off;
+proxy_set_header Host $host;
+proxy_set_header Remote-User "";
+proxy_set_header Remote-Name "";
+proxy_set_header Remote-Groups "";
+proxy_set_header X-Reader-Proxy "the value of READER_PROXY_SECRET";
+proxy_pass http://127.0.0.1:8081;
+gzip on;
+gzip_types application/json;
+gzip_proxied any;
+```
+
 - Keep all `proxy_set_header` lines in this one block. nginx ignores those of the outer block as soon as an inner one has its own.
-- The file now holds a secret, so only root should be able to read it.
+- Both files now hold a secret, so only root should be able to read them.
 - Do not add an Authelia rule with `bypass` for this site. Reader would answer "You are not signed in."
+
+## Phone apps
+
+In Reader: Settings, "Reading and apps", "Create password". In Capy Reader: add an account of the type for a self-hosted Google Reader API, with
+the address of the site, your user name, and that password.
+
+- One password for each device, so that a lost phone can be revoked alone.
+- Somebody whom you remove from Authelia can still sync until an admin removes the account under "People".
 
 ## Is it well?
 
 `http://127.0.0.1:8080/healthz` needs no sign-in. It answers 200 with the state of the database and the seconds since the feed
 checker last reported, or 503 if the database does not answer or the checker is more than 30 minutes late.
+
+Phone sync has no health page. `curl -i http://127.0.0.1:8081/reader/api/0/token` answers 403 when it runs, because the secret is missing.

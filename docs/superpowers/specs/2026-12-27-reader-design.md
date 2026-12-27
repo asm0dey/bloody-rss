@@ -67,14 +67,16 @@ One binary with these subcommands:
 
 | Command | Job |
 |---|---|
-| `reader serve` | Web server. Starts and supervises `work` and `find`. |
+| `reader serve` | Web server. Starts and supervises `work`, `find` and `sync`. |
 | `reader work` | Worker: picks due feeds, fetches, parses, sanitises, stores. |
 | `reader find` | Looks for feeds at the addresses that users type, so that they never wait for a refresh round. |
+| `reader sync` | Phone app sync, on its own port. It has no pages and knows nothing of Authelia. |
 | `reader parse` | Reads one fetched feed or article page on stdin, writes sanitised results as JSON on stdout. |
 
 `work` runs `reader parse` once per changed feed or article page, with a time limit. A trap there loses one refresh of
-one feed: `work` records the error on that feed and continues. If `work` or `find` exits, `serve`
-restarts it with a growing delay. Blood's server answers one request at a time, so a request never contacts another site. `serve` and `work` share one SQLite file in WAL mode, opened as trusted.
+one feed: `work` records the error on that feed and continues. If `work`, `find` or `sync` exits, `serve`
+restarts it with a growing delay. Blood's server answers one request at a time, so a request never contacts another site, and phones have
+a process of their own: "add a feed" makes a phone wait for up to 20 seconds. All processes share one SQLite file in WAL mode, opened as trusted.
 The search index is a second SQLite file that only `work` writes, because Blood merges the index in one step
 that held the write lock for seconds. After a crash `work` indexes whatever is missing.
 
@@ -85,7 +87,7 @@ Miniflux). Each reaches the outside world only through Blood services, so tests 
 ## Data
 
 - `users`: Authelia username, display name, preferences.
-- `app_passwords`: user, name, hash, last used. `sync_tokens`: hash, app password, expiry.
+- `app_passwords`: user, name, hash, last used.
 - `feeds`: one row per feed address, shared by all users. Address, site link, title, ETag,
   Last-Modified, next check, last check, last update, error count, last error.
 - `entries`: one row per article, shared. Feed, unique key within the feed, link, title, author,
@@ -172,15 +174,15 @@ The highest-risk part, with the most tests.
   refused, and the app will not start without a secret set.
 - **Accounts:** the first visit creates one. Authelia decides who may visit. Members of a configured group are
   admins. "Sign out" goes to Authelia's logout page. **(call)**
-- **Capy Reader** cannot show Authelia's page, so Authelia must bypass exactly `/accounts/ClientLogin` and
-  `/reader/api/`. On those paths the app ignores `Remote-User` and requires an app password. Path matching is
-  case-sensitive on both sides. The project documents the openresty and Authelia snippets.
+- **Capy Reader** cannot show Authelia's page, so openresty sends exactly `/accounts/ClientLogin` and
+  `/reader/api/` without asking Authelia, and to the port of `reader sync`. That process ignores `Remote-User`, requires an
+  app password, and has no website, so a mistake with paths cannot open one. The project documents the openresty snippet.
 - App passwords are long random strings made by the app and stored hashed. Someone removed from Authelia keeps app
   access until an admin removes the account here, which deletes its app passwords. **(call)**
 - Local development uses a flag that sets a fixed user and only listens on this machine.
 - Every changing request is a POST with a matching `Origin`. Others are refused. A GET never changes state.
-  Sync calls are the exception to the `Origin` check: they never accept Authelia's identity, only a sync token.
-- App password attempts are limited per account and per address, using the address openresty reports.
+  Sync calls are the exception to the `Origin` check: they never accept Authelia's identity, only an app password.
+- Attempts are not limited. An app password has 100 random bits, and a limit would let strangers lock a phone out.
 - Every query for user data takes the user id. Tests cover one user trying to reach another's data.
 
 ## Interface
@@ -221,14 +223,16 @@ The Google Reader protocol, as Capy Reader uses it (checked in its source on 202
 the generic "reader" one). Capy is GPL-3.0: we read it to learn the calls and copy no code.
 
 - **Sign in:** `accounts/ClientLogin` and `reader/api/0/token`. The user creates a named app password in
-  settings, shown once and revocable, so an app never holds the Authelia password. **(call)**
+  settings, shown once and revocable, so an app never holds the Authelia password. **(call)** Capy signs in once and never renews
+  what it got, so that is the app password itself and does not expire. Revoking it ends the access at once.
 - **Read:** `subscription/list`, `tag/list`, `stream/items/ids`, `stream/items/contents`.
 - **Change:** `edit-tag` (read and starred), `subscription/quickadd`, `subscription/edit`, `rename-tag`,
   `disable-tag`.
 - Folders are labels. Deleting a folder moves its feeds out and never unsubscribes them.
 - `stream/items/ids` handles 10,000 ids per call, with continuation, "since" and "exclude read".
 - Item ids are the entry's number and never change or get reused.
-- Sync uses the same `store` functions as the website, so both always agree.
+- Sync uses the same `store` functions as the website, so both always agree. Only starred articles of feeds that the user left stay on the
+  website: Capy would count them and never show them.
 - Tests: recorded request shapes for each call, then a real Capy Reader against a test server: sign in, sync,
   read, star, add and move a feed.
 

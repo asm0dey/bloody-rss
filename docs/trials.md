@@ -116,3 +116,25 @@ Release build on the owner's computer, 27 December 2026. 100,000 articles, 300 f
   they get 403. Real Authelia and openresty come in part 6.
 - **10,000 random broken requests:** no crash, nothing in the log, `/healthz` 200, database sound. Most were refused early, as they should be;
   355 got through to a page or a change.
+
+## Part 4: phone sync, measured
+
+Release build on the owner's computer, 27 December 2026. 100,000 articles of 4 kB in 300 feeds, 20,000 of them unread, 500 starred.
+
+- **Capy Reader's own sync code** (commit `8ba39b3`, on the JVM, without the app's screens): signs in, syncs, marks, stars, renames and moves feeds, renames and
+  deletes folders, adds and removes feeds. After every step its database and the website agreed. After revoking the app password it says that it
+  must sign in again. `trials/capy/run.sh` repeats this.
+- **First sync of all 20,000 unread articles: 2.3 seconds** on the same computer. `reader sync` used 37 MB of memory at most.
+
+| Request | Middle | Worst of 8 | Size |
+|---|---|---|---|
+| List of 300 feeds | 6 ms | 13 ms | 42 kB |
+| 10,000 unread ids | 11 ms | 20 ms | 150 kB |
+| 250 articles | 14 ms | 19 ms | 1.1 MB |
+| 1,000 articles | 20 ms | 30 ms | 4.3 MB |
+| Mark 1,000 as read | 18 ms | 44 ms | 0 |
+
+- **The website during a sync** by eight connections without a pause: 28 ms instead of 27 for the list, 38 instead of 36 in the worst cases.
+- **A plain join with the subscriptions** made 250 articles take 279 ms. A left join, as in the lists, brought it to 14.
+- **20,000 random broken requests** in two rounds: no crash, nothing in the log. 1,136 of them got an answer with 200.
+- Not tried: the app on a phone, and the openresty snippet.
