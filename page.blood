@@ -217,6 +217,8 @@ priv fn row(f: Frame, place: reader.library.Place, name: str, class: str, extra:
     let n = unread_in(f, place)
     let count = if n > 0 { html"<span class=\"count\">$n</span>" } else { html"" }
     let here = if address(place) == address(f.view.place) { html.attr("aria-current", "page") } else { html.attr("data-row", "") }
+    // The script shows it again as soon as it has something unread.
+    let unseen = if n == 0 && f.view.show is .Unread && f.typed is .None && !around(f, place) { html.attr("hidden", "") } else { html.attr("data-shown", "") }
     let mark = match place {
         .Feed { id } => badge(id, name)
         _ => html""
@@ -226,7 +228,16 @@ priv fn row(f: Frame, place: reader.library.Place, name: str, class: str, extra:
         for x in f.shelves { if x.feed_id == id { s = x.folder_id } }
         s
     } else { 0 }
-    html"<a class=\"$class\" href=\"${place_url(f, place)}\" data-place=\"${address(place)}\" data-folder=\"/folder/$folder\" $here>$mark<span class=\"name\">$name</span>$extra$count</a>"
+    html"<a class=\"$class\" href=\"${place_url(f, place)}\" data-place=\"${address(place)}\" data-folder=\"/folder/$folder\" $here $unseen>$mark<span class=\"name\">$name</span>$extra$count</a>"
+}
+
+/// Whether `place` is the one that is open, or holds it.
+priv fn around(f: Frame, place: reader.library.Place) -> bool {
+    if place is .Everything || address(place) == address(f.view.place) { return true }
+    if f.view.place is .Feed { id: open } && place is .Folder { id } {
+        for s in f.shelves { if s.feed_id == open { return s.folder_id == id } }
+    }
+    false
 }
 
 priv fn badge(feed_id: i64, name: str) -> html.Html { html"<span class=\"badge tint${feed_id % 7}\" aria-hidden=\"true\">${letter(name)}</span>" }

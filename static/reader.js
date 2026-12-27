@@ -104,7 +104,7 @@
     if (!row) return
     const count = one('.count', row) || row.appendChild(Object.assign(document.createElement('span'), { className: 'count' }))
     const next = Math.max(0, Number(count.textContent) + n)
-    if (next) count.textContent = next; else count.remove()
+    if (next) { count.textContent = next; row.hidden = false } else count.remove()
     const small = one('#list header small')
     if (small && row.hasAttribute('aria-current')) small.textContent = `${next} unread`
   }

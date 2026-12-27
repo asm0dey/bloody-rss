@@ -204,6 +204,7 @@ references for layout, colour, spacing and wording. Feeds and articles in them a
 - **Search:** a visible search button in the list header on desktop and phone. It searches the current view,
   with a link to search everything. **(call)**
 - **Unread view:** an article you just read stays in place until you change view.
+  On the left it lists only feeds and folders with unread articles, and the one that is open.
 - **Mark as read on scroll:** a setting, off by default. **(call)**
 - **Addresses:** every feed, folder, view and article has its own URL and works when opened directly.
 - **Shortcuts:** `j`/`k` next/previous, `s` star, `m` read/unread, `v` open original, `r` refresh,

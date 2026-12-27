@@ -181,3 +181,35 @@ test "names in Arabic or Hebrew keep their own direction" {
     assert page.contains("<bdi>خبر</bdi>, <bdi>خبر</bdi>")
     assert page.contains("<span class=\"title\" dir=\"auto\">") && page.contains("<h2 tabindex=\"-1\" dir=\"auto\">") && page.contains("<div class=\"text\" dir=\"auto\">")
 }
+
+/// The places on the left that the visitor sees.
+priv fn places(f: Frame) -> str {
+    let seen: Vec<str> = []
+    let pane = feeds_pane(f).as_str().to_owned()
+    for part in pane.split("data-place=\"")[1..] { if !part.split(">")[0].contains(" hidden=") { seen.push(part.split("\"")[0].clone()) } }
+    std.text.join(seen, " ")
+}
+
+test "with the filter Unread, only places with something unread are listed" {
+    let read = shelf(2, "Two", "Life")
+    read.unread = 0
+    let loose = shelf(3, "Three", "")
+    loose.unread = 0
+    let f = frame([shelf(1, "One", "Life"), read.clone(), loose])
+    assert places(f) == "/all /folder/1 /feed/1"
+    // The one that is open stays, with its folder.
+    f.view.place = .Feed { id: 3 }
+    assert places(f) == "/all /folder/1 /feed/1 /feed/3"
+    let g = frame([read])
+    assert places(g) == "/all"
+    g.view.place = .Feed { id: 2 }
+    assert places(g) == "/all /folder/1 /feed/2"
+    f.view.show = .All
+    assert places(f) == "/all /folder/1 /feed/1 /feed/2 /feed/3"
+    f.view.show = .Starred
+    assert places(f) == "/all /folder/1 /feed/1 /feed/2 /feed/3"
+    // A search looks everywhere.
+    f.view.show = .Unread
+    f.typed = .Some("x")
+    assert places(f) == "/all /folder/1 /feed/1 /feed/2 /feed/3"
+}
