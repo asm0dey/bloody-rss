@@ -286,7 +286,7 @@ default. **(call)**
 ## Running it
 
 - One Linux x86-64 container on BellSoft's hardened Alpaquita (distroless, glibc), started by a compose file that runs website, phone sync and feed updates
-  together. Semantic versions from 0.1.0. Built in CI and published to GHCR like the owner's other services. The first
+  together. Semantic versions from 0.1.0. Tested in CI, and the very image that was tried is published to GHCR. The first
   trial run checks that the server's CPU can run it. **(call)**
 - One data volume. Runs as a non-root user and contains `curl` and CA certificates. **(call)**
 - Settings by environment: listen address, public URL, data path, proxy secret, key for stored secrets, admin group, Authelia logout URL,
@@ -295,6 +295,7 @@ default. **(call)**
 - Backup: a daily consistent copy of the database, 7 kept, in the data volume. Blood's SQLite has no online backup,
   so the copy is made while holding the write lock, then opened and checked. The search index is rebuilt, not backed up. **(call)**
   The write-ahead log is copied after the main file, so a checkpoint during the copy does no harm: 26 of 26 copies under load were intact.
+- A version refuses to start on a database that a newer version changed.
 - Logs go to stderr and never contain passwords, tokens or API keys.
 - `mise` tasks for check, test, build and run, and a `renovate.json` that also covers the Blood pins, as in `wp`.
 
