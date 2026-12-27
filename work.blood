@@ -225,11 +225,12 @@ pub fn forever(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Proc
                 let _ = sql.migrate(reader.store.migrations())?
                 std.sys.Stdio.eprintln("reader work: started")
                 let cleaned: i64 = 0
+                let saved: i64 = 0
                 let parent = reader.child.parent()
                 while true {
                     // The server that started this is gone, and a new one starts its own.
                     if reader.child.parent() != parent { return }
-                    let broken = try { turn(settings, mut cleaned)? } catch { e => {
+                    let broken = try { turn(settings, mut cleaned, mut saved)? } catch { e => {
                         std.sys.Stdio.eprintln("reader work: $e")
                         true
                     } }
@@ -256,8 +257,8 @@ priv fn pause(broken: bool) needs { sql.Db, std.sys.Clock } fails { sql.Error } 
     }
 }
 
-/// Whether something could not be stored.
-priv fn turn(settings: Settings, mut cleaned: i64) -> bool needs { sql.Db, reader.search.Index, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
+/// Whether something could not be stored. `cleaned` and `saved` are the times of the last clean-up and the last try of a backup.
+priv fn turn(settings: Settings, mut cleaned: i64, mut saved: i64) -> bool needs { sql.Db, std.sys.Fs, reader.search.Index, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
     let broken = round(settings)?.broken
     if now() - cleaned >= 86_400 {
         reader.store.clean_up(now())?
@@ -268,5 +269,16 @@ priv fn turn(settings: Settings, mut cleaned: i64) -> bool needs { sql.Db, reade
         if reader.search.catch_up()? == 0 { break }
     }
     reader.store.heartbeat(now())?
+    // After a failure it waits an hour, because each try can fill the disk.
+    if now() - saved >= 3_600 {
+        saved = now()
+        let problem = try {
+            if !reader.backup.is_due(settings.data, now())? || reader.backup.make(settings.data, now())? is .Some(_) { "" } else { reader.backup.NOT_WHOLE }
+        } catch {
+            std.sys.IoError { .. } => reader.backup.NOT_WRITTEN
+            e => "$e"
+        }
+        if !problem.is_empty() { std.sys.Stdio.eprintln("reader work: no backup: $problem") }
+    }
     broken
 }

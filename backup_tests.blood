@@ -1,0 +1,107 @@
+namespace reader.backup
+
+const TODAY: i64 = 1_798_329_600
+const DAY: i64 = 86_400
+
+@derive(sql.Row)
+struct Text { t: str }
+
+priv fn names(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<str> = []
+    for e in std.sys.Fs.list(folder)? { all.push(e.name.clone()) }
+    all.sort()
+    all
+}
+
+priv fn fresh(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _: Option<()> = try std.sys.Fs.remove_tree(folder)
+    std.sys.Fs.make_dir_all("$folder/backups")?
+}
+
+priv fn fill() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(reader.store.migrations())?
+    sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'); INSERT INTO feeds(id, url) VALUES(1, 'https://e.org/feed')")?
+}
+
+test "a copy has everything, and stands alone" {
+    let data = "build/test-backup-copy"
+    provide { std.sys.Host } {
+        fresh(data)?
+        let path = ""
+        provide { sql.sqlite.Open("$data/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
+            fill()?
+            path = make(data, TODAY)? ?? ""
+            sql.exec_script("INSERT INTO users(id, name) VALUES(2, 'later')")?
+        }
+        assert path == "$data/backups/reader-2026-12-27.db"
+        assert names("$data/backups")? == ["reader-2026-12-27.db"]
+        provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
+            assert sql.query_one<Text>("SELECT group_concat(name) AS t FROM users", [])?.t == "ann"
+            assert sql.query_one<Text>("SELECT url AS t FROM feeds", [])?.t == "https://e.org/feed"
+        }
+    }
+}
+
+test "seven are kept, and only our own files go" {
+    let data = "build/test-backup-seven"
+    provide { std.sys.Host } {
+        fresh(data)?
+        for name in ["reader-2026-12-01.db", "reader-2026-12-02.db", "reader-2026-12-03.db", "reader-2026-12-10.db", "reader-2026-12-11.db", "reader-2026-12-12.db", "reader-2026-12-20.db", "reader-2026-12-25.db", "reader-2026-12-26.db", "notes.txt", "reader-old.db", "reader-2026-12-26.db.part", "reader-2026-12-26.db.part-wal"] {
+            std.sys.write_text("$data/backups/$name", "x")?
+        }
+        provide { sql.sqlite.Open("$data/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
+            fill()?
+            assert make(data, TODAY)? is .Some(_)
+        }
+        assert names("$data/backups")? == ["notes.txt", "reader-2026-12-10.db", "reader-2026-12-11.db", "reader-2026-12-12.db", "reader-2026-12-20.db", "reader-2026-12-25.db", "reader-2026-12-26.db", "reader-2026-12-27.db", "reader-old.db"]
+    }
+}
+
+test "a second one on the same day replaces the first" {
+    let data = "build/test-backup-second"
+    provide { std.sys.Host } {
+        fresh(data)?
+        provide { sql.sqlite.Open("$data/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
+            fill()?
+            let _ = make(data, TODAY)?
+            sql.exec_script("INSERT INTO users(id, name) VALUES(2, 'bo')")?
+            assert make(data, TODAY + 3_600)? is .Some(_)
+        }
+        assert names("$data/backups")? == ["reader-2026-12-27.db"]
+        provide { sql.sqlite.Open("$data/backups/reader-2026-12-27.db", sql.sqlite.OpenOptions { trusted: true }) } {
+            assert sql.query_one<Text>("SELECT group_concat(name) AS t FROM users", [])?.t == "ann,bo"
+        }
+    }
+}
+
+test "a copy that is not whole is thrown away" {
+    let data = "build/test-backup-broken"
+    provide { std.sys.Host } {
+        fresh(data)?
+        std.sys.write_text("$data/backups/reader-2026-12-26.db", "yesterday")?
+        std.sys.write_text("$data/backups/reader-2026-12-27.db", "this morning")?
+        let junk: Vec<u8> = []
+        for i in 0u64..20_000 { junk.push((i * 31 % 251).to_u8()) }
+        std.sys.Fs.write("$data/backups/x.part", junk)?
+        assert !accept("$data/backups/x.part", "$data/backups/reader-2026-12-27.db")
+        assert names("$data/backups")? == ["reader-2026-12-26.db", "reader-2026-12-27.db"]
+        assert std.sys.Fs.read_text("$data/backups/reader-2026-12-27.db")? == "this morning"
+    }
+}
+
+test "due once a day" {
+    let data = "build/test-backup-due"
+    provide { std.sys.Host } {
+        fresh(data)?
+        assert is_due(data, TODAY)?
+        std.sys.Fs.remove_tree("$data/backups")?
+        assert is_due(data, TODAY)?
+        provide { sql.sqlite.Open("$data/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
+            fill()?
+            let _ = make(data, TODAY)?
+        }
+        assert !is_due(data, TODAY)?
+        assert !is_due(data, TODAY + DAY - 1)?
+        assert is_due(data, TODAY + DAY)?
+    }
+}

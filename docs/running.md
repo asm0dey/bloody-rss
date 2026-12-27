@@ -119,6 +119,20 @@ Reader's restart ends must be started again with the key. Nothing is added twice
 - **`READER_SECRET_KEY` belongs into your password manager,** not next to a backup of `reader.db`: the database alone gives no password away, both together
   give all of them away. Without the key a backup still has feeds, articles and stars, but every feed password and Karakeep key must be entered again.
 
+## Backups
+
+Once a day `reader work` copies the database to `backups/reader-YYYY-MM-DD.db` in the data folder and checks the copy. Seven are kept. `reader backup` makes one now,
+in place of today's, and prints its path. If one fails, the log has a line with `no backup`, and it is tried again after an hour.
+
+**They are on the same disk as the database.** Copying them to another computer is up to you. So is the space: seven copies and one in the making.
+
+To go back to a copy:
+
+1. Stop Reader.
+2. Delete `reader.db-wal`, `reader.db-shm`, `search.db`, `search.db-wal` and `search.db-shm` in the data folder.
+3. Copy the backup over `reader.db`.
+4. Start Reader. The search index is built again from the articles, which can take a few minutes.
+
 ## Is it well?
 
 `http://127.0.0.1:8080/healthz` needs no sign-in. It answers 200 with the state of the database and the seconds since the feed

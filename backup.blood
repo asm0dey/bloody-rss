@@ -1,0 +1,77 @@
+/// A copy of `reader.db` once a day. `search.db` is not copied: it is built again from the articles.
+namespace reader.backup
+
+const KEPT: u64 = 7
+pub const NOT_WHOLE: str = "the copy was not whole"
+pub const NOT_WRITTEN: str = "a file could not be read or written, for example because the disk is full"
+
+@derive(sql.Row)
+struct Check { integrity_check: str }
+
+priv fn name(now: i64) -> str { "reader-${std.time.format_date(std.time.civil_from_days(now / 86_400))}.db" }
+
+/// A name that `name` makes. Everything else in the folder is somebody else's.
+priv fn is_ours(name: str) -> bool {
+    if name.len() != 20 || !name.starts_with("reader-") || !name.ends_with(".db") { return false }
+    let day: Option<std.time.Date> = try std.time.parse_date(name[7..17])
+    day is .Some(_)
+}
+
+/// No copy carries today's date (UTC).
+pub fn is_due(data: str, now: i64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    !std.sys.Fs.exists("$data/backups/${name(now)}")?
+}
+
+/// Copies the open database to `$data/backups` and answers with the path, or `None` if the copy is not whole.
+/// Then the older copies are still there, and nothing else is left behind.
+pub fn make(data: str, now: i64) -> Option<str> needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    let folder = "$data/backups"
+    std.sys.Fs.make_dir_all(folder)?
+    // `reader backup` and the daily one can meet.
+    std.sys.Fs.with_lock("$data/backup.lock", .Exclusive, { =>
+        let to = "$folder/${name(now)}"
+        let part = "$to.part"
+        for e in std.sys.Fs.list(folder)? { if e.name.starts_with("reader-") && e.name.contains(".db.part") { std.sys.Fs.remove("$folder/${e.name}")? } }
+        // A full disk ends the copy in the middle.
+        defer clear(part)
+        // Blood's SQLite has no VACUUM INTO. While this transaction holds the write lock nobody adds to the log or starts it anew,
+        // and whatever a checkpoint moves meanwhile is still in the log, which is copied last.
+        sql.tx_write { mut tx: sql.Tx =>
+            let _ = tx.exec(sql"UPDATE revision SET value = value")?
+            let _ = std.sys.Fs.copy_file("$data/reader.db", part)?
+            if std.sys.Fs.exists("$data/reader.db-wal")? { let _ = std.sys.Fs.copy_file("$data/reader.db-wal", "$part-wal")? }
+        }?
+        if !accept(part, to) { return .None }
+        let ours: Vec<str> = []
+        for e in std.sys.Fs.list(folder)? { if is_ours(e.name) { ours.push(e.name.clone()) } }
+        ours.sort()
+        if ours.len() > KEPT { for old in ours[0..ours.len() - KEPT] { std.sys.Fs.remove("$folder/$old")? } }
+        .Some(to)
+    })?
+}
+
+priv fn clear(part: str) needs { std.sys.Fs } {
+    for end in ["", "-wal", "-shm"] { let _: Option<()> = try std.sys.Fs.remove("$part$end") }
+}
+
+/// Gives a whole copy its name, or throws it away.
+priv fn accept(part: str, to: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    defer clear(part)
+    let done: Option<bool> = try {
+        let whole = provide { sql.sqlite.Open(part, sql.sqlite.OpenOptions { trusted: true }) } {
+            // From here on the main file has everything.
+            let _ = sql.exec_script("PRAGMA wal_checkpoint(TRUNCATE)")?
+            let rows = sql.query_as<Check>("PRAGMA integrity_check", [])?
+            rows.len() == 1 && rows[0].integrity_check == "ok"
+        }
+        if whole {
+            let file = std.sys.Fs.open(part, .ReadWrite)?
+            let synced: Option<()> = try std.sys.Fs.sync(file, .Stable)
+            std.sys.Fs.close(move file)?
+            if synced is .None { return false }
+            std.sys.Fs.rename(part, to)?
+        }
+        whole
+    }
+    done ?? false
+}

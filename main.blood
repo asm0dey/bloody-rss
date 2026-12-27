@@ -1,6 +1,6 @@
 namespace reader
 
-pub fn usage() -> str { "usage: reader serve | work | find | sync | import | parse\n" }
+pub fn usage() -> str { "usage: reader serve | work | find | sync | import | backup | parse\n" }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let args = std.os.args()
@@ -31,6 +31,28 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.
             } else { "it is started by reader serve" }
         }
         std.sys.Stdio.eprintln("reader import: $problem")
+        return 1
+    }
+    if args.len() == 1 && args[0] == "backup" {
+        let problem = match reader.work.settings() {
+            .Err(why) => why
+            .Ok(settings) => try {
+                let db = "${settings.data}/reader.db"
+                // Opening it would create an empty one.
+                if !std.sys.Fs.exists(db)? { "there is no $db" } else {
+                    let made = provide { sql.sqlite.Open(db, sql.sqlite.OpenOptions { trusted: true }) } { reader.backup.make(settings.data, reader.work.now())? }
+                    if made is .Some(path) {
+                        std.sys.Stdio.write_out(std.bytes.of_str("$path\n"))?
+                        return 0
+                    }
+                    reader.backup.NOT_WHOLE
+                }
+            } catch {
+                std.sys.IoError { .. } => reader.backup.NOT_WRITTEN
+                e => "$e"
+            }
+        }
+        std.sys.Stdio.eprintln("reader backup: $problem")
         return 1
     }
     if args.len() == 1 && (args[0] == "work" || args[0] == "find") {

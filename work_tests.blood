@@ -330,3 +330,29 @@ test "an answer to an old password says nothing about the new one" {
         assert text("SELECT last_error AS t FROM feeds")? == "No."
     }
 }
+
+test "a failed backup does not stop the feeds" {
+    let data = "build/test-work-backup"
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.Dns.Memory, std.tasks.PoolTasks, World, sql.sqlite.MemoryWith(sql.sqlite.MemoryOptions { migrations: reader.search.migrations() }) } {
+        let _: Option<()> = try std.sys.Fs.remove_tree(data)
+        std.sys.Fs.make_dir_all(data)?
+        std.sys.write_text("$data/backups", "in the way")?
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.Open("$data/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
+                let _ = sql.migrate(reader.store.migrations())?
+                let settings = Settings { data: data.clone(), private_hosts: [], program: "reader", key: reader.secret.Key { id: "", bytes: [] } }
+                let cleaned: i64 = 0
+                let saved: i64 = 0
+                assert !turn(settings, mut cleaned, mut saved)?
+                assert reader.store.worker_age(now())? < 60
+                std.sys.Fs.remove("$data/backups")?
+                // Not at every turn: a full disk would be written to four times a minute.
+                assert !turn(settings, mut cleaned, mut saved)?
+                assert !std.sys.Fs.exists("$data/backups")?
+                saved -= 3_600
+                assert !turn(settings, mut cleaned, mut saved)?
+                assert std.sys.Fs.list("$data/backups")?.len() == 1
+            }
+        }
+    }
+}
