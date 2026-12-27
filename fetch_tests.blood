@@ -174,3 +174,22 @@ test "the 30 seconds count for all redirects together" {
         assert limits[0] > "25"
     }
 }
+
+/// Says what curl got.
+layer Echo: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        for a in args { assert !a.contains("secret") }
+        assert std.text.from_utf8_lossy(input) == "X-Key: secret\n"
+        assert args[args.len() - 4] == "--header" && args[args.len() - 3] == "@-" && args[args.len() - 2] == "--url"
+        .Done { stdout: [], stderr: "HTTP/1.1 302 Found\r\nLocation: https://other.test/\r\n\r\n" }
+    }
+}
+
+test "a request with a secret keeps it out of the arguments and goes to one host only" {
+    provide { std.sys.Dns.Memory, Echo } {
+        names()
+        assert fetch_once("http://good.test/", "X-Key: secret", []) is .Ok(r) && r.status == 302
+        assert fetch_once("http://inside.test/", "X-Key: secret", []) is .Err(.Refused { .. })
+        assert fetch_once("nonsense", "X-Key: secret", []) is .Err(.BadUrl)
+    }
+}

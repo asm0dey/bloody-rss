@@ -1,0 +1,179 @@
+namespace reader.miniflux
+
+const KEY: str = "s3cret-key"
+
+/// curl answers by address, and `reader parse` is the real parser. The key must come through stdin.
+layer Site: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        if program != "curl" {
+            if std.text.from_utf8_lossy(input).contains("CRASH") { return .Killed }
+            return match reader.parse.command(args[1..], input) {
+                .Ok(json) => .Done { stdout: std.bytes.of_str(json), stderr: "" }
+                .Err(why) => .Failed { code: reader.parse.NOT_USABLE, stderr: why }
+            }
+        }
+        for a in args { assert !a.contains(KEY) }
+        assert std.text.from_utf8_lossy(input) == "X-Auth-Token: $KEY\n"
+        let url = args[args.len() - 1]
+        let status = "200 OK"
+        let body = "<html>"
+        if url == "https://flux.test/v1/feeds" || url == "https://sub.test/miniflux/v1/feeds" { body = FEEDS }
+        else if url == "https://flux.test/v1/entries?status=read&status=unread&limit=1&offset=1000000000" { body = "{\"total\":3057,\"entries\":[]}" }
+        else if url == "https://flux.test/v1/feeds/7/entries?order=id&direction=asc&limit=100&after_entry_id=40&status=read&status=unread" { body = ENTRIES }
+        else if url == "https://flux.test/v1/feeds/7/entries?order=id&direction=asc&limit=100&after_entry_id=0&status=read&status=unread&starred=true" { body = "{\"total\":0,\"entries\":[]}" }
+        else if url.starts_with("https://moved.test/") { return .Done { stdout: [], stderr: "HTTP/1.1 302 Found\r\nLocation: https://sso.test/login?back=1\r\n\r\n" } }
+        else if url.starts_with("https://strict.test/") { status = "401 Unauthorized" }
+        else if url.starts_with("https://old.test/") { status = "404 Not Found" }
+        else if url.starts_with("https://ill.test/") { status = "503 Unavailable" }
+        else if url.starts_with("https://many.test/v1/feeds/7/") { return many(url) }
+        .Done { stdout: std.bytes.of_str(body), stderr: "HTTP/1.1 $status\r\n\r\n" }
+    }
+}
+
+priv fn query(url: str, name: str) -> i64 {
+    let parts = url.split("$name=")
+    if parts.len() < 2 { return 0 }
+    (try std.num.parse_i64(parts[1].split("&")[0])).ok() ?? 0
+}
+
+/// 250 articles. Number 30 makes the parser crash, and an answer with number 120 and more than 10 others is too large.
+priv fn many(url: str) -> reader.child.Outcome {
+    let first = query(url, "after_entry_id") + query(url, "offset") + 1
+    let limit = query(url, "limit")
+    if first <= 120 && first + limit > 120 && limit > 10 { return .Failed { code: 63, stderr: "" } }
+    let list: Vec<str> = []
+    for id in first..std.num.min(first + limit, 251) { list.push("{\"id\":$id,\"hash\":\"h$id\",\"status\":\"read\",\"title\":\"${if id == 30 { "CRASH" } else { "A" }}\"}") }
+    .Done { stdout: std.bytes.of_str("{\"total\":250,\"entries\":[${std.text.join(list, ",")}]}"), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
+}
+
+const FEEDS: str = "[{\"id\":1,\"feed_url\":\"https://a.test/f\",\"title\":\"A &amp; B\",\"checked_at\":\"2026-12-27T10:00:00+03:00\",\"crawler\":true,\"scraper_rules\":\"p\",\"rewrite_rules\":\"x\",\"urlrewrite_rules\":\"y\",\"category\":{\"id\":2,\"title\":\"News\"}},
+  {\"id\":2,\"feed_url\":\"https://b.test/f\",\"title\":\"Old\"},
+  {\"id\":3,\"feed_url\":\"https://c.test/f\",\"username\":\"u\"},
+  {\"id\":4,\"feed_url\":\"https://c.test/f\",\"cookie\":\"c\"},
+  {\"id\":5,\"feed_url\":\"https://c.test/f\",\"user_agent\":\"x\"},
+  {\"id\":6,\"feed_url\":\"https://c.test/f\",\"blocklist_rules\":\"x\"},
+  {\"id\":7,\"feed_url\":\"https://c.test/f\",\"keeplist_rules\":\"x\"},
+  {\"id\":8,\"feed_url\":\"https://c.test/f\",\"block_filter_entry_rules\":\"x\"},
+  {\"id\":9,\"feed_url\":\"https://c.test/f\",\"keep_filter_entry_rules\":\"x\"},
+  {\"id\":10,\"feed_url\":\"https://c.test/f\",\"disabled\":true},
+  {\"id\":11,\"feed_url\":\"https://c.test/f\",\"fetch_via_proxy\":true},
+  {\"id\":12,\"feed_url\":\"https://c.test/f\",\"proxy_url\":\"http://p\"},
+  {\"id\":13,\"feed_url\":\"https://c.test/f\",\"allow_self_signed_certificates\":true},
+  {\"id\":14,\"feed_url\":\"https://u:p@c.test/f\"},
+  {\"id\":15,\"feed_url\":\"ftp://c.test/f\"}]"
+
+/// The picture is https://pics.test/a.jpg?x=1&y=2, the sound https://pics.test/b.mp3.
+const ENTRIES: str = "{\"total\":1,\"entries\":[{\"id\":41,\"hash\":\"abc\",\"status\":\"unread\",\"starred\":true,\"title\":\"Tags like <b> & more\",\"url\":\"https://a.test/1\",\"author\":\"Ann\",\"published_at\":\"2026-12-27T10:00:00+03:00\",
+  \"content\":\"<p onclick='x'>Hello <a href='https://git.test/proxy/readme/aHR0'>there</a></p><script>alert(1)</script><img src=\\\"https://flux.test/proxy/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/aHR0cHM6Ly9waWNzLnRlc3QvYS5qcGc_eD0xJnk9Mg==\\\">\",
+  \"enclosures\":[{\"url\":\"https://a.test/x.pdf\",\"mime_type\":\"application/pdf\"},{\"url\":\"https://flux.test/proxy/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/aHR0cHM6Ly9waWNzLnRlc3QvYi5tcDM=\",\"mime_type\":\"audio/mpeg\"}]}]}"
+
+priv fn settings() -> reader.work.Settings { reader.work.Settings { data: "", private_hosts: [], program: "reader" } }
+
+priv fn at(address: str) -> Source { Source { address: address.clone(), key: KEY } }
+
+priv fn names() needs { std.sys.DnsTable } {
+    for host in ["flux", "sub", "moved", "strict", "old", "ill", "many", "blog"] { std.sys.DnsTable.set("$host.test", ["93.184.215.14"]) }
+    std.sys.DnsTable.set("inside.test", ["10.0.0.1"])
+}
+
+priv fn said(address: str) -> str needs { reader.child.Runner, std.sys.Dns } {
+    match feeds(at(address), settings()) {
+        .Ok(list) => "${list.len()} feeds"
+        .Err(why) => why
+    }
+}
+
+test "feeds, and what keeps some of them from coming" {
+    provide { std.sys.Dns.Memory, Site } {
+        names()
+        let .Ok(list) = feeds(at("flux.test"), settings()) else {
+            assert false
+            return
+        }
+        assert list[0] == Feed { id: 1, url: "https://a.test/f", title: "A & B", folder: "News", checked_at: 1_798_354_800, crawler: true, obstacle: "" }
+        assert list[1] == Feed { id: 2, url: "https://b.test/f", title: "Old", folder: "", checked_at: 0, crawler: false, obstacle: "" }
+        let rules = "uses custom filter rules"
+        let proxy = "needs a proxy"
+        assert std.text.join(list.map({ f => f.obstacle.clone() }), ", ") == ", , needs a password, needs a cookie, needs its own User-Agent, $rules, $rules, $rules, $rules, is turned off in Miniflux, $proxy, $proxy, has a certificate that cannot be checked, needs a password, has an address that Reader cannot use"
+    }
+}
+
+test "the address of Miniflux, as people type it" {
+    provide { std.sys.Dns.Memory, Site } {
+        names()
+        for good in ["flux.test", " https://flux.test/ ", "https://FLUX.test", "https://sub.test/miniflux/", "sub.test/miniflux"] { assert said(good) == "15 feeds" }
+        assert said("") == "This is not a web address."
+        assert said("ftp://flux.test") == "This is not a web address."
+        assert said("https://strict.test") == "Miniflux does not know this API key."
+        assert said("https://old.test") == "There is no Miniflux at this address."
+        assert said("https://blog.test") == "There is no Miniflux at this address."
+        assert said("https://moved.test") == "This address leads to https://sso.test. Enter that one."
+        assert said("https://inside.test") == "This address is on a private network."
+        assert said("https://ill.test") == "The site has a problem (503)."
+        for bad in ["", "a\nX-Evil: 1", "ключ\n"] {
+            assert feeds(Source { address: "flux.test", key: bad.clone() }, settings()) is .Err("Miniflux does not know this API key.")
+        }
+    }
+}
+
+test "articles arrive clean, with their marks and their own pictures" {
+    provide { std.sys.Dns.Memory, std.sys.Clock.Test, Site } {
+        names()
+        assert total(at("flux.test"), settings()) is .Ok(3057)
+        let .Ok(b) = entries(at("flux.test"), 7, 40, false, settings()) else {
+            assert false
+            return
+        }
+        assert b.last == 41 && b.lost == 0 && !b.more && b.entries.len() == 1
+        let e = b.entries[0]
+        assert e.hash == "abc" && e.unread && e.starred
+        assert e.item.key == "miniflux:abc" && e.item.title == "Tags like <b> & more" && e.item.link == "https://a.test/1" && e.item.author == "Ann"
+        assert e.item.published == .Some(1_798_354_800)
+        assert e.item.image == "https://pics.test/a.jpg?x=1&y=2"
+        assert e.item.html.contains("https://pics.test/a.jpg?x=1&amp;y=2") && !e.item.html.contains("flux.test")
+        assert e.item.html.contains("https://git.test/proxy/readme/aHR0") && !e.item.html.contains("script") && !e.item.html.contains("onclick")
+        assert e.item.audio == "https://pics.test/b.mp3"
+        assert entries(at("flux.test"), 7, 0, true, settings()) is .Ok(none) && none.entries.is_empty() && !none.more && none.last == 0
+    }
+}
+
+test "one bad article costs only itself" {
+    provide { std.sys.Dns.Memory, std.sys.Clock.Test, Site } {
+        names()
+        let after: i64 = 0
+        let lost: u64 = 0
+        let seen: Set<str> = Set.new()
+        for _ in 0..100 {
+            let .Ok(b) = entries(at("many.test"), 7, after, false, settings()) else {
+                assert false
+                return
+            }
+            for e in b.entries { assert seen.insert(e.hash.clone()) }
+            assert b.last > after || !b.more
+            after = b.last
+            lost += b.lost
+            if !b.more { break }
+        }
+        assert lost == 1
+        assert seen.len() == 249 && !seen.contains("h30")
+    }
+}
+
+test "a short trouble is waited out, and a longer one is told" {
+    provide { std.sys.Dns.Memory, std.sys.Clock.Test, Site } {
+        names()
+        let from = std.sys.Clock.now()
+        assert entries(at("ill.test"), 7, 0, false, settings()) is .Err("The site has a problem (503).")
+        assert std.sys.Clock.now() > from
+        // A sign-in page instead of articles is not taken for articles that are all lost.
+        assert entries(at("blog.test"), 7, 0, false, settings()) is .Err("Miniflux sends articles that Reader cannot read.")
+    }
+}
+
+test "only Miniflux's own proxy addresses are undone" {
+    let digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    let good = "aHR0cHM6Ly9waWNzLnRlc3QvYi5tcDM="
+    assert direct("<img srcset='https://m.org/x/proxy/$digest/$good 1x, https://m.org/proxy/$digest/$good 2x'>") == "<img srcset='https://pics.test/b.mp3 1x, https://pics.test/b.mp3 2x'>"
+    // "javascript:alert(1)" and broken base64.
+    for same in ["", "/proxy/", "<a href='https://m.org/proxy/$digest/amF2YXNjcmlwdDphbGVydCgxKQ=='>", "https://m.org/proxy/$digest/a", "https://m.org/proxy/short/$good", "https://m.org/proxy/$digest", "https://m.org/proxy/ы/$good"] { assert direct(same) == same }
+}

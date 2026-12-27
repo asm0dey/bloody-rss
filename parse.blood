@@ -10,9 +10,16 @@ pub const NOT_USABLE: u8 = 3
 @derive(std.Json)
 pub struct Page { html: str, text: str, minutes: u32 }
 
+pub fn is_kind(kind: str) -> bool { kind == "feed" || kind == "page" || kind == "feeds" || kind == "entries" }
+
 /// The work of `reader parse KIND URL CONTENT_TYPE`: JSON, or a sentence for the user.
 pub fn command(args: [str], body: [u8]) -> Result<str, str> {
-    if args[0] == "page" { return page(body, args[2], args[1]) }
+    match args[0] {
+        "page" => return page(body, args[2], args[1])
+        "feeds" => return if reader.miniflux.read_feeds(body) is .Some(list) { .Ok(std.json.encode(list)) } else { .Err("These are not the feeds of a Miniflux.") }
+        "entries" => return if reader.miniflux.read_entries(body, args[1]) is .Some(a) { .Ok(std.json.encode(a)) } else { .Err("These are not the articles of a Miniflux.") }
+        _ => {}
+    }
     match try reader.feed.parse(body, args[2], args[1]) {
         .Ok(feed) => .Ok(std.json.encode(feed))
         .Err(.NotAFeed) => .Err("This address is not a feed.")
@@ -60,7 +67,7 @@ pub fn page_in_child(program: str, body: [u8], content_type: str, url: str) -> R
     if page is .Some(p) { .Ok(p) } else { .Err("The page parser gave a broken answer.") }
 }
 
-priv fn run(program: str, kind: str, body: [u8], content_type: str, url: str) -> Result<Vec<u8>, str> needs { reader.child.Runner } {
+pub fn run(program: str, kind: str, body: [u8], content_type: str, url: str) -> Result<Vec<u8>, str> needs { reader.child.Runner } {
     match reader.child.Runner.run(program, ["parse", kind.clone(), url.clone(), content_type.clone()], body, LIMIT_MS, MAX_OUTPUT) {
         .Done { stdout, .. } => .Ok(stdout)
         .Failed { code, stderr } => .Err(if code == NOT_USABLE { stderr.lines().get_cloned(0) ?? "" } else { "This $kind could not be read." })

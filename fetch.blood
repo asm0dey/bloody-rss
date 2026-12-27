@@ -62,7 +62,7 @@ pub fn parse_target(url: str) -> Option<Target> {
 }
 
 /// curl's arguments for one request that can only connect to `address`.
-pub fn curl_args(target: Target, address: str, etag: str, last_modified: str, limit_ms: u64) -> Vec<str> {
+pub fn curl_args(target: Target, address: str, etag: str, last_modified: str, limit_ms: u64, secret: bool = false) -> Vec<str> {
     // `-q` must come first: it stops curl from reading a settings file.
     let args: Vec<str> = []
     for a in ["-q", "--silent", "--show-error", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-redirs", "0", "--max-time", "${limit_ms / 1_000}.${std.text.from_utf8_lossy(std.bytes.of_str("${1_000 + limit_ms % 1_000}")[1..])}", "--max-filesize", "$MAX_BODY", "--compressed", "--dump-header", "/dev/stderr", "--suppress-connect-headers", "--user-agent", "Reader/0.1"] {
@@ -78,6 +78,11 @@ pub fn curl_args(target: Target, address: str, etag: str, last_modified: str, li
     if is_header_value(last_modified) {
         args.push("--header")
         args.push("If-Modified-Since: $last_modified")
+    }
+    if secret {
+        // From standard input, because other programs can see arguments.
+        args.push("--header")
+        args.push("@-")
     }
     args.push("--url")
     args.push(target.url.clone())
@@ -96,19 +101,11 @@ pub fn fetch(url: str, etag: str, last_modified: str, private_hosts: [str]) -> R
     let next = url.clone()
     let start = std.perf.now_ns()
     for _ in 0..=MAX_REDIRECTS {
-        let .Some(target) = parse_target(next) else { return .Err(.BadUrl) }
-        let address = match checked_address(target.host, private_hosts) {
-            .Ok(a) => a
-            .Err(e) => return .Err(e)
-        }
         let spent = (std.perf.now_ns() - start) / 1_000_000
         if spent >= LIMIT_MS { return .Err(.TimedOut) }
-        let args = curl_args(target, address, etag, last_modified, LIMIT_MS - spent)
-        let outcome = reader.child.Runner.run("curl", args, [], LIMIT_MS - spent + 1_000, MAX_BODY)
-        if failure(outcome) is .Some(e) { return .Err(e.clone()) }
-        let .Done { stdout: page, stderr: head } = outcome else { return .Err(.TimedOut) }
-        let .Some(response) = parse_response(head, page, target.url) else {
-            return .Err(.Network { why: "the server's answer made no sense" })
+        let response = match step(next, etag, last_modified, "", LIMIT_MS - spent, private_hosts) {
+            .Ok(r) => r
+            .Err(e) => return .Err(e)
         }
         let place = response.header("location")
         let moved = match response.status {
@@ -116,10 +113,29 @@ pub fn fetch(url: str, etag: str, last_modified: str, private_hosts: [str]) -> R
             _ => false
         }
         if !moved { return .Ok(response) }
-        let .Ok(resolved) = try std.url.resolve(target.url, place) else { return .Err(.BadUrl) }
+        let .Ok(resolved) = try std.url.resolve(response.final_url, place) else { return .Err(.BadUrl) }
         next = resolved.href()
     }
     .Err(.TooManyRedirects)
+}
+
+/// Fetches `url` with a secret header, `Name: value`. A redirect is an answer like any other, so the secret goes to one host only.
+pub fn fetch_once(url: str, header: str, private_hosts: [str]) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
+    step(url, "", "", header, LIMIT_MS, private_hosts)
+}
+
+priv fn step(url: str, etag: str, last_modified: str, header: str, limit_ms: u64, private_hosts: [str]) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
+    let .Some(target) = parse_target(url) else { return .Err(.BadUrl) }
+    let address = match checked_address(target.host, private_hosts) {
+        .Ok(a) => a
+        .Err(e) => return .Err(e)
+    }
+    let secret = !header.is_empty()
+    let args = curl_args(target, address, etag, last_modified, limit_ms, secret)
+    let outcome = reader.child.Runner.run("curl", args, std.bytes.of_str(if secret { "$header\n" } else { "" }), limit_ms + 1_000, MAX_BODY)
+    if failure(outcome) is .Some(e) { return .Err(e.clone()) }
+    let .Done { stdout: page, stderr: head } = outcome else { return .Err(.TimedOut) }
+    if parse_response(head, page, target.url) is .Some(r) { .Ok(r) } else { .Err(.Network { why: "the server's answer made no sense" }) }
 }
 
 priv fn failure(outcome: reader.child.Outcome) -> Option<FetchFailure> {

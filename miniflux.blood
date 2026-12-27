@@ -1,0 +1,229 @@
+/// Reads feeds and articles from the API of a Miniflux, and changes nothing there.
+namespace reader.miniflux
+
+const PER_BATCH: i64 = 100
+const TRIES: u64 = 3
+/// After so many unreadable articles in a row it is not the articles.
+const MAX_LOST: i64 = 10
+/// Length of the first part of Miniflux's proxy addresses.
+const DIGEST: u64 = 44
+
+const NO_MINIFLUX: str = "There is no Miniflux at this address."
+const WRONG_KEY: str = "Miniflux does not know this API key."
+const UNREADABLE: str = "Miniflux sends articles that Reader cannot read."
+
+@derive(std.Json)
+pub struct Source { address: str, key: str }
+
+/// `obstacle` says why Reader cannot follow this feed, or is empty.
+@derive(Eq, Show, std.Json)
+pub struct Feed { id: i64, url: str, title: str, folder: str, checked_at: i64, crawler: bool, obstacle: str }
+
+/// `hash` is the SHA-256 of what identifies the article in its feed.
+@derive(std.Json)
+pub struct Entry { hash: str, unread: bool, starred: bool, item: reader.feed.Item }
+
+/// What `reader parse entries` answers. `count` and `last` include articles without a hash.
+@derive(std.Json)
+pub struct Answer { total: i64, count: i64, last: i64, entries: Vec<Entry> }
+
+/// The next batch starts after `last`. `lost` articles could not be read.
+pub struct Batch { entries: Vec<Entry>, last: i64, lost: u64, more: bool }
+
+enum Trouble {
+    /// Too large, or not readable.
+    Unusable
+    Passing { why: str }
+    Final { why: str }
+}
+
+pub fn feeds(s: Source, settings: reader.work.Settings) -> Result<Vec<Feed>, str> needs { reader.child.Runner, std.sys.Dns } {
+    let body = match get(s, "feeds", "feeds", settings) {
+        .Ok(body) => body
+        .Err(.Unusable) => return .Err(NO_MINIFLUX)
+        .Err(.Passing { why }) | .Err(.Final { why }) => return .Err(why)
+    }
+    let list: Option<Vec<Feed>> = try std.json.decode_bytes(body)
+    if list is .Some(l) { .Ok(l) } else { .Err(NO_MINIFLUX) }
+}
+
+/// How many articles there are.
+pub fn total(s: Source, settings: reader.work.Settings) -> Result<i64, str> needs { reader.child.Runner, std.sys.Dns, std.sys.Clock } {
+    // An offset behind the end: only the number is wanted.
+    match articles(s, "entries?status=read&status=unread&limit=1&offset=1000000000", settings) {
+        .Ok(a) => .Ok(a.total)
+        .Err(.Unusable) => .Err(UNREADABLE)
+        .Err(.Passing { why }) | .Err(.Final { why }) => .Err(why)
+    }
+}
+
+/// The articles of a feed after the one with the id `after`, oldest first.
+pub fn entries(s: Source, feed: i64, after: i64, starred_only: bool, settings: reader.work.Settings) -> Result<Batch, str> needs { reader.child.Runner, std.sys.Dns, std.sys.Clock } {
+    let limit = PER_BATCH
+    let lost: i64 = 0
+    while lost < MAX_LOST {
+        let path = "feeds/$feed/entries?order=id&direction=asc&limit=$limit&after_entry_id=$after&status=read&status=unread${if starred_only { "&starred=true" } else { "" }}"
+        if lost > 0 { path.push("&offset=$lost") }
+        match articles(s, path, settings) {
+            .Ok(a) => {
+                if a.count > 0 && a.last <= after { return .Err(UNREADABLE) }
+                return .Ok(Batch { entries: a.entries, last: std.num.max(a.last, after), lost: lost.to_u64(), more: a.count >= limit })
+            }
+            // One article can be the cause. Smaller batches find it.
+            .Err(.Unusable) => if limit > 1 { limit = limit / 2 } else { lost += 1 }
+            .Err(.Passing { why }) | .Err(.Final { why }) => return .Err(why)
+        }
+    }
+    .Err(UNREADABLE)
+}
+
+/// Waits out a short trouble.
+priv fn articles(s: Source, path: str, settings: reader.work.Settings) -> Result<Answer, Trouble> needs { reader.child.Runner, std.sys.Dns, std.sys.Clock } {
+    let tries: u64 = 1
+    while true {
+        match get(s, path, "entries", settings) {
+            .Ok(body) => {
+                let answer: Option<Answer> = try std.json.decode_bytes(body)
+                return if answer is .Some(a) { .Ok(a) } else { .Err(.Unusable) }
+            }
+            .Err(.Passing { why }) => if tries == TRIES { return .Err(.Passing { why }) }
+            .Err(t) => return .Err(t)
+        }
+        std.sys.Clock.sleep(std.time.seconds(2 * tries.to_i64()))
+        tries += 1
+    }
+    .Err(.Unusable)
+}
+
+/// One answer, read by `reader parse KIND`.
+priv fn get(s: Source, path: str, kind: str, settings: reader.work.Settings) -> Result<Vec<u8>, Trouble> needs { reader.child.Runner, std.sys.Dns } {
+    let .Some(base) = base(s.address) else { return .Err(.Final { why: reader.work.reason(.BadUrl) }) }
+    let key = s.key.trim()
+    if key.is_empty() || !std.bytes.of_str(key).all({ b => b > 32 && b < 127 }) { return .Err(.Final { why: WRONG_KEY }) }
+    let r = match reader.fetch.fetch_once("$base/v1/$path", "X-Auth-Token: $key", settings.private_hosts) {
+        .Ok(r) => r
+        .Err(.TooLarge) => return .Err(.Unusable)
+        .Err(.TimedOut) => return .Err(.Passing { why: reader.work.reason(.TimedOut) })
+        .Err(.Network { why }) => return .Err(.Passing { why: reader.work.reason(.Network { why }) })
+        .Err(e) => return .Err(.Final { why: reader.work.reason(e) })
+    }
+    match r.status {
+        200 => match reader.parse.run(settings.program, kind, r.body, "", base) {
+            .Ok(json) => .Ok(json)
+            .Err(_) => .Err(.Unusable)
+        }
+        401 => .Err(.Final { why: WRONG_KEY })
+        301 | 302 | 303 | 307 | 308 => {
+            let .Ok(to) = try std.url.resolve(r.final_url, r.header("location")) else { return .Err(.Final { why: NO_MINIFLUX }) }
+            .Err(.Final { why: "This address leads to ${to.origin()}. Enter that one." })
+        }
+        403 => .Err(.Final { why: reader.work.refusal(403, "page") })
+        s if s == 429 || s >= 500 => .Err(.Passing { why: reader.work.refusal(s, "page") })
+        _ => .Err(.Final { why: NO_MINIFLUX })
+    }
+}
+
+/// The address without a last slash. A key only travels unencrypted if the address says `http`.
+priv fn base(typed: str) -> Option<str> {
+    let address = typed.trim()
+    if address.is_empty() { return .None }
+    let .Some(target) = reader.fetch.parse_target(if address.contains("://") { address.clone() } else { "https://$address" }) else { return .None }
+    .Some(target.url.split("?")[0].trim_matches("/").clone())
+}
+
+/// For `reader parse feeds`.
+pub fn read_feeds(body: [u8]) -> Option<Vec<Feed>> {
+    let .Ok(root) = try std.json.Value.parse_bytes(body) else { return .None }
+    if !root.is_array() { return .None }
+    let list: Vec<Feed> = []
+    for i in 0..root.len() {
+        let .Some(v) = root.at_view(i) else { break }
+        let folder = if v.get_view("category") is .Some(c) { reader.feed.json_text(c, "title") } else { "" }
+        list.push(Feed {
+            id: number(v, "id"), url: reader.feed.json_text(v, "feed_url"), title: reader.feed.plain(reader.feed.json_text(v, "title")), folder: folder.trim().clone(),
+            checked_at: reader.date.parse(reader.feed.json_text(v, "checked_at")) ?? 0, crawler: yes(v, "crawler"), obstacle: obstacle(v),
+        })
+    }
+    .Some(list)
+}
+
+priv fn filled(v: std.json.Value, key: str) -> bool { !reader.feed.json_text(v, key).trim().is_empty() }
+
+priv fn obstacle(v: std.json.Value) -> str {
+    let url = reader.feed.json_text(v, "feed_url")
+    let user = if (try std.url.parse(url)) is .Ok(u) { !u.userinfo.is_empty() } else { false }
+    if filled(v, "username") || filled(v, "password") || user { "needs a password" }
+    else if filled(v, "cookie") { "needs a cookie" }
+    else if filled(v, "user_agent") { "needs its own User-Agent" }
+    else if filled(v, "blocklist_rules") || filled(v, "keeplist_rules") || filled(v, "block_filter_entry_rules") || filled(v, "keep_filter_entry_rules") { "uses custom filter rules" }
+    else if yes(v, "disabled") { "is turned off in Miniflux" }
+    else if filled(v, "proxy_url") || yes(v, "fetch_via_proxy") { "needs a proxy" }
+    else if yes(v, "allow_self_signed_certificates") { "has a certificate that cannot be checked" }
+    else if reader.fetch.parse_target(url) is .None { "has an address that Reader cannot use" }
+    else { "" }
+}
+
+/// For `reader parse entries`. `base` is the address of this Miniflux.
+pub fn read_entries(body: [u8], base: str) -> Option<Answer> {
+    let .Ok(root) = try std.json.Value.parse_bytes(body) else { return .None }
+    let .Some(list) = root.get_view("entries") else { return .None }
+    let answer = Answer { total: number(root, "total"), count: list.len().to_i64(), last: 0, entries: [] }
+    for i in 0..list.len() {
+        let .Some(v) = list.at_view(i) else { break }
+        answer.last = std.num.max(answer.last, number(v, "id"))
+        let hash = reader.feed.json_text(v, "hash")
+        if hash.is_empty() { continue }
+        let audio = ""
+        if v.get_view("enclosures") is .Some(files) {
+            for n in 0..files.len() {
+                if files.at_view(n) is .Some(f) && audio.is_empty() && reader.feed.json_text(f, "mime_type").starts_with("audio/") {
+                    audio = html.decode_entities(direct(reader.feed.json_text(f, "url")))
+                }
+            }
+        }
+        let item = reader.feed.made("miniflux:$hash", reader.feed.json_text(v, "url"), reader.feed.json_text(v, "title"), reader.feed.json_text(v, "author"), reader.feed.json_text(v, "published_at"), direct(reader.feed.json_text(v, "content")), audio, base)
+        answer.entries.push(Entry { hash, unread: reader.feed.json_text(v, "status") == "unread", starred: yes(v, "starred"), item })
+    }
+    .Some(answer)
+}
+
+priv fn number(v: std.json.Value, key: str) -> i64 { if v.get_view(key) is .Some(n) { n.as_i64() ?? 0 } else { 0 } }
+
+priv fn yes(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(b) { b.as_bool() ?? false } else { false } }
+
+/// Miniflux can put its own proxy in front of pictures and sound: `ADDRESS/proxy/DIGEST/BASE64`. That would stop with
+/// Miniflux, so the original address comes back, written for HTML.
+priv fn direct(text: str) -> str {
+    let parts = text.split("/proxy/")
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.bytes.of_str(parts[0]))
+    for part in parts[1..] {
+        if original(part) is .Some(found) {
+            let end = out.len()
+            while end > 0 && !is_edge(out.byte(end - 1)) { end -= 1 }
+            out.truncate(end)
+            out.push_bytes(std.bytes.of_str(html.escape_attr(found.0)))
+            out.push_bytes(std.bytes.of_str(part)[found.1..])
+        } else {
+            out.push_bytes(std.bytes.of_str("/proxy/"))
+            out.push_bytes(std.bytes.of_str(part))
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What cannot be inside an address in HTML.
+priv fn is_edge(b: u8) -> bool { b <= 32 || b == '"' || b == '\'' || b == ',' || b == '(' || b == '<' || b == '>' }
+
+/// The address in `DIGEST/BASE64...`, and how many bytes it took.
+priv fn original(part: str) -> Option<(str, u64)> {
+    let bytes = std.bytes.of_str(part)
+    if bytes.len() <= DIGEST || bytes[DIGEST] != '/' || bytes[DIGEST - 1] != '=' || !bytes[..DIGEST].all({ b => is_code(b) }) { return .None }
+    let end = DIGEST + 1
+    while end < bytes.len() && is_code(bytes[end]) { end += 1 }
+    let .Ok(decoded) = try std.enc.base64_decode_vec(bytes[DIGEST + 1..end], .Url) else { return .None }
+    let url = std.text.from_utf8_lossy(decoded)
+    if url.starts_with("https://") || url.starts_with("http://") { .Some((url, end)) } else { .None }
+}
+
+priv fn is_code(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '=' }

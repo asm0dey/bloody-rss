@@ -175,7 +175,7 @@ pub fn reason(e: reader.fetch.FetchFailure) -> str {
     }
 }
 
-priv fn refusal(status: u16, what: str) -> str {
+pub fn refusal(status: u16, what: str) -> str {
     match status {
         404 | 410 => "The site says that this $what does not exist ($status)."
         401 | 403 => "The site refuses access ($status)."
