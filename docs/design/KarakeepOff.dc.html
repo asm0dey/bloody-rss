@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Karakeep: not connected</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&display=swap">
+<style>
+body{margin:0}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:inherit}a:hover{color:inherit}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #bf3519;outline-offset:2px}
+</style>
+</helmet>
+<div style="width: 800px; min-height: 500px; box-sizing: border-box; background: #c4cacf; color: #1b1f23; font-family: Figtree, system-ui, sans-serif; font-size: 16px; line-height: 1.45; padding: 32px">
+<section aria-labelledby="t" style="background: #ffffff; border-radius: 16px; padding: 28px; box-shadow: 0 1px 4px rgba(0,0,0,.16); display: flex; flex-direction: column; gap: 20px"><div><h2 id="t" style="margin: 0 0 4px; font-size: 20px">Karakeep</h2><p style="margin: 0; color: #505960">Saves the link of an article to your own Karakeep. The button is next to the star of an article, the key is b.</p></div>
+<sc-if value="{{ off }}" hint-placeholder-val="{{ true }}"><div style="display: grid; gap: 16px"><div style="flex: 1 1 220px"><label for="a" style="display: block; font-weight: 600; margin-bottom: 6px">Address of your Karakeep</label><input id="a" type="url" value="{{ address }}" onChange="{{ typeAddress }}" placeholder="https://keep.example" autocomplete="off" style="box-sizing: border-box; width: 100%; height: 48px; border: 1px solid #77828b; border-radius: 10px; background: #ffffff; padding: 0 14px"></div><div style="flex: 1 1 220px"><label for="k" style="display: block; font-weight: 600; margin-bottom: 6px">API key</label><input id="k" type="password" value="{{ key }}" onChange="{{ typeKey }}" autocomplete="off" style="box-sizing: border-box; width: 100%; height: 48px; border: 1px solid #77828b; border-radius: 10px; background: #ffffff; padding: 0 14px"><div style="font-size: 14px; color: #505960; margin-top: 6px">Karakeep makes one under Settings, API Keys. Reader stores it encrypted.</div></div><sc-if value="{{ wrong }}" hint-placeholder-val="{{ false }}"><div role="alert" style="color: #8a4b00; display: flex; gap: 8px; align-items: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex: 0 0 20px"><path d="M12 4L2.800 19.500h18.400zM12 10v4.500M12 17v.200"></path></svg><span>Karakeep refused this API key.</span></div></sc-if><div><button onClick="{{ connect }}" style="min-height: 44px; border-radius: 22px; border: 0; padding: 0 20px; font-weight: 600; background: #bf3519; color: #ffffff">Connect</button></div></div></sc-if>
+<sc-if value="{{ on }}" hint-placeholder-val="{{ false }}"><div style="border-top: 1px solid #cdd3d8; padding-top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px"><div style="flex: 1 1 260px"><div style="font-weight: 600">Connected</div><div style="color: #505960">{{ address }}</div></div><button onClick="{{ disconnect }}" style="min-height: 44px; border-radius: 22px; border: 1px solid #77828b; padding: 0 16px; background: transparent">Disconnect</button></div></sc-if>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 800, "height": 500}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { on: false, wrong: false, address: 'https://keep.example', key: '' }; }
+  renderVals() {
+    const s = this.state, set = (o) => this.setState(o);
+    return { on: s.on, off: !s.on, wrong: s.wrong, address: s.address, key: s.key, typeAddress: (e) => set({ address: e.target.value }), typeKey: (e) => set({ key: e.target.value }), connect: () => set({ on: !!s.key, wrong: !s.key, key: '' }), disconnect: () => set({ on: false }) };
+  }
+}
+</script>
+</body>
+</html>
