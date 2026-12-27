@@ -172,6 +172,31 @@
       watch()
     }, 2000)
   }
+  // The way of a link to Karakeep. Only the button and its line change.
+  let link
+  const follow = async () => {
+    clearTimeout(link)
+    const at = shown
+    try {
+      const box = document.createElement('div')
+      box.innerHTML = await pane('article', at)
+      if (at !== shown) return
+      const button = one('#article .save'), now = one('.save', box), line = one('#article .saved')
+      if (!button || !now) return
+      for (const k of ['class', 'title', 'aria-label']) button.setAttribute(k, now.getAttribute(k))
+      const text = one('.saved', box).innerHTML
+      if (line.innerHTML !== text) {
+        // "Try again" goes away.
+        if (line.contains(document.activeElement)) button.focus({ preventScroll: true })
+        line.innerHTML = text
+      }
+    } catch (e) { failed(e) }
+    if (at === shown) saving()
+  }
+  const saving = () => {
+    clearTimeout(link)
+    if (one('#article [data-saving]')) link = setTimeout(follow, 1000)
+  }
   // The list and the feeds as they are now. The article stays.
   const reload = async () => {
     const at = list(shown)
@@ -213,6 +238,7 @@
       fill('article', sheet)
       reach()
       watch()
+      saving()
       const line = document.getElementById('a' + id)
       line?.setAttribute('aria-current', 'true')
       line?.scrollIntoView({ block: 'nearest' })
@@ -295,6 +321,8 @@
         if (one(`#article article[data-id="${id}"]`)) star(!on)
         failed(e)
       })
+    } else if (action === '/save') {
+      send(action, fields).then(follow).catch(failed)
     } else if (action === '/full') {
       send(action, fields).then(() => show(new URL(fields.get('back'), location))).catch(failed)
     } else if (fields.get('feed') || action === '/read-all') {
@@ -320,6 +348,7 @@
     j: () => step(1).catch(failed),
     k: () => step(-1).catch(failed),
     s: () => one('#article .star')?.click(),
+    b: () => one('#article .save')?.click(),
     m: () => one('#article .mark')?.click(),
     v: () => one('#article .open')?.click(),
     r: () => one('#feeds form[action="/refresh"] button')?.click(),
@@ -335,6 +364,7 @@
 
   ready()
   watch()
+  saving()
   one('.line[aria-current]')?.scrollIntoView({ block: 'nearest' })
   // Loading the page again, or coming back to it, is not opening the article.
   if (article(shown) && performance.getEntriesByType('navigation')[0]?.type === 'navigate') setRead([article(shown)], true)

@@ -47,6 +47,7 @@ const UPLOAD: u32 = 51
 const FEED_PASSWORD: u32 = 52
 const CONNECT: u32 = 53
 const DISCONNECT: u32 = 54
+const SAVE: u32 = 55
 
 const MAX_FILE: u64 = 1_048_576
 /// Larger ones get a sentence too, up to this size.
@@ -91,6 +92,7 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
         b.add(.Post, "/feed/{id}/full", FEED_FULL)?
         b.add(.Post, "/feed/{id}/password", FEED_PASSWORD)?
         b.add(.Post, "/full", FULL)?
+        b.add(.Post, "/save", SAVE)?
         b.add(.Post, "/folder/new", FOLDER_NEW)?
         b.add(.Post, "/folder/{id}/rename", FOLDER_NAME)?
         b.add(.Post, "/folder/{id}/delete", FOLDER_DROP)?
@@ -408,6 +410,11 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             reader.library.set_full(user.id, id, on)?
         }
         FULL => if !reader.library.ask_full(user.id, number(.Some(field(form, "id"))), reader.work.now())? { return .Gone }
+        SAVE => {
+            let entry = number(.Some(field(form, "id")))
+            if entry == 0 { return .Unclear }
+            if !reader.karakeep.ask(user.id, entry, reader.work.now())? { return .Gone }
+        }
         FEED_LEAVE => reader.library.unsubscribe(user.id, id)?
         REMOVE => {
             // Otherwise the next click would make an empty account.
@@ -480,7 +487,8 @@ priv fn read(req: http.Request, user: reader.account.User, version: str) -> http
     let matches = if searching && part != "article" && part != "more" { reader.library.found_count(user.id, place, ids)? } else { 0 }
     let f = reader.page.Frame {
         user: user.clone(), shelves: reader.library.shelves(user.id)?, folders: reader.library.folders(user.id)?,
-        view, pane, opened: id, newest: reader.library.newest()?, typed, matches, text: http.Form.get_cloned(query, "text") ?? "", now: reader.work.now(), version: version.clone()
+        view, pane, opened: id, newest: reader.library.newest()?, typed, matches, text: http.Form.get_cloned(query, "text") ?? "", now: reader.work.now(), version: version.clone(),
+        keep: id > 0 && reader.karakeep.connected(user.id)?
     }
     if part == "feeds" { return page(200, reader.page.feeds_pane(f)) }
     let beside: (Option<i64>, Option<i64>) = if !opened { (.None, .None) } else if searching { reader.library.found_beside(user.id, place, ids, id)? } else { reader.library.beside(user.id, view, id)? }

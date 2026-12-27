@@ -3,6 +3,8 @@
 namespace reader.find
 
 const AT_ONCE: u64 = 4
+/// Saves at once, so that a Karakeep that hangs does not hold up everybody's lookups.
+const SAVES: i64 = 2
 /// For one lookup. No new request starts after it.
 const LIMIT_NS: u64 = 60_000_000_000
 /// Of the feeds that a page names.
@@ -13,7 +15,7 @@ const MOST: u64 = 10
 pub struct Found { url: str, title: str, articles: u64, private: bool = false }
 
 /// `kind` is `look` for a lookup, `page` for the page of an article whose text in the feed is `own`, or `check` for a new
-/// connection to Karakeep. `login` is encrypted, of the user `owner` and for the origin of `site`.
+/// connection to Karakeep, or `save` for the link `address` of an article. `login` is encrypted, of the user `owner` and for the origin of `site`.
 @derive(sql.Row)
 pub struct Job { kind: str, id: i64, address: str, own: Option<str>, owner: i64, site: str, login: str }
 
@@ -22,7 +24,7 @@ pub enum Looked { Feeds { found: Vec<Found> }, Asks { url: str }, Nothing { why:
 
 struct Answer { job: Job, result: Done }
 
-enum Done { Feeds { found: Looked }, Article { page: Result<reader.parse.Page, str> }, Checked { result: Result<(), str> } }
+enum Done { Feeds { found: Looked }, Article { page: Result<reader.parse.Page, str> }, Checked { result: Result<(), str> }, Saved { result: Result<(), str> } }
 
 /// The feeds at an address.
 pub fn look(address: str, pass: Option<reader.fetch.Pass>, settings: reader.work.Settings) -> Looked needs { reader.child.Runner, std.sys.Dns } {
@@ -81,7 +83,10 @@ priv fn read(r: reader.fetch.Response, pass: Option<reader.fetch.Pass>, settings
 }
 
 priv fn work_on(job: Job, settings: reader.work.Settings) -> Done needs { reader.child.Runner, std.sys.Dns } {
-    if job.kind == "check" { return .Checked { result: reader.karakeep.check(job.site, reader.karakeep.opened(settings.key, job.owner, job.site, job.login), settings) } }
+    if job.kind == "check" || job.kind == "save" {
+        let api_key = reader.karakeep.opened(settings.key, job.owner, job.site, job.login)
+        return if job.kind == "check" { .Checked { result: reader.karakeep.check(job.site, api_key, settings) } } else { .Saved { result: reader.karakeep.save(job.site, api_key, job.address, settings) } }
+    }
     let pass = reader.work.pass(settings.key, job.owner, job.site, job.login)
     match (job.own, pass) {
         (.Some(text), .Ok(p)) => .Article { page: reader.work.full_article(job.address, text, settings, p) }
@@ -91,10 +96,21 @@ priv fn work_on(job: Job, settings: reader.work.Settings) -> Done needs { reader
     }
 }
 
+@derive(sql.Row, Copy)
+struct Number { n: i64 }
+
 /// What to work on. The state counts how often one was begun.
 priv fn take(limit: u64) -> Vec<Job> needs { sql.Db } fails { sql.Error } {
-    let jobs = sql"SELECT 'check' AS kind, user_id AS id, address, NULL AS own, user_id AS owner, address AS site, key AS login FROM karakeep WHERE state IN ('new', 'again') LIMIT ${limit.to_i64()}".query_as<Job>()?
-    for j in jobs { let _ = sql"UPDATE karakeep SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE user_id = ${j.id}".exec()? }
+    let running = sql"SELECT count(*) AS n FROM saved WHERE state IN ('first', 'second')".query_one<Number>()?.n
+    let jobs = sql"SELECT 'save' AS kind, s.entry_id AS id, e.link AS address, NULL AS own, s.user_id AS owner, coalesce(k.address, '') AS site, coalesce(k.key, '') AS login
+        FROM saved s JOIN entries e ON e.id = s.entry_id LEFT JOIN karakeep k ON k.user_id = s.user_id WHERE s.state IN ('new', 'again') ORDER BY s.asked
+        LIMIT ${std.num.max(0, std.num.min(limit.to_i64(), SAVES - running))}".query_as<Job>()?
+    for j in jobs { let _ = sql"UPDATE saved SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE user_id = ${j.owner} AND entry_id = ${j.id}".exec()? }
+    let checks = sql"SELECT 'check' AS kind, user_id AS id, address, NULL AS own, user_id AS owner, address AS site, key AS login FROM karakeep WHERE state IN ('new', 'again') LIMIT ${(limit - jobs.len()).to_i64()}".query_as<Job>()?
+    for c in checks {
+        let _ = sql"UPDATE karakeep SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE user_id = ${c.id}".exec()?
+        jobs.push(c.clone())
+    }
     let lookups = sql"SELECT 'look' AS kind, id, address, NULL AS own, user_id AS owner, address AS site, login FROM lookups WHERE state IN ('new', 'again') ORDER BY id LIMIT ${(limit - jobs.len()).to_i64()}".query_as<Job>()?
     for l in lookups {
         let _ = sql"UPDATE lookups SET state = CASE state WHEN 'new' THEN 'first' ELSE 'second' END WHERE id = ${l.id}".exec()?
@@ -130,7 +146,8 @@ priv fn finish_page(id: i64, result: Result<reader.parse.Page, str>) needs { sql
 priv fn resume() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("UPDATE lookups SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE lookups SET state = 'again' WHERE state = 'first';
         UPDATE entry_full SET state = 'done', why = 'This page could not be read.' WHERE state = 'second'; UPDATE entry_full SET state = 'again' WHERE state = 'first';
-        UPDATE karakeep SET state = 'done', key = '', why = 'This check did not end. Try again.' WHERE state = 'second'; UPDATE karakeep SET state = 'again' WHERE state = 'first'")?
+        UPDATE karakeep SET state = 'done', key = '', why = 'This check did not end. Try again.' WHERE state = 'second'; UPDATE karakeep SET state = 'again' WHERE state = 'first';
+        UPDATE saved SET state = 'done', why = 'Karakeep did not answer. The article is not saved.' WHERE state = 'second'; UPDATE saved SET state = 'again' WHERE state = 'first'")?
 }
 
 /// Runs until the process is stopped or the server that started it is gone.
@@ -168,6 +185,7 @@ pub fn forever(settings: reader.work.Settings) needs { std.sys.Env, std.sys.Fs, 
                         .Feeds { found } => finish(answer.job.id, found)?
                         .Article { page } => finish_page(answer.job.id, page)?
                         .Checked { result } => reader.karakeep.finish_check(answer.job.owner, answer.job.login, result)?
+                        .Saved { result } => reader.karakeep.finish_save(answer.job.owner, answer.job.id, result)?
                     }
                 } catch { e => std.sys.Stdio.eprintln("reader find: ${answer.job.id}: $e") }
             }

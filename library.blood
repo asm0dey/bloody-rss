@@ -27,7 +27,7 @@ pub struct Shelf { feed_id: i64, feed: str, url: str, link: str, folder_id: i64,
 pub struct Folder { id: i64, name: str }
 
 @derive(sql.Row)
-pub struct Article { id: i64, feed_id: i64, feed: str, title: str, author: str, link: str, audio: str, published: i64, minutes: i64, html: str, unread: i64, starred: i64, followed: i64, wants_full: i64, full_state: str, full_html: str, full_minutes: i64, full_why: str, asked: i64 }
+pub struct Article { id: i64, feed_id: i64, feed: str, title: str, author: str, link: str, audio: str, published: i64, minutes: i64, html: str, unread: i64, starred: i64, followed: i64, wants_full: i64, full_state: str, full_html: str, full_minutes: i64, full_why: str, asked: i64, saved_state: str, saved_why: str, saved_at: i64 }
 
 @derive(sql.Row, Copy)
 struct Number { n: i64 }
@@ -122,9 +122,11 @@ priv fn lines(user: i64, ids: sql.Query, rising: bool) -> Vec<Line> needs { sql.
 pub fn article(user: i64, id: i64) -> Option<Article> needs { sql.Db } fails { sql.Error } {
     sql"SELECT e.id, e.feed_id, coalesce(nullif(s.title, ''), nullif(f.title, ''), f.url) AS feed, e.title, e.author, e.link, e.audio, e.published, e.minutes, b.html,
           EXISTS(SELECT 1 FROM unread u WHERE u.user_id = $user AND u.entry_id = e.id) AS unread, x.entry_id IS NOT NULL AS starred, s.feed_id IS NOT NULL AS followed,
-          coalesce(s.full_articles, 0) AS wants_full, coalesce(w.state, '') AS full_state, coalesce(w.html, '') AS full_html, coalesce(w.minutes, 0) AS full_minutes, coalesce(w.why, '') AS full_why, coalesce(w.asked, 0) AS asked
+          coalesce(s.full_articles, 0) AS wants_full, coalesce(w.state, '') AS full_state, coalesce(w.html, '') AS full_html, coalesce(w.minutes, 0) AS full_minutes, coalesce(w.why, '') AS full_why, coalesce(w.asked, 0) AS asked,
+          coalesce(v.state, '') AS saved_state, coalesce(v.why, '') AS saved_why, coalesce(v.asked, 0) AS saved_at
         FROM entries e JOIN entry_body b ON b.entry_id = e.id JOIN feeds f ON f.id = e.feed_id LEFT JOIN entry_full w ON w.entry_id = e.id
           LEFT JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id LEFT JOIN starred x ON x.user_id = $user AND x.entry_id = e.id
+          LEFT JOIN saved v ON v.user_id = $user AND v.entry_id = e.id
         WHERE e.id = $id AND (s.feed_id IS NOT NULL OR x.entry_id IS NOT NULL)".query_opt<Article>()?
 }
 

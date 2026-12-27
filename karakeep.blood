@@ -68,3 +68,37 @@ pub fn check(address: str, api_key: str, settings: reader.work.Settings) -> Resu
         _ => .Err(NO_KARAKEEP)
     }
 }
+
+/// Seconds after which nobody waits for Karakeep any more.
+pub const SAVE_LATE: i64 = 60
+pub const NOT_SAVED: str = "Karakeep did not answer. The article is not saved."
+
+/// Asks `reader find` to save the link of an article, unless that is on its way. False without a connection, and if the
+/// user cannot see the article.
+pub fn ask(user: i64, entry: i64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(a) = reader.library.article(user, entry)? else { return false }
+    if !reader.page.web_address(a.link) || !connected(user)? { return false }
+    let _ = sql"INSERT INTO saved(user_id, entry_id, state, asked) VALUES($user, $entry, 'new', $now) ON CONFLICT(user_id, entry_id) DO UPDATE SET state = 'new', why = '', asked = excluded.asked
+        WHERE saved.state = 'done' OR saved.asked < ${now - SAVE_LATE}".exec()?
+    true
+}
+
+pub fn finish_save(user: i64, entry: i64, result: Result<(), str>) needs { sql.Db } fails { sql.Error } {
+    let why = match result {
+        .Ok(_) => ""
+        .Err(why) => why.clone()
+    }
+    let _ = sql"UPDATE saved SET state = 'done', why = $why WHERE user_id = $user AND entry_id = $entry".exec()?
+}
+
+/// Karakeep keeps one bookmark for each link, so saving twice does no harm. The error is a sentence for the user.
+pub fn save(address: str, api_key: str, link: str, settings: reader.work.Settings) -> Result<(), str> needs { reader.child.Runner, std.sys.Dns } {
+    let refused = "Karakeep refused the API key. Connect it again in the settings."
+    let .Some(header) = header(api_key) else { return .Err(refused) }
+    let .Ok(r) = reader.fetch.post("$address/api/v1/bookmarks", header, "{\"type\":\"link\",\"url\":${std.json.encode(link)}}", settings.private_hosts) else { return .Err(NOT_SAVED) }
+    match r.status {
+        200 | 201 if is_json(r) => .Ok(())
+        401 | 403 => .Err(refused)
+        _ => .Err(NOT_SAVED)
+    }
+}

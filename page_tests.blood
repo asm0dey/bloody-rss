@@ -7,7 +7,7 @@ priv fn shelf(id: i64, name: str, folder: str) -> reader.library.Shelf {
 }
 
 priv fn frame(shelves: Vec<reader.library.Shelf>) -> Frame {
-    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, newest: 9, typed: .None, matches: 0, text: "", now: 1_000, version: "v1" }
+    Frame { user: user(), shelves: shelves.clone(), folders: [], view: reader.library.View { place: .Everything, show: .Unread, oldest_first: false }, pane: .List, opened: 0, keep: false, newest: 9, typed: .None, matches: 0, text: "", now: 1_000, version: "v1" }
 }
 
 priv fn a_line(title: str) -> reader.library.Line {
@@ -15,7 +15,7 @@ priv fn a_line(title: str) -> reader.library.Line {
 }
 
 priv fn an_article(title: str, link: str) -> reader.library.Article {
-    reader.library.Article { id: 1, feed_id: 1, feed: title.clone(), title: title.clone(), author: title.clone(), link: link.clone(), audio: link.clone(), published: 0, minutes: 2, html: "<p>x</p>", unread: 1, starred: 0, followed: 1, wants_full: 0, full_state: "", full_html: "", full_minutes: 0, full_why: "", asked: 0 }
+    reader.library.Article { id: 1, feed_id: 1, feed: title.clone(), title: title.clone(), author: title.clone(), link: link.clone(), audio: link.clone(), published: 0, minutes: 2, html: "<p>x</p>", unread: 1, starred: 0, followed: 1, wants_full: 0, full_state: "", full_html: "", full_minutes: 0, full_why: "", asked: 0, saved_state: "", saved_why: "", saved_at: 0 }
 }
 
 const BAD: str = "<script>alert(1)</script>\"'><img src=x>"
@@ -212,4 +212,30 @@ test "with the filter Unread, only places with something unread are listed" {
     f.view.show = .Unread
     f.typed = .Some("x")
     assert places(f) == "/all /folder/1 /feed/1 /feed/2 /feed/3"
+}
+
+test "the button for Karakeep" {
+    let f = frame([shelf(1, "One", "")])
+    f.opened = 1
+    let a = an_article("T", "https://e.org/a")
+    assert !article_pane(f, a, (.None, .None)).as_str().contains("Karakeep")
+    f.keep = true
+    assert !article_pane(f, an_article("T", ""), (.None, .None)).as_str().contains("Karakeep")
+    let open = article_pane(f, a, (.None, .None)).as_str().to_owned()
+    assert open.contains("aria-label=\"Save to Karakeep\"") && open.contains("action=\"/save\"") && !open.contains("data-saving") && !open.contains("Try again")
+    assert !whole(f, [a_line("T")], .Some(a.clone()), (.None, .None)).as_str().contains("http-equiv")
+    a.saved_state = "first"
+    a.saved_at = 950
+    assert article_pane(f, a, (.None, .None)).as_str().contains("data-saving") && article_pane(f, a, (.None, .None)).as_str().contains("Saving\u{2026}")
+    assert whole(f, [a_line("T")], .Some(a.clone()), (.None, .None)).as_str().contains("http-equiv")
+    a.saved_at = 939
+    let late = article_pane(f, a, (.None, .None)).as_str().to_owned()
+    assert late.contains("Karakeep did not answer. The article is not saved.") && late.contains("Try again") && !late.contains("data-saving")
+    a.saved_state = "done"
+    a.saved_why = "No <b>."
+    let failed = article_pane(f, a, (.None, .None)).as_str().to_owned()
+    assert failed.contains("No &lt;b&gt;.") && failed.contains("Try again") && failed.contains("aria-label=\"Save to Karakeep\"")
+    a.saved_why = ""
+    let done = article_pane(f, a, (.None, .None)).as_str().to_owned()
+    assert done.contains("aria-label=\"Saved to Karakeep\"") && done.contains("Saved to Karakeep.") && !done.contains("Try again")
 }

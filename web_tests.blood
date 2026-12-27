@@ -971,3 +971,30 @@ test "connecting Karakeep" {
         }
     }
 }
+
+test "saving an article" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    let form = "${signed("ann")}$ORIGIN"
+                    assert http.call(.Post, "/save", form, "id=1").status == 404
+                    assert !body(http.call(.Get, "/all/article/1", signed("ann"))).contains("Save to Karakeep")
+                    sql.exec_script("INSERT INTO karakeep(user_id, address, key, state) VALUES(1, 'https://keep.test', 'SEALED', 'done'), (2, 'https://keep.test', 'SEALED', 'done'); UPDATE entries SET link = 'https://e.org/a' WHERE id = 1")?
+                    assert body(http.call(.Get, "/all/article/1", signed("ann"))).contains("Save to Karakeep")
+                    assert http.call(.Post, "/save", signed("ann"), "id=1").status == 403
+                    assert http.call(.Post, "/save", form, "id=x").status == 400
+                    let _ = http.call(.Get, "/all", signed("bo"))
+                    assert http.call(.Post, "/save", "${signed("bo")}$ORIGIN", "id=1").status == 404
+                    assert count("SELECT count(*) AS n FROM saved")? == 0
+                    let r = http.call(.Post, "/save", form, "id=1&back=/all/article/1")
+                    assert r.status == 303 && r.header("Location") == .Some("/all/article/1")
+                    assert http.call(.Post, "/save", "${form}X-Pane: none\r\n", "id=1").status == 204
+                    assert count("SELECT count(*) AS n FROM saved WHERE user_id = 1 AND entry_id = 1")? == 1
+                    assert body(http.call(.Get, "/settings", signed("ann"))).contains("<kbd>b</kbd></dt><dd>Save to Karakeep</dd>")
+                }
+            }
+        }
+    }
+}

@@ -82,3 +82,73 @@ test "a connection holds its key only sealed, and only while it works" {
         disconnect(1)?
     }
 }
+
+/// Answers a new bookmark by the name of its host.
+layer Shelf: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        for a in args { assert program == "curl" && !a.contains("s3cret") && !a.contains("e.org") }
+        assert std.text.from_utf8_lossy(input) == "header = \"Authorization: Bearer $KEY\"\nheader = \"Content-Type: application/json\"\ndata-raw = \"{\\\"type\\\":\\\"link\\\",\\\"url\\\":\\\"https://e.org/a?b=\\\\\\\"c\\\"}\"\n"
+        let json = "Content-Type: application/json"
+        let head = match args[args.len() - 1] {
+            "https://new.test/api/v1/bookmarks" => "201 Created\r\n$json"
+            "https://known.test/api/v1/bookmarks" => "200 OK\r\n$json"
+            "https://page.test/api/v1/bookmarks" => "200 OK\r\nContent-Type: text/html"
+            "https://ill.test/api/v1/bookmarks" => "500 Error\r\n$json"
+            "https://strict.test/api/v1/bookmarks" => "401 Unauthorized"
+            "https://moved.test/api/v1/bookmarks" => "302 Found\r\nLocation: https://new.test/"
+            _ => return .TimedOut
+        }
+        .Done { stdout: std.bytes.of_str("{}"), stderr: "HTTP/1.1 $head\r\n\r\n" }
+    }
+}
+
+priv fn put(host: str, api_key: str = KEY) -> str needs { reader.child.Runner, std.sys.Dns } {
+    match save("https://$host.test", api_key, "https://e.org/a?b=\"c", settings()) {
+        .Ok(_) => "ok"
+        .Err(why) => why
+    }
+}
+
+test "saving sends the link and nothing else" {
+    provide { std.sys.Dns.Memory, Shelf } {
+        for host in ["new", "known", "page", "ill", "strict", "moved", "slow"] { std.sys.DnsTable.set("$host.test", ["93.184.215.14"]) }
+        assert put("new") == "ok" && put("known") == "ok"
+        for host in ["page", "ill", "moved", "slow", "nowhere"] { assert put(host) == "Karakeep did not answer. The article is not saved." }
+        assert put("strict") == "Karakeep refused the API key. Connect it again in the settings."
+        // A key that cannot be opened any more.
+        assert put("new", "") == "Karakeep refused the API key. Connect it again in the settings."
+    }
+}
+
+priv fn articles() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'u'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 1);
+        INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(5, 1, 'k', 'https://e.org/a', '', '', 0, '', '', '', 1, '', 0, 0, 0), (6, 1, 'l', 'javascript:x', '', '', 0, '', '', '', 1, '', 0, 0, 0);
+        INSERT INTO entry_body(entry_id, html, text) VALUES(5, 'own', 'own'), (6, 'own', 'own'); INSERT INTO karakeep(user_id, address, key, state) VALUES(1, 'https://keep.test', 'SEALED', 'done'), (2, 'https://keep.test', 'SEALED', 'done')")?
+}
+
+priv fn saved() -> str needs { sql.Db } fails { sql.Error } {
+    std.text.join(sql.query_as<Text>("SELECT user_id || ' ' || entry_id || ' ' || state || ' ' || why || ' ' || asked AS t FROM saved ORDER BY user_id", [])?.map({ r => r.t.clone() }), ", ")
+}
+
+test "an article is asked for once, by somebody who can see it" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        articles()?
+        assert !ask(2, 5, 100)? && !ask(3, 5, 100)? && !ask(1, 6, 100)? && !ask(1, 7, 100)?
+        assert ask(1, 5, 100)? && saved()? == "1 5 new  100"
+        sql.exec_script("UPDATE saved SET state = 'first'")?
+        assert ask(1, 5, 150)? && saved()? == "1 5 first  100"
+        // Nobody waits that long.
+        assert ask(1, 5, 161)? && saved()? == "1 5 new  161"
+        finish_save(1, 5, .Err("No."))?
+        assert saved()? == "1 5 done No. 161"
+        assert ask(1, 5, 162)? && saved()? == "1 5 new  162"
+        finish_save(1, 5, .Ok(()))?
+        assert saved()? == "1 5 done  162"
+        let .Some(a) = reader.library.article(1, 5)? else { return }
+        assert a.saved_state == "done" && a.saved_why == "" && a.saved_at == 162
+        sql.exec_script("INSERT INTO starred(user_id, entry_id, published) VALUES(2, 5, 0)")?
+        assert reader.library.article(2, 5)? is .Some(b) && b.saved_state == ""
+        disconnect(1)?
+        assert !ask(1, 5, 900)? && saved()? == "1 5 done  162"
+    }
+}

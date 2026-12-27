@@ -188,3 +188,28 @@ test "a check of Karakeep comes before lookups, and survives one crash" {
         assert reader.karakeep.of(3)? is .Some(c) && c.state == "done" && c.why == "This check did not end. Try again."
     }
 }
+
+test "saves come first, two at a time, and once more after a crash" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'u'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 1); INSERT INTO karakeep(user_id, address, key, state) VALUES(1, 'https://keep.test', 'SEALED', 'done')")?
+        for id in [5i64, 6, 7] {
+            let _ = sql"INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES($id, 1, ${"k$id"}, 'https://e.org/a', '', '', 0, '', '', '', 1, '', 0, 0, 0)".exec()?
+            let _ = sql"INSERT INTO entry_body(entry_id, html, text) VALUES($id, 'own', 'own')".exec()?
+        }
+        let _ = reader.library.ask(1, "a", 100)?
+        for id in [5i64, 6, 7] { assert reader.karakeep.ask(1, id, 100 + id)? }
+        assert take(9)?.map({ j => "${j.kind} ${j.id} ${j.owner} ${j.address} ${j.site} ${j.login}" }) == ["save 5 1 https://e.org/a https://keep.test SEALED", "save 6 1 https://e.org/a https://keep.test SEALED", "look 1 1 a a "]
+        assert take(9)?.is_empty()
+        reader.karakeep.finish_save(1, 5, .Ok(()))?
+        assert take(9)?.map({ j => j.id }) == [7i64]
+        resume()?
+        assert take(9)?.map({ j => "${j.kind} ${j.id}" }) == ["save 6", "save 7", "look 1"]
+        resume()?
+        assert take(9)?.is_empty()
+        assert reader.library.article(1, 6)? is .Some(a) && a.saved_state == "done" && a.saved_why == "Karakeep did not answer. The article is not saved."
+        // Without the connection there is no key.
+        assert reader.karakeep.ask(1, 5, 900)?
+        reader.karakeep.disconnect(1)?
+        assert take(9)?.map({ j => "${j.site}|${j.login}" }) == ["|"]
+    }
+}

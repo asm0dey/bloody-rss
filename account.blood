@@ -56,6 +56,7 @@ pub fn remove(id: i64) needs { sql.Db } fails { sql.Error } {
         let _ = tx.exec(sql"DELETE FROM lookups WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM app_passwords WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM karakeep WHERE user_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM saved WHERE user_id = $id")?
         // The next account can get the same id, so nobody owns these copies any more. `clean_up` deletes them.
         let _ = tx.exec(sql"UPDATE feeds SET owner = NULL, login = '' WHERE owner = $id")?
         let _ = tx.exec(sql"DELETE FROM users WHERE id = $id")?

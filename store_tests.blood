@@ -107,13 +107,14 @@ test "articles that left the feed expire when everybody has read them" {
         let all: Vec<reader.feed.Item> = [item("a", "1", .Some(NOW - 5)), item("b", "2", .Some(NOW - 4)), item("c", "3", .Some(NOW - 3)), item("d", "4", .Some(NOW - 2))]
         save(1, feed(all), "", "", 0, NOW)?
         save(1, feed([item("e", "5", .Some(NOW))]), "", "", 0, NOW + 1)?
-        sql.exec_script("DELETE FROM unread WHERE entry_id < 3 OR user_id = 1 AND entry_id = 3; INSERT INTO starred(user_id, entry_id, published) VALUES(1, 2, 0), (1, 4, 0); INSERT INTO entry_full(entry_id, state) VALUES(1, 'done'), (2, 'done')")?
+        sql.exec_script("DELETE FROM unread WHERE entry_id < 3 OR user_id = 1 AND entry_id = 3; INSERT INTO starred(user_id, entry_id, published) VALUES(1, 2, 0), (1, 4, 0); INSERT INTO entry_full(entry_id, state) VALUES(1, 'done'), (2, 'done'); INSERT INTO saved(user_id, entry_id, state, asked) VALUES(1, 1, 'done', 0), (1, 2, 'done', 0)")?
         clean_up(NOW + 89 * DAY)?
         assert count("SELECT count(*) AS n FROM entries")? == 5
         clean_up(NOW + 91 * DAY)?
         assert text("SELECT group_concat(id, ' ') AS t FROM (SELECT id FROM entries ORDER BY id)")? == "2 3 4 5"
         assert count("SELECT count(*) AS n FROM entry_body")? == 4
         assert count("SELECT entry_id AS n FROM entry_full")? == 2
+        assert count("SELECT sum(entry_id) AS n FROM saved")? == 2
         assert count("SELECT count(*) AS n FROM unread WHERE entry_id = 1")? == 0
         assert text("SELECT id || ' ' || revision AS t FROM deleted_entries")? == "1 3"
         clean_up(NOW + 181 * DAY)?

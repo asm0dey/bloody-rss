@@ -13,6 +13,8 @@ pub struct Frame {
     pane: Pane
     /// The article that is open, or 0.
     opened: i64
+    /// Whether the user has a Karakeep.
+    keep: bool
     /// The newest article when this page was made.
     newest: i64
     /// What the visitor typed into the search field, if it is open.
@@ -38,6 +40,7 @@ const CHECK: str = "M5 12.5l4.5 4.5L19 7.5"
 const CHECKS: str = "M3 12.5l5 5L17 8M12 16.5l1.5 1.5L22 9"
 const REFRESH: str = "M20 11a8 8 0 0 0-14.5-4L3 9.5M3 4v5.5h5.5M4 13a8 8 0 0 0 14.5 4L21 14.5M21 20v-5.5h-5.5"
 const STAR: str = "M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4 6.4 20.4l1.1-6.3L3 9.7l6.2-.9z"
+const BOOKMARK: str = "M6 4h12v16l-6-4.5L6 20z"
 const GLASS: str = "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M16 16l4.5 4.5"
 const GEAR: str = "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5M8 14.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5"
 const LOCK: str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"
@@ -75,7 +78,7 @@ pub fn whole(f: Frame, lines: [reader.library.Line], article: Option<reader.libr
         .Article => "article"
     }
     let scroll = if f.user.preferences.read_on_scroll { html.attr("data-scroll", "") } else { html.attr("data-calm", "") }
-    let waiting = article is .Some(a) && waits(f, a)
+    let waiting = article is .Some(a) && (waits(f, a) || saving(f, a))
     let head = if waiting || lines.is_empty() && fetching(f) || f.opened == 0 && !searching(f) && retrying(f) { again() } else { html"" }
     document(f.user.preferences.theme, f.version, title, head, html"<div class=\"panes on-$pane\" $scroll><nav id=\"feeds\" aria-label=\"Subscriptions\">${feeds_pane(f)}</nav>
 <section id=\"list\" aria-label=\"Articles\">${list_pane(f, lines)}</section>
@@ -88,6 +91,24 @@ priv fn again() -> html.Html { html"<meta http-equiv=\"refresh\" content=\"2\">"
 /// Whether the page of this article is on its way.
 priv fn waits(f: Frame, a: reader.library.Article) -> bool {
     f.text == "full" && !a.full_state.is_empty() && a.full_state != "done" && f.now - a.asked <= reader.library.FULL_LATE
+}
+
+/// Whether the link of this article is on its way to Karakeep.
+priv fn saving(f: Frame, a: reader.library.Article) -> bool {
+    f.keep && !a.saved_state.is_empty() && a.saved_state != "done" && f.now - a.saved_at <= reader.karakeep.SAVE_LATE
+}
+
+/// The button for Karakeep, and the line that says what became of it.
+priv fn keeping(f: Frame, a: reader.library.Article) -> (html.Html, html.Html) {
+    if !f.keep || !web_address(a.link) { return (html"", html"") }
+    let id = [("id", "${a.id}")]
+    let done = a.saved_state == "done" && a.saved_why.is_empty()
+    let name = if done { "Saved to Karakeep" } else { "Save to Karakeep" }
+    let press = button(f, "/save", id, html"<button class=\"${if done { "round save on" } else { "round save" }}\" aria-label=\"$name\" title=\"$name\">${icon(BOOKMARK)}</button>")
+    let line = if a.saved_state.is_empty() { html"" } else if done { html"<strong>Saved to Karakeep.</strong>" } else if saving(f, a) { html"<span class=\"soft\" data-saving>Saving\u{2026}</span>" } else {
+        html"<span class=\"problem noted\">${icon(WARNING)}<span>${if a.saved_why.is_empty() { reader.karakeep.NOT_SAVED } else { a.saved_why }}</span></span>${button(f, "/save", id, html"<button class=\"edge\">Try again</button>")}"
+    }
+    (press, html"<div class=\"saved\" role=\"status\">$line</div>")
 }
 
 /// Whether the list is that of a new feed.
@@ -407,6 +428,7 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
     } else {
         button(f, "/star", [("id", "${a.id}"), ("value", "1")], html"<button class=\"round star\" aria-label=\"Add star\" title=\"Add star\">${icon(STAR)}</button>")
     }
+    let (save, saved) = keeping(f, a)
     let whole = !a.full_html.is_empty() && (f.text == "full" || f.text.is_empty() && a.wants_full == 1)
     let other = if whole {
         html"<a class=\"edge other\" href=\"${text_url(f, a.id, "feed")}\">Feed\u{2019}s own text</a>"
@@ -424,12 +446,12 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
     let author = if a.author.trim().is_empty() { html"" } else { html", <bdi>${a.author}</bdi>" }
     html"<a class=\"up\" href=\"${place_url(f, f.view.place)}\">${icon(BACK)}${heading(f)}</a>
 <article data-id=\"${a.id}\" data-feed=\"${a.feed_id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span><bdi>${a.feed}</bdi>$author</span></div>
-<h2 tabindex=\"-1\" dir=\"auto\">${name_of(a.title, "")}</h2><div class=\"about\"><span class=\"soft\">${time(a.published)}, ${if whole { a.full_minutes } else { a.minutes }} min read</span>$other</div>$why
+<h2 tabindex=\"-1\" dir=\"auto\">${name_of(a.title, "")}</h2><div class=\"about\"><span class=\"soft\">${time(a.published)}, ${if whole { a.full_minutes } else { a.minutes }} min read</span>$other</div>$saved$why
 <div class=\"text\" dir=\"auto\">${html.Html.raw_trusted(if whole { a.full_html.clone() } else { a.html.clone() })}</div>$audio</article>
-<div class=\"tools\">$previous$next$read$star$original</div>"
+<div class=\"tools\">$previous$next$read$star$save$original</div>"
 }
 
-priv fn web_address(link: str) -> bool { link.starts_with("https://") || link.starts_with("http://") }
+pub fn web_address(link: str) -> bool { link.starts_with("https://") || link.starts_with("http://") }
 
 /// In UTC. The script shows it in the reader's own time zone.
 priv fn time(at: i64) -> html.Html {
@@ -579,7 +601,7 @@ pub fn settings_page(shell: Shell, address: str, apps: [reader.account.AppPasswo
     let theme = segments("theme", p.theme, [("system", "System"), ("light", "Light"), ("dark", "Dark")], html"${hidden("order", order)}${hidden("scroll", scroll)}")
     let orders = segments("order", order, [("newest", "Newest first"), ("oldest", "Oldest first")], html"${hidden("theme", p.theme)}${hidden("scroll", scroll)}")
     let switch = html"<form method=\"post\" action=\"/settings\">${hidden("theme", p.theme)}${hidden("order", order)}<button class=\"switch\" role=\"switch\" aria-checked=\"${if p.read_on_scroll { "true" } else { "false" }}\" aria-label=\"Mark as read while scrolling\" name=\"scroll\" value=\"${if p.read_on_scroll { "" } else { "on" }}\"><i></i></button></form>"
-    let keys = html.each([("j / k", "Next, previous"), ("s", "Star"), ("m", "Read or unread"), ("v", "Open original"), ("r", "Refresh"), ("Shift + A", "Mark all as read"), ("/", "Search"), ("?", "Show this list")], { k =>
+    let keys = html.each([("j / k", "Next, previous"), ("s", "Star"), ("b", "Save to Karakeep"), ("m", "Read or unread"), ("v", "Open original"), ("r", "Refresh"), ("Shift + A", "Mark all as read"), ("/", "Search"), ("?", "Show this list")], { k =>
         html"<div><dt><kbd>${k.0}</kbd></dt><dd>${k.1}</dd></div>"
     })
     settings(shell, "/settings", "Reading and apps", html"", html"<div>${choice("Theme", "System follows your device.", theme)}${choice("Article order", "Applies to every list.", orders)}${choice("Mark as read while scrolling", "Articles become read when they leave the top of the list.", switch)}</div>

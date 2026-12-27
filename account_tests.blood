@@ -135,8 +135,9 @@ test "the private feeds of a removed account are out of reach, also for the next
         let sam = visit("sam", "Sam", false, NOW)?
         let feed = reader.library.subscribe(sam.id, "https://club.test/f", .None, NOW, "Club", "SEALED")?
         reader.karakeep.connect(sam.id, "https://keep.test", "SEALED")?
+        let _ = sql"INSERT INTO saved(user_id, entry_id, state, asked) VALUES(${sam.id}, 1, 'done', 0)".exec()?
         remove(sam.id)?
-        assert count("SELECT count(*) AS n FROM karakeep")? == 0
+        assert count("SELECT (SELECT count(*) FROM karakeep) + (SELECT count(*) FROM saved) AS n")? == 0
         assert count("SELECT count(*) AS n FROM feeds WHERE login <> '' OR owner IS NOT NULL")? == 0
         let eve = visit("eve", "Eve", false, NOW)?
         assert eve.id == sam.id
