@@ -1,0 +1,121 @@
+/// Steam writes its announcements in its own markup, such as `[url=https://e.org]text[/url]`, and its pages hold them only as data for a script.
+namespace reader.steam
+
+const PICTURES: str = "https://clan.fastly.steamstatic.com/images"
+
+@derive(std.Json)
+struct Body { gid: str, body: str }
+
+@derive(std.Json)
+struct Event { gid: str, announcement_body: Option<Body> }
+
+pub fn is_steam(url: str) -> bool { url.starts_with("https://steamcommunity.com/") || url.starts_with("https://store.steampowered.com/") }
+
+/// The HTML of the announcement at `url`, NOT sanitised. The page also holds the ones before it.
+pub fn announcement(page: str, url: str) -> Option<str> {
+    if !is_steam(url) { return .None }
+    let path = (url.split("?").get_cloned(0) ?? "").split("#").get_cloned(0) ?? ""
+    let parts = path.split("/")
+    for token in reader.html.tokenize(page) {
+        let .Open { attrs, .. } = token else { continue }
+        let data = reader.html.value(attrs, "data-partnereventstore")
+        if data.is_empty() { continue }
+        let events: Option<Vec<Event>> = try std.json.decode<Vec<Event>>(data)
+        let .Some(list) = events else { return .None }
+        for e in list {
+            let .Some(b) = e.announcement_body else { continue }
+            if parts.contains(e.gid) || parts.contains(b.gid) { return .Some(to_html(with_lines(html.escape_text(b.body)))) }
+        }
+    }
+    .None
+}
+
+/// Line ends become breaks, except beside blocks. A line that is only an address becomes a link.
+priv fn with_lines(text: str) -> str {
+    let out = ""
+    for line in text.replace("\r", "").lines() {
+        let l = line.trim()
+        let address = (l.starts_with("https://") || l.starts_with("http://")) && !l.contains(" ") && !l.contains("[")
+        if address { out.push("[url=$l]$l[/url]") } else { out.push(l) }
+        let block = false
+        for end in ["[/h1]", "[/h2]", "[/h3]", "[/h4]", "[/h5]", "[/p]", "[list]", "[/list]", "[olist]", "[/olist]", "[/table]", "[/quote]", "[hr][/hr]"] {
+            if l.ends_with(end) { block = true }
+        }
+        if !block && !l.starts_with("[*]") { out.push("<br>") }
+    }
+    out
+}
+
+/// The text of a feed, NOT sanitised: with real headings, and without the name of the site that Steam puts after every link.
+pub fn feed_html(input: str) -> str {
+    let text = input.clone()
+    for n in ["1", "2", "3"] { text = swap(text, "<div class=\"bb_h$n\">", "</div>", { inside => "<h$n>$inside</h$n>" }) }
+    to_html(swap(text, "<span class=\"bb_link_host\">", "</span>", { _ => "" }))
+}
+
+/// Replaces everything from each `start` to the next `end`.
+priv fn swap(text: str, start: str, end: str, change: (str) -> str) -> str {
+    let parts = text.split(start)
+    let out = parts.get_cloned(0) ?? ""
+    for i in 1..parts.len() {
+        match try parts[i].split_once(end) {
+            .Ok(p) => out.push("${change(p.before)}${p.after}")
+            .Err(_) => out.push("$start${parts[i]}")
+        }
+    }
+    out
+}
+
+/// Replaces the markup in HTML. The result is NOT sanitised. Brackets that are not markup stay.
+pub fn to_html(input: str) -> str {
+    let text = input.replace("{STEAM_CLAN_IMAGE}", PICTURES)
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open = (try text.find_from("[", at)).ok() ?? text.len()
+        out.push(text[at..open])
+        if open == text.len() { break }
+        let close = (try text.find_from("]", open)).ok() ?? text.len()
+        // `[a [b]` has its markup at the second bracket.
+        let next = (try text.find_from("[", open + 1)).ok() ?? text.len()
+        if close == text.len() || next < close {
+            out.push(text[open..next])
+            at = next
+            continue
+        }
+        at = close + 1
+        let inside: str = text[open + 1..close].clone()
+        let tag = element(inside)
+        if inside == "img" {
+            let end = (try text.find_from("[/img]", at)).ok() ?? text.len()
+            if end < text.len() {
+                tag = "<img src=\"${quoted(text[at..end])}\">"
+                at = end + 6
+            }
+        }
+        if tag.is_empty() { out.push(text[open..close + 1]) } else { out.push(tag) }
+    }
+    out
+}
+
+/// The HTML for what stands between two brackets, or nothing if it is not markup.
+priv fn element(inside: str) -> str {
+    if inside.starts_with("url=") { return "<a href=\"${quoted(inside[4..])}\">" }
+    if inside.starts_with("img src=") { return "<img src=\"${quoted(inside[8..])}\">" }
+    if inside == "/img" { return " " }
+    let closing = inside.starts_with("/")
+    let name = match if closing { inside[1..] } else { inside } {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "p" | "b" | "i" | "u" | "table" | "tr" | "th" | "td" | "hr" => if closing { inside[1..].clone() } else { inside.clone() }
+        "strike" => "s"
+        "list" => "ul"
+        "olist" => "ol"
+        "*" => "li"
+        "quote" => "blockquote"
+        "code" => "pre"
+        "url" => if closing { "a" } else { "" }
+        _ => ""
+    }
+    if name.is_empty() { "" } else if closing { "</$name>" } else { "<$name>" }
+}
+
+priv fn quoted(address: str) -> str { address.trim().replace("&quot;", "").replace("\"", "") }

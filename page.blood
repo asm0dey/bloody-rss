@@ -421,6 +421,8 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
         .None => html"<span class=\"round next\"></span>"
     }
     let original = if web_address(a.link) { html"<a class=\"round open\" href=\"${a.link}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"Open original\" title=\"Open original\">${icon(OUT)}</a>" } else { html"" }
+    let title = name_of(a.title, "")
+    let heading_text = if web_address(a.link) { html"<a href=\"${a.link}\" target=\"_blank\" rel=\"noopener noreferrer\">$title</a>" } else { html"$title" }
     let read = if a.followed == 0 {
         // Read marks belong to a subscription.
         html""
@@ -454,7 +456,7 @@ pub fn article_pane(f: Frame, a: reader.library.Article, beside: (Option<i64>, O
     let author = if a.author.trim().is_empty() { html"" } else { html", <bdi>${a.author}</bdi>" }
     html"<a class=\"up\" href=\"${place_url(f, f.view.place)}\">${icon(BACK)}${heading(f)}</a>
 <article data-id=\"${a.id}\" data-feed=\"${a.feed_id}\"><div class=\"by\">${badge(a.feed_id, a.feed)}<span><bdi>${a.feed}</bdi>$author</span></div>
-<h2 tabindex=\"-1\" dir=\"auto\">${name_of(a.title, "")}</h2><div class=\"about\"><span class=\"soft\">${time(a.published)}, ${if whole { a.full_minutes } else { a.minutes }} min read</span>$other</div>$saved$why
+<h2 tabindex=\"-1\" dir=\"auto\">$heading_text</h2><div class=\"about\"><span class=\"soft\">${time(a.published)}, ${if whole { a.full_minutes } else { a.minutes }} min read</span>$other</div>$saved$why
 <div class=\"text\" dir=\"auto\">${html.Html.raw_trusted(if whole { a.full_html.clone() } else { a.html.clone() })}</div>$audio</article>
 <div class=\"tools\">$previous$next$read$star$save$original</div>"
 }

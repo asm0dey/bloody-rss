@@ -38,7 +38,8 @@ priv fn page(body: [u8], content_type: str, url: str) -> Result<str, str> {
     let kind = content_type.lower()
     if !kind.trim().is_empty() && !kind.contains("html") && !kind.contains("xml") { return .Err(NO_ARTICLE) }
     let .Some(text) = reader.encoding.to_text(body, content_type) else { return .Err("This page uses an unknown text encoding.") }
-    let .Some(found) = reader.extract.main_content(text) else { return .Err(NO_ARTICLE) }
+    let posted = reader.steam.announcement(text, url)
+    let .Some(found) = if posted is .Some(_) { posted } else { reader.extract.main_content(text) } else { return .Err(NO_ARTICLE) }
     let c = reader.feed.cut(reader.clean.clean(found, url), url)
     if c.text.trim().is_empty() { return .Err(NO_ARTICLE) }
     .Ok(std.json.encode(Page { html: untitled(c.html), text: c.text.clone(), minutes: reader.feed.minutes(c.text) }))

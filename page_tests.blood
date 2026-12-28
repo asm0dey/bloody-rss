@@ -34,8 +34,9 @@ test "links to the article are only web addresses" {
     let f = frame([shelf(1, "One", "")])
     for bad in ["", "javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x", "/settings", "//e.org", "mailto:a@b.c"] {
         assert !article_pane(f, an_article("T", bad), (.None, .None)).as_str().contains("Open original")
+        assert article_pane(f, an_article("T", bad), (.None, .None)).as_str().contains("<h2 tabindex=\"-1\" dir=\"auto\">T</h2>")
     }
-    assert article_pane(f, an_article("T", "https://e.org/?a=1&b=2"), (.None, .None)).as_str().contains("href=\"https://e.org/?a=1&amp;b=2\"")
+    assert article_pane(f, an_article("T", "https://e.org/?a=1&b=2"), (.None, .None)).as_str().contains("<h2 tabindex=\"-1\" dir=\"auto\"><a href=\"https://e.org/?a=1&amp;b=2\" target=\"_blank\" rel=\"noopener noreferrer\">T</a></h2>")
 }
 
 test "an article without a title still has something to click" {

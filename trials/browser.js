@@ -72,6 +72,10 @@ async (first) => {
     const other = page.waitForEvent('popup')
     await page.keyboard.press('v')
     await (await other).close()
+    const original = page.waitForEvent('popup')
+    await page.click('#article article > h2 a')
+    await (await original).close()
+    check('the title opens the original beside the article', await opened() === first, await opened())
     const asked = page.waitForRequest((r) => r.url() === B + '/refresh')
     await page.keyboard.press('r')
     await asked

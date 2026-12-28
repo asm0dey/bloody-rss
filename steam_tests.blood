@@ -1,0 +1,40 @@
+namespace reader.steam
+
+test "markup becomes HTML, other brackets stay" {
+    assert to_html("the page [url=https://e.org/a?b=1&amp;c=2]here[/url].") == "the page <a href=\"https://e.org/a?b=1&amp;c=2\">here</a>."
+    assert to_html("[url=\"https://e.org\"]x[/url]") == "<a href=\"https://e.org\">x</a>"
+    assert to_html("[img]{STEAM_CLAN_IMAGE}/1/a.jpg[/img]") == "<img src=\"https://clan.fastly.steamstatic.com/images/1/a.jpg\">"
+    assert to_html("[list][*] a[*] b[/list]") == "<ul><li> a<li> b</ul>"
+    for same in ["", "[www.e.org]", "[", "]", "a [b", "[[]]", "[img", "[url]"] { assert to_html(same) == same }
+    assert to_html("[x [b]y[/b]") == "[x <b>y</b>"
+}
+
+const URL: str = "https://steamcommunity.com/groups/g/announcements/detail/22"
+// As in a page of Steam, where a group shows its other announcements too.
+const PAGE: str = "<div id=\"application_config\" data-partnereventstore=\"[{&quot;gid&quot;:&quot;10&quot;,&quot;appid&quot;:0},{&quot;gid&quot;:&quot;11&quot;,&quot;x&quot;:null,&quot;announcement_body&quot;:{&quot;gid&quot;:&quot;12&quot;,&quot;body&quot;:&quot;Other&quot;}},{&quot;gid&quot;:&quot;21&quot;,&quot;announcement_body&quot;:{&quot;gid&quot;:&quot;22&quot;,&quot;body&quot;:&quot;[h2]Deals[\\/h2]\\n&lt;b&gt; one\\nhttps:\\/\\/e.org\\/?a=1&amp;b=2\\n[list]\\n[*] [url=https:\\/\\/e.org]Game[\\/url]\\n[\\/list]&quot;}}]\"></div>"
+
+test "the announcement of this address is found in the page" {
+    assert announcement(PAGE, URL) == .Some("<h2>Deals</h2>&lt;b&gt; one<br><a href=\"https://e.org/?a=1&amp;b=2\">https://e.org/?a=1&amp;b=2</a><br><ul><li> <a href=\"https://e.org\">Game</a></ul>")
+    assert announcement(PAGE, "https://steamcommunity.com/ogg/0/announcements/detail/21?l=english") is .Some(_)
+    assert announcement(PAGE, "https://steamcommunity.com/groups/g/announcements/detail/2") is .None
+    assert announcement(PAGE, "https://e.org/22") is .None
+    assert announcement("<div data-partnereventstore=\"[{\">", URL) is .None
+}
+
+test "a short announcement is an article, and no markup gets around the sanitiser" {
+    let page = reader.parse.command(["page", URL, "text/html"], std.bytes.of_str(PAGE)).ok() ?? ""
+    assert page.contains("Game") && page.contains("https://e.org/?a=1&amp;b=2")
+    let bad = reader.clean.clean(to_html("[url=javascript:alert(1)]x[/url][img]x\" onerror=\"alert(1)[/img]"), URL).html
+    assert !bad.contains("javascript") && !bad.contains("onerror=\"")
+}
+
+test "a feed of Steam shows links in place of markup, other feeds keep it" {
+    let text = "see [url=https://e.org]here[/url]"
+    assert reader.feed.made("k", URL, "T", "", "", text, "", URL).html.contains(">here</a>")
+    assert reader.feed.made("k", "https://e.org/1", "T", "", "", text, "", "https://e.org/").text == text
+}
+
+test "headings of a feed are headings, and the site's name after a link goes" {
+    assert feed_html("<div class=\"bb_h2\">Deals</div><a href=\"https://e.org\">x</a><span class=\"bb_link_host\">[e.org]</span><br>[url=https://e.org]y[/url]") == "<h2>Deals</h2><a href=\"https://e.org\">x</a><br><a href=\"https://e.org\">y</a>"
+    assert feed_html("a<span class=\"bb_link_host\">[e.org]") == "a<span class=\"bb_link_host\">[e.org]"
+}
