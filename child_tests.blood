@@ -87,7 +87,7 @@ test "children do not get the settings of Reader" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("PATH", "/usr/bin")
         std.sys.Env.Test.set("READER_SECRET_KEY", "hush")
-        std.sys.Env.Test.set("READER_PROXY_SECRET", "hush")
+        std.sys.Env.Test.set("READER_OIDC_CLIENT_SECRET", "hush")
         assert environment() == ["PATH=/usr/bin"]
     }
 }

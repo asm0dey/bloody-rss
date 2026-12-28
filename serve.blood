@@ -48,7 +48,7 @@ pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
         return .Err("READER_LISTEN must be an IPv4 address and a port, such as 127.0.0.1:8080")
     }
     if !dev_user.is_empty() && address != http.LOOPBACK {
-        return .Err("READER_DEV_USER signs everybody in, so READER_LISTEN and READER_SYNC_LISTEN must be on 127.0.0.1")
+        return .Err("READER_DEV_USER signs everybody in, so READER_LISTEN must be on 127.0.0.1")
     }
     let logout_url = std.sys.Env.var_non_empty("READER_LOGOUT_URL") ?? ""
     if !logout_url.is_empty() && reader.fetch.parse_target(logout_url) is .None {

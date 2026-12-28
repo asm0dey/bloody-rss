@@ -15,10 +15,10 @@ COPY --from=curl /out/ /
 COPY build/reader /app/reader
 COPY static /app/static
 WORKDIR /app
-ENV READER_DATA=/data READER_LISTEN=0.0.0.0:8080 READER_SYNC_LISTEN=0.0.0.0:8081
+ENV READER_DATA=/data READER_LISTEN=0.0.0.0:8080
 USER 10001:10001
 VOLUME /data
-EXPOSE 8080 8081
+EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s CMD ["/usr/bin/curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
 ENTRYPOINT ["/app/reader"]
 CMD ["serve"]

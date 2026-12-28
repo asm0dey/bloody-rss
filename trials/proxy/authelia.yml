@@ -1,17 +1,28 @@
-# Only for this trial: these secrets protect nothing.
+# Only for this trial: these secrets protect nothing. run.sh makes the key.
 log: { level: warn }
 identity_validation: { reset_password: { jwt_secret: trial-only-trial-only-trial-only } }
 authentication_backend: { file: { path: /config/users.yml } }
-access_control:
-  default_policy: deny
-  rules: [{ domain: news.trial.localhost, policy: one_factor, subject: ["group:people"] }]
+access_control: { default_policy: deny, rules: [{ domain: "*.trial.localhost", policy: one_factor }] }
 session:
   secret: trial-only-trial-only-trial-only
-  cookies:
-    - domain: trial.localhost
-      authelia_url: https://auth.trial.localhost:8443
-      default_redirection_url: https://news.trial.localhost:8443
+  cookies: [{ domain: trial.localhost, authelia_url: "https://auth.trial.localhost" }]
 storage:
   encryption_key: trial-only-trial-only-trial-only
   local: { path: /tmp/db.sqlite3 }
 notifier: { filesystem: { filename: /tmp/notification.txt } }
+identity_providers:
+  oidc:
+    hmac_secret: trial-only-trial-only-trial-only-trial-only-trial-only-trial-only
+    jwks:
+      - key: {{ secret "/config/oidc.pem" | mindent 10 "|" | msquote }}
+    clients:
+      - client_id: reader
+        client_name: Reader
+        client_secret: 'CLIENT_HASH'
+        redirect_uris: ["https://news.trial.localhost/signed-in"]
+        scopes: [openid, profile, email, groups]
+        authorization_policy: one_factor
+        consent_mode: implicit
+        require_pkce: true
+        pkce_challenge_method: S256
+        token_endpoint_auth_method: client_secret_basic

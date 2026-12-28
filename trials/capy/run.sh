@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lets the sync code of Capy Reader (GPL-3.0, github.com/jocmp/capyreader) sync against a running `reader sync`.
+# Lets the sync code of Capy Reader (GPL-3.0, github.com/jocmp/capyreader) sync against a running Reader.
 # Usage: start trials/site.sh, wait for "ready", then run trials/capy/run.sh.
 # Capy is only downloaded into build/capy. Nothing of it belongs to this project.
 set -e
@@ -17,7 +17,7 @@ if [ ! -f "$capy/.ready" ]; then
   touch "$capy/.ready"
 fi
 command cp -f trials/capy/ReaderTrial.kt "$capy/capy/src/test/java/com/jocmp/capy/accounts/reader/"
-export READER_SYNC_URL=${READER_SYNC_URL:-http://localhost:8081/} READER_NAME=${READER_NAME:-Dev} READER_APP_PASSWORD=${READER_APP_PASSWORD:-TRIAL-trial-trial-trial}
+export READER_SYNC_URL=${READER_SYNC_URL:-http://localhost:8080/} READER_NAME=${READER_NAME:-Dev} READER_APP_PASSWORD=${READER_APP_PASSWORD:-TRIAL-trial-trial-trial}
 export READER_DB=${READER_DB:-$here/build/browser/reader.db}
 cd "$capy"
 command rm -rf capy/build/test-results/test

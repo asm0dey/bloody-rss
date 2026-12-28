@@ -1,7 +1,8 @@
-// A person with a browser behind the real openresty and Authelia: "bash trials/proxy/run.sh keep" first. Playwright runs this function with a page.
-// It answers with a list of failed checks, so an empty list is good.
+// A person with a browser who signs in at the real Authelia: "bash trials/proxy/run.sh keep" first. Playwright runs this function with a page.
+// Its pictures go to build/proxy of the folder where Playwright was started. It answers with a list of failed checks, so an empty list is good.
 async (first) => {
-  const B = 'https://news.trial.localhost:8443', failed = []
+  const picture = (page, name) => page.screenshot({ path: `build/proxy/${name}.png` })
+  const B = 'https://news.trial.localhost', failed = []
   const check = (name, ok, seen) => { if (!ok) failed.push(name + (seen === undefined ? '' : ': ' + JSON.stringify(seen))) }
   for (const [width, feed, count] of [[1360, 'boats', 20], [390, 'birds', 5]]) {
     const context = await first.context().browser().newContext({ ignoreHTTPSErrors: true, viewport: { width, height: 800 } })
@@ -39,10 +40,21 @@ async (first) => {
       for (let i = 0; i < 20; i++) { await page.goto(`${B}/all?q=${feed}`); if (await page.locator('#list mark').count()) break; await page.waitForTimeout(500) }
       check(`${width} search finds it`, (await page.locator('#list').textContent()).includes(title))
       check(`${width} no sideways scrolling`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      if (width === 1360) { await page.goto(B + '/settings/people'); await picture(page, 'people-1360') }
+      await page.goto(B + '/settings')
+      check(`${width} limits are only for others`, (await page.textContent('main')).includes('of 2 feeds') === (width === 390))
+      await page.getByText('of 2 feeds').scrollIntoViewIfNeeded().catch(() => {})
+      await picture(page, `settings-${width}`)
+      await page.goto(B + '/signed-in')
+      await page.waitForURL(B + '/all')
       await page.goto(B + '/settings')
       ours = false
-      await page.locator('a[href$="/logout"]').click()
-      await page.waitForURL(/auth\.trial\.localhost:8443\/(\?|$)/)
+      await page.locator('form[action="/sign-out"] button').first().click()
+      await page.waitForURL(B + '/signed-out')
+      await picture(page, `signed-out-${width}`)
+      await page.waitForURL(/auth\.trial\.localhost\/(\?|$)/)
+      await page.goto(B + '/signed-in')
+      await picture(page, `again-${width}`)
       await page.goto(B + '/all')
       check(`${width} after signing out Authelia asks again`, page.url().startsWith('https://auth.'), page.url())
     } catch (e) { failed.push(`${width} ${page.url()}: ${String(e).slice(0, 300)}`) }

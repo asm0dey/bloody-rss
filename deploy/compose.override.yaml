@@ -1,4 +1,4 @@
-# Only when the proxy runs in a container, as Nginx Proxy Manager does: puts Reader into its network, where it is reader:8080 and reader:8081.
+# Only when the proxy runs in a container, as Nginx Proxy Manager does: puts Reader into its network, where it is reader:8080.
 # Lies beside compose.yaml, and Docker Compose reads it by itself. Replace PROXY_NETWORK. docs/running.md says how to find the name.
 services:
   reader:

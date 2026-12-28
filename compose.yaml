@@ -1,4 +1,4 @@
-# Runs all of Reader: the website, phone sync and the updates of feeds. For a server: docs/going-live.md.
+# Runs all of Reader: the website, which phones use too, and the updates of feeds. For a server: docs/going-live.md.
 #
 # Start:    cp .env.example .env, fill it in, then: docker compose up -d --wait
 # Upgrade:  make a backup as in docs/running.md, "In a container",
@@ -12,10 +12,9 @@ services:
     init: true
     restart: unless-stopped
     env_file: .env
-    # Only for the proxy on the same computer. It signs people in.
+    # Only for the proxy on the same computer, which adds HTTPS.
     ports:
       - "127.0.0.1:8080:8080"
-      - "127.0.0.1:8081:8081"
     # A named volume gets its owner from the image. A folder of the server would belong to root, and Reader could not write to it.
     volumes:
       - reader-data:/data

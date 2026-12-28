@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
 
 /** Our own test. run.sh puts it into a copy of Capy Reader and runs it against trials/site.sh. */
 class ReaderTrial {
-    private val url = System.getenv("READER_SYNC_URL") ?: "http://localhost:8081/"
+    private val url = System.getenv("READER_SYNC_URL") ?: "http://localhost:8080/"
     private val phone = DriverManager.getConnection("jdbc:sqlite:" + Files.createTempDirectory("capy").resolve("phone.db"))
     private val site = DriverManager.getConnection("jdbc:sqlite:" + System.getenv("READER_DB"))
 

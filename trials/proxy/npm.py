@@ -19,12 +19,8 @@ token = ask("/tokens", {"identity": "trial@example.com", "secret": password})["t
 certificate = ask("/nginx/certificates", {"provider": "other", "nice_name": "trial"})["id"]
 parts = "".join(f'--XX\r\nContent-Disposition: form-data; name="{name}"; filename="{file}"\r\n\r\n{read("snippets/" + file)}\r\n' for name, file in (("certificate", "cert.pem"), ("certificate_key", "key.pem")))
 ask(f"/nginx/certificates/{certificate}/upload", (parts + "--XX--\r\n").encode(), "multipart/form-data; boundary=XX")
-auth = read("conf.d/auth.conf")
-for domain, host, port, advanced in (
-    ("auth.trial.localhost", "authelia", 9091, auth[auth.index("    location / {") : auth.rindex("}")]),
-    ("news.trial.localhost", "reader", 8080, read("npm.conf")),
-):
-    ask("/nginx/proxy-hosts", {"domain_names": [domain], "forward_scheme": "http", "forward_host": host, "forward_port": port, "certificate_id": certificate, "ssl_forced": True, "http2_support": True, "block_exploits": False, "caching_enabled": False, "advanced_config": advanced})
+for domain, host, port in (("auth.trial.localhost", "authelia", 9091), ("news.trial.localhost", "reader", 8080)):
+    ask("/nginx/proxy-hosts", {"domain_names": [domain], "forward_scheme": "http", "forward_host": host, "forward_port": port, "certificate_id": certificate, "ssl_forced": True, "http2_support": True, "block_exploits": False, "caching_enabled": False, "advanced_config": ""})
 for host in ask("/nginx/proxy-hosts"):
     if not host["meta"].get("nginx_online"):
         sys.exit(f"{host['domain_names']}: {host['meta']}")
@@ -33,7 +29,7 @@ trust = ssl.create_default_context(cafile=folder + "/snippets/cert.pem")
 for domain in ("auth.trial.localhost", "news.trial.localhost"):
     for i in range(50):
         try:
-            trust.wrap_socket(socket.create_connection(("127.0.0.1", 8443), 5), server_hostname=domain).close()
+            trust.wrap_socket(socket.create_connection(("127.0.0.1", 443), 5), server_hostname=domain).close()
             break
         except OSError:
             time.sleep(0.2)

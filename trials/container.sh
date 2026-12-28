@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the image as the server does, with compose.yaml, and tries what can go wrong. Needs Docker and the ports 18080 and 18081; takes about a minute.
+# Runs the image as the server does, with compose.yaml, and tries what can go wrong. Needs Docker and the port 18080; takes about a minute.
 # "mise run image" makes the image reader:dev. Another one: READER_IMAGE=ghcr.io/asm0dey/bloody-rss:0.1.0 bash trials/container.sh
 # Prints "good" at the end. Its containers, network and volume are called reader-trial and are removed.
 cd "$(dirname "$0")/.." || exit 1
@@ -8,8 +8,10 @@ here=build/container
 command rm -rf $here && mkdir -p $here/feeds
 secret=$(openssl rand -hex 32) key=$(openssl rand -hex 32)
 cat > $here/.env <<E
-READER_URL=http://localhost:18080
-READER_PROXY_SECRET=$secret
+READER_URL=https://news.trial.localhost
+READER_OIDC_ISSUER=https://auth.trial.localhost
+READER_OIDC_CLIENT_ID=reader
+READER_OIDC_CLIENT_SECRET=$secret
 READER_SECRET_KEY=$key
 READER_PRIVATE_HOSTS=feeds
 E
@@ -17,7 +19,7 @@ E
 cat > $here/trial.yaml <<E
 services:
   reader:
-    ports: !override ["127.0.0.1:18080:8080", "127.0.0.1:18081:8081"]
+    ports: !override ["127.0.0.1:18080:8080"]
   feeds:
     image: python:3.14-alpine
     command: python3 -I /feeds.py
@@ -39,7 +41,8 @@ print(f'<?xml version="1.0"?><rss version="2.0"><channel><title>Feed {sys.argv[1
 P
     command mv -f $here/feeds/new $here/feeds/$1.xml
 }
-ann() { curl -s -m 10 -H "X-Reader-Proxy: $secret" -H 'Remote-User: ann' -H 'Remote-Groups: admins' -H 'Origin: http://localhost:18080' "$@"; }
+# Signing in is tried by trials/proxy/run.sh. Here ann gets a session in the database.
+ann() { curl -s -m 10 -H 'Cookie: __Host-reader=trialtrialtrialtrial' -H 'Origin: https://news.trial.localhost' "$@"; }
 # Sends a signal to the feed updates, or 0 for none, and prints their process id. The image has no shell, so another container looks in, as the same user.
 work() {
     docker run -i --rm --pid=container:$id --user 10001 --network none python:3.14-alpine python3 -I - "$1" <<'P'
@@ -68,6 +71,14 @@ inside -o /app/x file:///proc/self/status && bad "/app can be written to"
 inside -o /data/x file:///proc/self/status || bad "/data cannot be written to"
 inside file:///data/x | grep -q '^Uid:.10001' || bad "it is another user"
 inside file:///proc/1/status | grep -q '^CapEff:.0*$' || bad "it has capabilities"
+# The hash is blake3 of the cookie.
+docker run -i --rm --volumes-from $id --user 10001 --network none python:3.14-alpine python3 -I - <<'P' || bad "no session"
+import sqlite3
+db = sqlite3.connect("/data/reader.db", timeout=10)
+db.execute("INSERT INTO users(id, name) VALUES(1, 'ann')")
+db.execute("INSERT INTO sessions(hash, user_id, admin, ends) VALUES('2b1af39ac0dcb8346ebaf9e85829b0a40671325eb8798c027f5bc2028ec40ac4', 1, 1, 99999999999)")
+db.commit()
+P
 ok "user 10001 without capabilities, and only /data can be written to"
 
 ann -o /dev/null -d url=http://feeds:8099/boats.xml localhost:18080/subscribe

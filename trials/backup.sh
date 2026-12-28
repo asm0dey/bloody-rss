@@ -1,6 +1,6 @@
 #!/bin/bash
 # Backs up a database while it is written to without a pause, checks every copy with the real sqlite3, and starts Reader from one.
-# Needs ports 8080, 8081, 8098 and 8099 and takes about 40 s. Prints "good" at the end.
+# Needs ports 8080, 8098 and 8099 and takes about 40 s. Prints "good" at the end.
 cd "$(dirname "$0")/.." || exit 1
 bad() { echo "BAD: $*"; exit 1; }
 export READER_DATA=build/browser READER_SECRET_KEY=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f

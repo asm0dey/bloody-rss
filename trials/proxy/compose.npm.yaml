@@ -1,16 +1,10 @@
-# Added to compose.yaml of this folder: Nginx Proxy Manager in place of openresty, in a network of its own as on a server.
+# Added to compose.yaml of this folder: Nginx Proxy Manager in place of openresty.
 services:
-  reader:
-    ports: !override []
   proxy:
     image: jc21/nginx-proxy-manager:2.17.1@sha256:d2af7b6fd844a03d20a4db93d0ec78391d66a87d71682ea84865bbb2493ad7de
-    network_mode: !reset null
-    networks: [proxy]
-    ports: ["127.0.0.1:8443:443", "127.0.0.1:8481:81"]
+    ports: !override ["127.0.0.1:443:443", "127.0.0.1:8481:81"]
     volumes: !override ["/data", "/etc/letsencrypt"]
     environment:
       INITIAL_ADMIN_EMAIL: trial@example.com
       INITIAL_ADMIN_PASSWORD: ${NPM_PASSWORD}
     healthcheck: { test: [CMD, /usr/bin/check-health], interval: 2s, timeout: 3s, retries: 25 }
-  authelia:
-    networks: [proxy]

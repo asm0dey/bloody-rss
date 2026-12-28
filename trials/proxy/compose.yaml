@@ -1,16 +1,20 @@
-# Added to the compose.yaml of the project. The proxy shares the network of Reader, so that deploy/reader.conf finds it at 127.0.0.1 as on a server.
+# Added to the compose.yaml of the project. The proxy is in a network of its own with Authelia, and Reader joins it with deploy/compose.override.yaml.
 services:
   reader:
-    ports: !override ["127.0.0.1:8443:443"]
+    ports: !override []
+    # Only the trial makes Reader trust the trial's certificate.
+    volumes: ["./snippets/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro"]
   proxy:
     image: openresty/openresty:1.31.9.1-alpine@sha256:604c8c67ac5531f564c4ad282a8c3bb137c5a5ecb6caefb6e4354fae9d96b637
-    network_mode: service:reader
-    depends_on: { authelia: { condition: service_healthy } }
+    networks: { proxy: { aliases: [auth.trial.localhost] } }
+    ports: ["127.0.0.1:443:443"]
     volumes:
       - ./conf.d:/etc/nginx/conf.d:ro
       - ./snippets:/usr/local/openresty/nginx/conf/snippets:ro
   authelia:
     image: authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
+    networks: [proxy]
+    environment: { X_AUTHELIA_CONFIG_FILTERS: template }
     volumes: ["./authelia:/config:ro"]
   feeds:
     image: python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b

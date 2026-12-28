@@ -1,5 +1,5 @@
 #!/bin/bash
-# Starts a feed server on port 8099, a stand-in for Miniflux on port 8098 and a reader on ports 8080 and 8081 with a new database, for trials/browser.js and
+# Starts a feed server on port 8099, a stand-in for Miniflux on port 8098 and a reader on port 8080 with a new database, for trials/browser.js and
 # trials/capy/run.sh. Phone apps sign in as dev with the app password "trialtrialtrialtrial".
 # Stop it with Ctrl+C.
 cd "$(dirname "$0")/.." || exit 1
