@@ -1,6 +1,6 @@
 namespace reader
 
-pub fn usage() -> str { "usage: reader serve | work | find | sync | import | backup | parse\n" }
+pub fn usage() -> str { "usage: reader serve | work | find | import | backup | parse\n" }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
     let args = std.os.args()
@@ -71,16 +71,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.
         std.sys.Stdio.eprintln("reader ${args[0]}: $problem")
         return 1
     }
-    if args.len() == 1 && (args[0] == "serve" || args[0] == "sync") {
+    if args.len() == 1 && args[0] == "serve" {
         let problem = match reader.serve.settings() {
             .Err(why) => why
             .Ok(settings) => provide { std.tasks.PoolTasks } {
                 try {
-                    let ended_well = if args[0] == "serve" { reader.serve.run(settings)? } else { reader.serve.sync(settings)? }
-                    if ended_well { return 0 }
+                    if reader.serve.run(settings)? { return 0 }
                     "the web server could not run"
                 } catch {
                     std.sys.IoError { .. } => "the port or a folder cannot be used"
+                    http.WorkerLimitExceeded { .. } => "this system gives too few threads"
                     e => "$e"
                 }
             }

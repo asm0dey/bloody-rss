@@ -91,8 +91,8 @@ Reader needed a second port because the proxy had to let phones past Authelia. N
 Phone addresses accept only app passwords, never the cookie, and all other pages only the cookie. The proxy needs no rules: one host, one port.
 
 Blood's web server answers one request after the other. A phone that adds a feed waits up to 20 seconds, and a provider can be slow, so nobody else would get a page meanwhile.
-So eight threads serve the same port, each with its own connection to the database. At most five of them may do something slow at once; the next one reads "Reader is busy. Try again in a moment."
-Tried on 2026-12-28 with four threads: a page that waited 5.7 s behind two slow requests came in under 1 ms.
+So one thread takes connections and eight others answer them, each request with its own connection to the database. At most five of them may do something slow at once; the next one reads "Reader is busy. Try again in a moment."
+Tried on 2026-12-28 with five slow requests under way: pages come in under 30 ms, also with one processor. Eight threads that each take connections themselves were tried first: a page waited 20 s there, because a thread takes several connections at once and answers them in order.
 
 ## What gets riskier
 

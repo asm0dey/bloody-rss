@@ -1,0 +1,34 @@
+/// Keeps threads of the web server free. Whoever has to wait for somebody else asks here first.
+namespace reader.slow
+
+pub const BUSY: str = "Reader is busy. Try again in a moment."
+
+pub shareable service Gate {
+    /// Whether there is room. Then `leave` must follow.
+    fn enter() -> bool;
+    fn leave();
+    /// The server is about to stop, so nobody should wait any longer.
+    fn close();
+    fn closed() -> bool;
+}
+
+/// Room for everybody.
+pub layer Gate.Free: Gate {
+    fn enter() -> bool { true }
+    fn leave() {}
+    fn close() {}
+    fn closed() -> bool { false }
+}
+
+pub layer Gate.Open(most: u32): Gate {
+    let inside: std.sync.Atomic<u32> = std.sync.Atomic.new<u32>(0)
+    let shut: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    fn enter() -> bool {
+        if inside.fetch_add(1, .AcqRel) < most { return true }
+        let _ = inside.fetch_sub(1, .AcqRel)
+        false
+    }
+    fn leave() { let _ = inside.fetch_sub(1, .AcqRel) }
+    fn close() { shut.store(true, .Release) }
+    fn closed() -> bool { shut.load(.Acquire) }
+}

@@ -1,7 +1,12 @@
 /// `reader serve`: its settings, and the processes it starts.
 namespace reader.serve
 
-const SECRET_LENGTH: u64 = 32
+/// Pages and phones that are answered at once.
+const THREADS: u64 = 8
+/// So many requests may be there before the next one is sent away.
+const WAITING: u64 = 100
+/// So many of them may wait for a provider or a new feed. The others always have pages.
+const SLOW: u32 = 5
 const LONGEST_WAIT: u64 = 60
 const RESTARTED: str = "Reader was restarted. Import again: nothing is added twice."
 const CRASHED: str = "The import ended unexpectedly. Import again: nothing is added twice."
@@ -10,11 +15,7 @@ const CRASHED: str = "The import ended unexpectedly. Import again: nothing is ad
 pub struct Settings {
     address: u32
     port: u16
-    sync_address: u32
-    sync_port: u16
     url: str
-    secret: str
-    admin_group: str
     logout_url: str
     dev_user: str
     static_dir: str
@@ -43,18 +44,10 @@ pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
     }
     let dev_user = std.sys.Env.var_non_empty("READER_DEV_USER") ?? ""
     if dev_user.is_empty() && !url.starts_with("https://") { return .Err("READER_URL must start with https, because browsers keep a sign-in only with encryption") }
-    let secret = std.sys.Env.var_non_empty("READER_PROXY_SECRET") ?? ""
-    if dev_user.is_empty() && secret.len() < SECRET_LENGTH {
-        return .Err("READER_PROXY_SECRET must have at least $SECRET_LENGTH characters")
-    }
     let .Some((address, port)) = listen(std.sys.Env.var_non_empty("READER_LISTEN") ?? "127.0.0.1:8080") else {
         return .Err("READER_LISTEN must be an IPv4 address and a port, such as 127.0.0.1:8080")
     }
-    let .Some((sync_address, sync_port)) = listen(std.sys.Env.var_non_empty("READER_SYNC_LISTEN") ?? "127.0.0.1:8081") else {
-        return .Err("READER_SYNC_LISTEN must be an IPv4 address and a port, such as 127.0.0.1:8081")
-    }
-    if sync_port == port { return .Err("READER_SYNC_LISTEN needs another port than READER_LISTEN") }
-    if !dev_user.is_empty() && (address != http.LOOPBACK || sync_address != http.LOOPBACK) {
+    if !dev_user.is_empty() && address != http.LOOPBACK {
         return .Err("READER_DEV_USER signs everybody in, so READER_LISTEN and READER_SYNC_LISTEN must be on 127.0.0.1")
     }
     let logout_url = std.sys.Env.var_non_empty("READER_LOGOUT_URL") ?? ""
@@ -79,9 +72,8 @@ pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
     }
     let .Some(max_feeds) = limit(std.sys.Env.var_non_empty("READER_MAX_FEEDS")) else { return .Err("READER_MAX_FEEDS must be a whole number above 0, or empty for no limit") }
     let .Some(max_stars) = limit(std.sys.Env.var_non_empty("READER_MAX_STARS")) else { return .Err("READER_MAX_STARS must be a whole number above 0, or empty for no limit") }
-    let admin_group = std.sys.Env.var_non_empty("READER_ADMIN_GROUP") ?? "admins"
     let static_dir = std.sys.Env.var_non_empty("READER_STATIC") ?? "static"
-    .Ok(Settings { address, port, sync_address, sync_port, url, secret, admin_group, logout_url, dev_user, static_dir, work, issuer, client_id, client_secret, open: registration == "open", allowed, admins, max_feeds, max_stars })
+    .Ok(Settings { address, port, url, logout_url, dev_user, static_dir, work, issuer, client_id, client_secret, open: registration == "open", allowed, admins, max_feeds, max_stars })
 }
 
 /// What is allowed but may surprise. For the log.
@@ -152,7 +144,7 @@ priv fn version(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// Serves until SIGTERM or SIGINT. False if the web server failed before that.
-pub fn run(settings: Settings) -> bool needs { std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+pub fn run(settings: Settings) -> bool needs { std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { http.WorkerLimitExceeded, sql.Error, std.sys.IoError } {
     let version = version(settings.static_dir)?
     std.sys.Fs.make_dir_all(settings.work.data)?
     provide { sql.sqlite.Open("${settings.work.data}/search.db", sql.sqlite.OpenOptions { trusted: true }) } {
@@ -167,30 +159,36 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Dns, std.sys.Env, std.sys
                 reader.import.abandon(0, "stopped", RESTARTED)?
                 reader.store.apply_rules(rules(settings))?
                 for w in warnings(settings) { std.sys.Stdio.eprintln("reader serve: $w") }
-                let listener = http.listen_on(settings.address, settings.port)?
-                defer { std.sys.Net.close(move listener) ?? () }
                 let signals = std.sys.Signals.open([.Int, .Term])?
                 defer signals.close() ?? ()
+                let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: WAITING }, workers: THREADS })?
+                defer pool.release()
+                let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: settings.address, port: settings.port })?
+                defer handle.release()
                 std.sys.Stdio.eprintln("reader serve: ${settings.url} on port ${settings.port}")
                 let stop: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
                 let served = true
                 let wishes: std.sync.Channel<reader.import.Wish> = std.sync.Channel.unbounded()
                 let sink = wishes.sink()
-                scope {
-                    let work = fork { keep(settings.work.program, "work", stop) }
-                    let find = fork { keep(settings.work.program, "find", stop) }
-                    let phones = fork { keep(settings.work.program, "sync", stop) }
-                    let import = fork { imports(settings.work, wishes, stop) }
-                    provide { reader.import.Desk.Open(sink), reader.child.Runner.Live(reader.child.environment()), reader.web.Web(settings, version) } {
-                        let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })
-                        served = ended is .Some(_)
+                provide { http.SseHub.None, reader.slow.Gate.Open(SLOW), reader.import.Desk.Open(sink), reader.child.Runner.Live(reader.child.environment()) } {
+                    scope {
+                        let work = fork { keep(settings.work.program, "work", stop) }
+                        let find = fork { keep(settings.work.program, "find", stop) }
+                        let answers = fork { provide { Answers(settings, version) } { pool.run() } }
+                        let import = fork { imports(settings.work, wishes, stop) }
+                        provide { reader.web.Web(settings, version), http.WorkerLane.FromPool(pool) } {
+                            let ended: Option<()> = try { provide { http.Exchange.FromApp, http.Ticker.None, http.PipeLane.None } { server.run_on_signals(signals)? } }
+                            served = ended is .Some(_)
+                        }
+                        stop.store(true, .Release)
+                        reader.slow.Gate.close()
+                        pool.close()
+                        wishes.close()
+                        std.tasks.Task.join_ok(move import)
+                        std.tasks.Task.join_ok(move work)
+                        std.tasks.Task.join_ok(move find)
+                        std.tasks.Task.join_ok(move answers)
                     }
-                    stop.store(true, .Release)
-                    wishes.close()
-                    std.tasks.Task.join_ok(move import)
-                    std.tasks.Task.join_ok(move work)
-                    std.tasks.Task.join_ok(move find)
-                    std.tasks.Task.join_ok(move phones)
                 }
                 std.sync.Sink.release(move sink)
                 std.sync.Channel.release(move wishes)
@@ -200,21 +198,21 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Dns, std.sys.Env, std.sys
     }
 }
 
-/// `reader sync`: serves phone apps until SIGTERM, or until the server that started it is gone. False if it failed before that.
-pub fn sync(settings: Settings) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
-    std.sys.Fs.make_dir_all(settings.work.data)?
-    provide { sql.sqlite.Open("${settings.work.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
-        let _ = sql.migrate(reader.store.migrations())?
-        let listener = http.listen_on(settings.sync_address, settings.sync_port)?
-        defer { std.sys.Net.close(move listener) ?? () }
-        let signals = std.sys.Signals.open([.Int, .Term])?
-        defer signals.close() ?? ()
-        std.sys.Stdio.eprintln("reader sync: on port ${settings.sync_port}")
-        let parent = reader.child.parent()
-        provide { reader.sync.Sync(settings) } {
-            let ended: Option<()> = try http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(1_000) }, { _ => if reader.child.parent() == parent { .Continue } else { .Stop } })
-            ended is .Some(_)
-        }
+/// Answers one request on a thread of its own. Opening the database takes less than a millisecond, and a connection cannot be shared.
+layer Answers(settings: Settings, version: str): http.WorkerHandler needs { reader.import.Desk, reader.child.Runner, reader.slow.Gate, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        try {
+            provide { sql.sqlite.Open("${settings.work.data}/search.db", sql.sqlite.OpenOptions { trusted: true }) } {
+                provide { reader.search.Index.Live } {
+                    provide { sql.sqlite.Open("${settings.work.data}/reader.db", sql.sqlite.OpenOptions { trusted: true }) } {
+                        provide { reader.web.Web(settings, version) } { .Reply(http.App.handle(mut req)) }
+                    }
+                }
+            }
+        } catch { e => {
+            std.sys.Stdio.eprintln("reader serve: database: $e")
+            .Reply(http.Response.text(503, reader.slow.BUSY.clone()))
+        } }
     }
 }
 

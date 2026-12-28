@@ -20,7 +20,7 @@ priv fn key() -> reader.secret.Key { reader.secret.key("000102030405060708090a0b
 
 priv fn site() -> reader.serve.Settings {
     reader.serve.Settings {
-        address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: "", admin_group: "",
+        address: http.LOOPBACK, port: 8080, url: "https://news.example", 
         logout_url: "", dev_user: "", static_dir: "static", work: reader.work.Settings { data: "", private_hosts: [], program: "", key: key() },
         issuer: "https://auth.example", client_id: "reader", client_secret: "client:secret/+"
     }

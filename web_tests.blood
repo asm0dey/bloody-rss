@@ -14,7 +14,7 @@ priv fn key() -> reader.secret.Key { reader.secret.key("000102030405060708090a0b
 
 priv fn site() -> reader.serve.Settings {
     reader.serve.Settings {
-        address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: "", admin_group: "",
+        address: http.LOOPBACK, port: 8080, url: "https://news.example", 
         logout_url: "https://auth.example/logout", dev_user: "", static_dir: "static", issuer: "https://auth.example", client_id: "reader", client_secret: "client-secret", open: true,
         work: reader.work.Settings { data: "", private_hosts: [], program: "", key: key() }
     }
@@ -70,7 +70,7 @@ test "no header says who somebody is" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let lies = "Remote-User: ann\r\nRemote-Groups: admins\r\nRemote-Email: ann@example.com\r\nX-Reader-Proxy: \r\nX-Forwarded-User: ann\r\nAuthorization: Basic YW5uOnRyaWFs\r\n"
                     for headers in ["", lies.clone(), carrying(""), carrying("x"), "Cookie: reader=1\r\n"] {
@@ -90,7 +90,7 @@ test "without a session every page leads to signing in, and nothing else is told
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for path in ["/", "/settings", "/feeds.opml", "/nothing", "/settings/people"] {
                         let r = http.call(.Get, path)
@@ -119,7 +119,7 @@ test "signing in and out" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 reader.store.apply_rules("one")?
-                let begun = provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(site(), "v1") } {
+                let begun = provide { reader.slow.Gate.Free, reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(site(), "v1") } {
                     std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
                     http.call(.Get, "/sign-in?back=%2Fall%3Fshow%3Dall")
                 }
@@ -129,7 +129,7 @@ test "signing in and out" {
                 for a in ["Max-Age=600", "Secure", "HttpOnly", "SameSite=Lax", "Path=/"] { assert half.contains(a) }
                 let back = "/signed-in?code=c&state=${part(to, "state")}"
                 let brings = "Cookie: other=1; __Host-reader-sign-in=${half.split(";")[0]}\r\n"
-                provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn(token_for(part(to, "nonce")), EVE), Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn(token_for(part(to, "nonce")), EVE), Web(site(), "v1") } {
                     std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
                     let done = http.call(.Get, back, brings)
                     assert done.status == 303 && done.header("Location") == .Some("/all?show=all") && done.header("Cache-Control") == .Some("no-store")
@@ -154,7 +154,7 @@ test "signing in and out" {
                 }
                 let s = site()
                 s.logout_url = ""
-                provide { reader.import.Desk.Closed, Parser, Web(s, "v1") } { assert !body(http.call(.Get, "/signed-out")).contains("http-equiv=\"refresh\"") }
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(s, "v1") } { assert !body(http.call(.Get, "/signed-out")).contains("http-equiv=\"refresh\"") }
             }
         }
     }
@@ -167,14 +167,14 @@ test "a sign-in that ends without an account says why" {
                 reader.store.apply_rules("one")?
                 let s = site()
                 s.open = false
-                let begun = provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(s, "v1") } {
+                let begun = provide { reader.slow.Gate.Free, reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(s, "v1") } {
                     std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
                     http.call(.Get, "/sign-in")
                 }
                 let to = begun.header("Location") ?? ""
                 let brings = "Cookie: __Host-reader-sign-in=${set(begun, "__Host-reader-sign-in").split(";")[0]}\r\n"
                 let back = "/signed-in?code=c&state=${part(to, "state")}"
-                provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn(token_for(part(to, "nonce")), EVE), Web(s, "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn(token_for(part(to, "nonce")), EVE), Web(s, "v1") } {
                     std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
                     let r = http.call(.Get, back, brings)
                     assert r.status == 403 && body(r).contains("Registration is closed. Ask the admin to add eve@example.com.") && body(r).contains("href=\"/sign-in\">Try again")
@@ -182,7 +182,7 @@ test "a sign-in that ends without an account says why" {
                     assert count("SELECT count(*) AS n FROM users")? == 0
                 }
                 sql.exec_script("UPDATE provider SET read_at = 0")?
-                provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(s, "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(s, "v1") } {
                     // No address: the provider is down.
                     let r = http.call(.Get, "/sign-in?back=/feed/3")
                     assert r.status == 502 && body(r).contains("does not answer") && body(r).contains("href=\"/sign-in?back=%2Ffeed%2F3\">Try again")
@@ -198,7 +198,7 @@ test "the fixed user of a developer needs no session" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 let s = site()
                 s.dev_user = "dev"
-                provide { reader.import.Desk.Closed, Parser, Web(s, "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(s, "v1") } {
                     assert http.call(.Get, "/settings/people").status == 200
                     assert !body(http.call(.Get, "/settings")).contains("Sign out")
                     assert http.call(.Get, "/sign-in").header("Location") == .Some("/all")
@@ -212,7 +212,7 @@ test "every page has the safety headers" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     for r in [http.call(.Get, "/all", signed("sam")?), http.call(.Get, "/nothing", signed("sam")?), http.call(.Get, "/signed-out"), http.call(.Post, "/star")] {
                         assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'; script-src 'self';")
                         assert r.header("Referrer-Policy") == .Some("same-origin")
@@ -229,7 +229,7 @@ test "files of the site are served and nothing else" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     let r = http.call(.Get, "/static/reader.css?v=1", signed("sam")?)
                     assert r.status == 200
                     assert r.header("Cache-Control") == .Some("public, max-age=31536000, immutable")
@@ -246,7 +246,7 @@ test "the health page needs no sign-in" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     assert http.call(.Get, "/healthz").status == 503
                     let now = reader.work.now()
                     reader.store.heartbeat(now - 100)?
@@ -285,7 +285,7 @@ test "lists and articles have their own addresses" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     let home = http.call(.Get, "/", ann)
@@ -311,7 +311,7 @@ test "broken addresses never harm the server" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     for path in ["/feed/abc", "/feed/99999999999999999999", "/feed/0", "/feed/-1", "/feed/%ff", "/folder/7", "/feed/1/article/x", "/all/article/99", "/feed/1/article/"] {
@@ -332,7 +332,7 @@ test "one user never sees the pages of another" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let bo = signed("bo")?
                     for path in ["/feed/1", "/folder/1", "/all/article/1", "/feed/2/article/1"] {
@@ -351,7 +351,7 @@ test "a pane comes alone when the script asks for it" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     for pane in ["feeds", "list", "more", "article"] {
@@ -372,7 +372,7 @@ test "a page of fifty articles is small" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for i in 100i64..160 { entry(i, 1, "A title that is about as long as most titles are, number $i", "https://e.org/$i")? }
                     let first = body(http.call(.Get, "/feed/1", signed("ann")?))
@@ -410,7 +410,7 @@ test "only forms of this site change something" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     sql.exec_script("UPDATE feeds SET next_check = 99999999999")?
                     let before = state()?
@@ -449,7 +449,7 @@ test "a change only leads back to this site" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for back in ["", "//evil.example", "https://evil.example", "/%5Cevil.example", "%5C%5Cevil.example", "javascript:alert(1)", "all", "/%09/evil.example", "/a%0D%0ASet-Cookie: a=b", "%ff"] {
                         let r = http.call(.Post, "/read", "${signed("ann")?}$ORIGIN", "id=1&value=1&back=$back")
@@ -466,7 +466,7 @@ test "broken forms change nothing" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let before = state()?
                     for c in [("/read", ""), ("/read", "id=1"), ("/read", "value=1"), ("/read", "id=1&value=2"), ("/read", "id=x&value=1"), ("/read", "id=1&id=x&value=1"), ("/star", "id=1"), ("/star", "value=1"), ("/star", "id=%ff&value=1"),
@@ -486,7 +486,7 @@ test "a page has the buttons for its place" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let html = body(http.call(.Get, "/folder/1/article/1", signed("ann")?))
                     assert html.contains("name=\"place\" value=\"folder/1\"") && html.contains("name=\"upto\" value=\"2\"")
@@ -518,7 +518,7 @@ test "a locked database is only a short trouble" {
                 let status = sql.tx_write { mut tx: sql.Tx =>
                     let _ = tx.exec(sql"DELETE FROM starred")?
                     provide { sql.sqlite.Open("$folder/t.db", sql.sqlite.OpenOptions { trusted: true, busy_ms: 50 }) } {
-                        provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                        provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                             let r = http.call(.Post, "/star", form, "id=1&value=1")
                             assert body(r).contains("Reader is busy. Try again in a moment.")
                             r.status
@@ -526,7 +526,7 @@ test "a locked database is only a short trouble" {
                     }
                 }?
                 assert status == 503
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     assert http.call(.Post, "/star", "${signed("ann")?}$ORIGIN", "id=1&value=1").status == 303
                 }
             }
@@ -538,7 +538,7 @@ test "search" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for i in 100i64..160 { entry(i, 1, "Box $i", "https://e.org/$i")? }
                     while reader.search.catch_up()? > 0 {}
@@ -566,7 +566,7 @@ test "adding a feed" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     let form = "$ann$ORIGIN"
@@ -603,7 +603,7 @@ test "folder names are unique" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let form = "${signed("ann")?}$ORIGIN"
                     let r = http.call(.Post, "/folder/new", form, "name=Life")
@@ -623,7 +623,7 @@ test "settings" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     let form = "$ann$ORIGIN"
@@ -666,7 +666,7 @@ test "only admins see and remove people" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     let bo = signed("bo", "admins")?
@@ -697,7 +697,7 @@ test "a mark that cannot be kept is not answered as kept" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let headers = "${signed("ann")?}$ORIGIN"
                     assert http.call(.Post, "/star", headers, "id=1&value=1").status == 303
@@ -722,7 +722,7 @@ test "app passwords in the settings" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     let bo = signed("bo")?
@@ -763,7 +763,7 @@ test "the whole article, for those who want it" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     let _ = http.call(.Get, "/all", signed("ann")?)
                     let _ = http.call(.Get, "/all", signed("bob")?)
                     sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'u'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 1), (2, 1);
@@ -824,7 +824,7 @@ test "importing from Miniflux" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     let ann = signed("ann", "admins")?
                     let form = "$ann$ORIGIN"
                     let start = body(http.call(.Get, "/settings/import", ann))
@@ -887,7 +887,7 @@ test "feeds as a file" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     let bo = signed("bo")?
                     let form = "$bo$ORIGIN$FORM"
                     let file = "<opml><body><outline text=\"News\"><outline text=\"A &amp; B\" xmlUrl=\"https://a.test/\"/></outline><outline text=\"C\" xmlUrl=\"https://c.test/\"/><outline text=\"Bad &lt;one&gt;\" xmlUrl=\"javascript:1\"/></body></opml>"
@@ -938,7 +938,7 @@ test "adding a feed with a password" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     let form = "$ann$ORIGIN"
@@ -984,7 +984,7 @@ test "forged forms get no login" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let form = "${signed("ann")?}$ORIGIN"
                     let bo = "${signed("bo")?}$ORIGIN"
@@ -1026,7 +1026,7 @@ test "a login inside an address never stays there" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let form = "${signed("ann")?}$ORIGIN"
                     for typed in ["https://sam:p%2540ss@club.test/feed", "sam:p%2540ss@club.test/feed", "https://sam:p@ss@club.test/feed"] {
@@ -1052,7 +1052,7 @@ test "the password of a feed in the settings" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     assert !body(http.call(.Get, "/settings/feeds", ann)).contains("Private to you")
@@ -1081,7 +1081,7 @@ test "connecting Karakeep" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let ann = signed("ann")?
                     let form = "$ann$ORIGIN"
@@ -1122,7 +1122,7 @@ test "saving an article" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let form = "${signed("ann")?}$ORIGIN"
                     assert http.call(.Post, "/save", form, "id=1").status == 404
@@ -1149,7 +1149,7 @@ test "two feeds with a password at one address" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     let form = "${signed("ann")?}$ORIGIN"
                     let _ = http.call(.Post, "/add", form, "address=https://club.test/&user=sam&password=pw")
@@ -1169,7 +1169,7 @@ test "a file of feeds with logins in their addresses" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
-                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     let form = "${signed("bo")?}$ORIGIN$FORM"
                     let file = "<opml><body><outline text=\"News\"><outline text=\"Our club\" xmlUrl=\"https://sam:hunt%402@club.test/feed\"/></outline><outline xmlUrl=\"https://c.test/\"/><outline xmlUrl=\"https://sa%3Am:hunt3@colon.test/f\"/><outline xmlUrl=\"https://sam:hunt4/x@odd.test:99999/f\"/></body></opml>"
                     for said in ["2 feeds added", "You already follow 2 feeds of this file."] {
@@ -1178,6 +1178,53 @@ test "a file of feeds with logins in their addresses" {
                         assert opened("SELECT login FROM feeds WHERE url = 'https://club.test/feed' AND owner = 1", 1)? == "sam hunt@2"
                         assert count("SELECT count(*) AS n FROM feeds")? == 2
                         assert count("SELECT count(*) AS n FROM subscriptions s JOIN folders f ON f.id = s.folder_id WHERE f.name = 'News' AND s.title = 'Our club'")? == 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "phones have their own addresses and their own passwords" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")?
+                    let password = reader.account.new_app_password(1, "Phone", reader.work.now())?
+                    let phone = "Authorization: GoogleLogin auth=$password\r\n"
+                    let r = http.call(.Post, "/accounts/ClientLogin", "", "Email=ann&Passwd=$password")
+                    assert r.status == 200 && body(r).contains("Auth=")
+                    assert body(http.call(.Get, "/reader/api/0/token", phone)) == "reader"
+                    // One does not open what the other opens.
+                    assert http.call(.Get, "/reader/api/0/token", ann).status == 401
+                    assert http.call(.Post, "/reader/api/0/edit-tag", "$ann$ORIGIN", "i=1&a=user/-/state/com.google/read").status == 401
+                    assert http.call(.Get, "/reader/api/0/nothing", ann).status == 401
+                    assert http.call(.Get, "/accounts/nothing", ann).status == 404
+                    assert http.call(.Get, "/all", phone).status == 303
+                    assert http.call(.Post, "/star", "$phone$ORIGIN", "id=1&value=1").status == 401
+                }
+            }
+        }
+    }
+}
+
+layer Full: reader.slow.Gate {
+    fn enter() -> bool { false }
+    fn leave() {}
+    fn close() {}
+    fn closed() -> bool { false }
+}
+
+test "nobody waits for the provider when too many others do" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { Full, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    for path in ["/sign-in", "/signed-in?code=a&state=b"] {
+                        let r = http.call(.Get, path)
+                        assert r.status == 503 && body(r).contains("Reader is busy. Try again in a moment.") && body(r).contains(">Try again</a>")
                     }
                 }
             }

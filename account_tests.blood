@@ -152,7 +152,7 @@ struct Text { t: str }
 
 priv fn rules(open: bool, allowed: Vec<str>, admins: Vec<str>) -> reader.serve.Settings {
     reader.serve.Settings {
-        address: 0, port: 0, sync_address: 0, sync_port: 0, url: "https://news.example", secret: "", admin_group: "", logout_url: "", dev_user: "", static_dir: "",
+        address: 0, port: 0, url: "https://news.example",  logout_url: "", dev_user: "", static_dir: "",
         work: reader.work.Settings { data: "", private_hosts: [], program: "", key: reader.secret.Key { id: "", bytes: [] } }, open, allowed: allowed.clone(), admins: admins.clone()
     }
 }

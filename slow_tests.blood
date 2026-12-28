@@ -1,0 +1,14 @@
+namespace reader.slow
+
+test "only so many may be slow at once" {
+    provide { Gate.Open(2) } {
+        assert Gate.enter() && Gate.enter()
+        assert !Gate.enter() && !Gate.enter()
+        Gate.leave()
+        assert Gate.enter()
+        assert !Gate.enter()
+        assert !Gate.closed()
+        Gate.close()
+        assert Gate.closed()
+    }
+}

@@ -1,17 +1,18 @@
-/// The Google Reader protocol, as phone apps such as Capy Reader speak it. It knows app passwords and nothing of Authelia.
+/// The Google Reader protocol, as phone apps such as Capy Reader speak it. It knows app passwords and nothing of sessions.
 namespace reader.sync
 
-const LOGIN: u32 = 1
-const TOKEN: u32 = 2
-const SUBSCRIPTIONS: u32 = 3
-const TAGS: u32 = 4
-const IDS: u32 = 5
-const CONTENTS: u32 = 6
-const EDIT_TAG: u32 = 7
-const EDIT_FEED: u32 = 8
-const ADD_FEED: u32 = 9
-const RENAME_TAG: u32 = 10
-const DROP_TAG: u32 = 11
+/// The website has the numbers below.
+const LOGIN: u32 = 101
+const TOKEN: u32 = 102
+const SUBSCRIPTIONS: u32 = 103
+const TAGS: u32 = 104
+const IDS: u32 = 105
+const CONTENTS: u32 = 106
+const EDIT_TAG: u32 = 107
+const EDIT_FEED: u32 = 108
+const ADD_FEED: u32 = 109
+const RENAME_TAG: u32 = 110
+const DROP_TAG: u32 = 111
 
 const LABEL: str = "user/-/label/"
 const STATE: str = "user/-/state/com.google/"
@@ -80,34 +81,31 @@ struct Items { items: Vec<Item> }
 @std.Json(rename_all: "camelCase")
 struct Added { num_results: i64, query: str, @std.Json(omit_empty) stream_id: str, @std.Json(omit_empty) stream_name: str, @std.Json(omit_empty) error: str }
 
-pub layer Sync(settings: reader.serve.Settings): http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Post, "/accounts/ClientLogin", LOGIN)?
-        b.add(.Get, "/reader/api/0/token", TOKEN)?
-        b.add(.Get, "/reader/api/0/subscription/list", SUBSCRIPTIONS)?
-        b.add(.Get, "/reader/api/0/tag/list", TAGS)?
-        b.add(.Get, "/reader/api/0/stream/items/ids", IDS)?
-        b.add(.Post, "/reader/api/0/stream/items/contents", CONTENTS)?
-        b.add(.Post, "/reader/api/0/edit-tag", EDIT_TAG)?
-        b.add(.Post, "/reader/api/0/subscription/edit", EDIT_FEED)?
-        b.add(.Post, "/reader/api/0/subscription/quickadd", ADD_FEED)?
-        b.add(.Post, "/reader/api/0/rename-tag", RENAME_TAG)?
-        b.add(.Post, "/reader/api/0/disable-tag", DROP_TAG)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        // Only a developer's computer has no secret.
-        if !settings.secret.is_empty() && !std.crypto.ct_eq(std.bytes.of_str(req.header("X-Reader-Proxy") ?? ""), std.bytes.of_str(settings.secret)) {
-            return http.Response.text(403, "Forbidden")
-        }
-        try { answer(req)? } catch { e => {
-            std.sys.Stdio.eprintln("reader sync: database: $e")
-            http.Response.text(503, "Reader is busy")
-        } }
-    }
+pub fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add_with_plan(.Post, "/accounts/ClientLogin", LOGIN, .Worker {})?
+    b.add_with_plan(.Get, "/reader/api/0/token", TOKEN, .Worker {})?
+    b.add_with_plan(.Get, "/reader/api/0/subscription/list", SUBSCRIPTIONS, .Worker {})?
+    b.add_with_plan(.Get, "/reader/api/0/tag/list", TAGS, .Worker {})?
+    b.add_with_plan(.Get, "/reader/api/0/stream/items/ids", IDS, .Worker {})?
+    b.add_with_plan(.Post, "/reader/api/0/stream/items/contents", CONTENTS, .Worker {})?
+    b.add_with_plan(.Post, "/reader/api/0/edit-tag", EDIT_TAG, .Worker {})?
+    b.add_with_plan(.Post, "/reader/api/0/subscription/edit", EDIT_FEED, .Worker {})?
+    b.add_with_plan(.Post, "/reader/api/0/subscription/quickadd", ADD_FEED, .Worker {})?
+    b.add_with_plan(.Post, "/reader/api/0/rename-tag", RENAME_TAG, .Worker {})?
+    b.add_with_plan(.Post, "/reader/api/0/disable-tag", DROP_TAG, .Worker {})?
 }
 
-priv fn answer(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+/// Whether the address is one for phones, known or not.
+pub fn speaks(req: http.Request) -> bool { req.path().starts_with("/reader/api/") || req.path().starts_with("/accounts/") }
+
+pub fn respond(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Stdio, reader.slow.Gate } {
+    try { answer(req)? } catch { e => {
+        std.sys.Stdio.eprintln("reader serve: database: $e")
+        http.Response.text(503, reader.slow.BUSY.clone())
+    } }
+}
+
+priv fn answer(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, reader.slow.Gate } fails { sql.Error } {
     let now = reader.work.now()
     let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
     if req.route_id == LOGIN { return sign_in(form, now)? }
@@ -266,13 +264,16 @@ priv fn drop_tag(user: i64, id: str) -> http.Response needs { sql.Db } fails { s
 
 const LOCKED: str = "This feed needs a user name and password. Add it on the website."
 
-/// Apps expect the feed in the answer, so this waits for `reader find`. Other phones wait meanwhile, the website does not.
-priv fn add_feed(user: i64, address: str, now: i64) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+/// Apps expect the feed in the answer, so this waits for `reader find`.
+priv fn add_feed(user: i64, address: str, now: i64) -> http.Response needs { sql.Db, std.sys.Clock, reader.slow.Gate } fails { sql.Error } {
     if address.is_empty() { return bad("No address") }
     if !(reader.fetch.typed(address) is .Plain) { return not_added("", LOCKED) }
     if reader.library.feed_at(user, address)? is .Some(_) { return follow(user, address, now)? }
+    if !reader.slow.Gate.enter() { return http.Response.text(503, reader.slow.BUSY.clone()) }
+    defer reader.slow.Gate.leave()
     let lookup = reader.library.ask(user, address, now)?
     for _ in 0..LOOKS {
+        if reader.slow.Gate.closed() { break }
         std.sys.Clock.sleep(std.time.millis(200))
         let .Some(l) = reader.library.lookup(user, lookup)? else { break }
         if l.state != "done" { continue }

@@ -1,16 +1,14 @@
 namespace reader.sync
 
-const SECRET: str = "0123456789abcdef0123456789abcdef"
 const NOW: i64 = 1_798_099_800
 const API: str = "/reader/api/0"
 
 priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
 
-priv fn site(dev_user: str = "", secret: str = SECRET) -> reader.serve.Settings {
-    reader.serve.Settings {
-        address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: secret.clone(), admin_group: "admins",
-        logout_url: "", dev_user: dev_user.clone(), static_dir: "static", work: reader.work.Settings { data: "", private_hosts: [], program: "", key: reader.secret.Key { id: "", bytes: [] } }
-    }
+/// Only the addresses of phones.
+layer Phones: http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio, reader.slow.Gate } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { routes(mut b)? }
+    fn handle(mut req: http.Request) -> http.Response { respond(req) }
 }
 
 priv fn body(r: http.Response) -> str {
@@ -37,17 +35,16 @@ priv fn set_up() -> (str, str) needs { sql.Db, std.sys.Random } fails { sql.Erro
     (phone(ann), phone(bo))
 }
 
-priv fn phone(password: str) -> str { "X-Reader-Proxy: $SECRET\r\nAuthorization: GoogleLogin auth=$password\r\n" }
+priv fn phone(password: str) -> str { "Authorization: GoogleLogin auth=$password\r\n" }
 
 test "a phone app signs in with an app password" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let _ = set_up()?
             let password = reader.account.new_app_password(1, "Tablet", NOW)?
-            let proxy = "X-Reader-Proxy: $SECRET\r\n"
             // The keyboard of a phone likes to write a capital first.
             for name in ["ann", "Ann", "+ann+"] {
-                let r = http.call(.Post, "/accounts/ClientLogin", proxy, "Email=$name&Passwd=$password")
+                let r = http.call(.Post, "/accounts/ClientLogin", "", "Email=$name&Passwd=$password")
                 assert r.status == 200
                 let lines = body(r).split("\n")
                 assert lines.len() == 4 && lines[0].starts_with("SID=") && lines[1].starts_with("LSID=")
@@ -56,49 +53,56 @@ test "a phone app signs in with an app password" {
                 assert http.call(.Get, "$API/token", phone(auth[1])).status == 200
             }
             for wrong in ["", "Email=ann", "Passwd=$password", "Email=bo&Passwd=$password", "Email=&Passwd=$password", "Email=ann&Passwd=x", "Email=ann&Passwd=", "%ff"] {
-                let r = http.call(.Post, "/accounts/ClientLogin", proxy, wrong)
+                let r = http.call(.Post, "/accounts/ClientLogin", "", wrong)
                 assert r.status == 401
                 assert body(r) == "Unauthorized"
             }
-            assert http.call(.Get, "/accounts/ClientLogin", proxy).status != 200
+            assert http.call(.Get, "/accounts/ClientLogin").status != 200
         }
     }
 }
 
 test "nothing opens without an app password" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let ann = set_up()?.0
             let paths: Vec<(http.Method, str)> = [(.Get, "/token"), (.Get, "/subscription/list"), (.Get, "/tag/list"), (.Get, "/stream/items/ids?s=feed/1"), (.Post, "/stream/items/contents"), (.Post, "/edit-tag"),
                 (.Post, "/subscription/quickadd"), (.Post, "/subscription/edit"), (.Post, "/rename-tag"), (.Post, "/disable-tag"), (.Get, "/nothing")]
             for p in paths {
                 for headers in ["", "Authorization: \r\n", "Authorization: GoogleLogin auth=\r\n", "Authorization: GoogleLogin auth=x\r\n", "Authorization: Bearer x\r\n", "Remote-User: ann\r\nRemote-Groups: admins\r\n"] {
-                    let r = http.call(p.0, "$API${p.1}", "X-Reader-Proxy: $SECRET\r\n$headers", "i=1&a=user/-/state/com.google/read")
+                    let r = http.call(p.0, "$API${p.1}", headers, "i=1&a=user/-/state/com.google/read")
                     assert r.status == 401
                     assert body(r) == "Unauthorized"
                 }
             }
-            let bare = ann.replace("X-Reader-Proxy: $SECRET", "X-Reader-Proxy: x")
-            assert http.call(.Get, "$API/token", bare).status == 403
-            assert http.call(.Post, "/accounts/ClientLogin", "", "Email=ann&Passwd=x").status == 403
             for path in ["/all", "/settings", "/healthz", "/", "/static/reader.css", "/READER/api/0/token"] { assert http.call(.Get, path, "${ann}Remote-User: ann\r\n").status == 404 }
         }
     }
 }
 
-test "on the developer's computer only the proxy secret is not needed" {
+/// Everybody else is in there already.
+layer Full: reader.slow.Gate {
+    fn enter() -> bool { false }
+    fn leave() {}
+    fn close() {}
+    fn closed() -> bool { false }
+}
+
+test "a phone does not wait for a feed when too many others do" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site("dev", "")) } {
+        provide { Full, Phones } {
             let ann = set_up()?.0
-            assert http.call(.Get, "$API/token", ann.replace("X-Reader-Proxy: $SECRET\r\n", "")).status == 200
-            assert http.call(.Get, "$API/token").status == 401
+            let r = http.call(.Post, "$API/subscription/quickadd", ann, "quickadd=https://e.org/new")
+            assert r.status == 503 && body(r) == "Reader is busy. Try again in a moment."
+            // This one needs nobody's answer.
+            assert http.call(.Post, "$API/subscription/quickadd", ann, "quickadd=https://e.org/3").status == 200
         }
     }
 }
 
 test "the feeds and folders of a user" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let (ann, bo) = set_up()?
             let r = http.call(.Get, "$API/subscription/list?output=json", ann)
             assert r.status == 200
@@ -132,7 +136,7 @@ priv fn articles() needs { sql.Db } fails { sql.Error } {
 
 test "the ids of each stream" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let (ann, bo) = set_up()?
             articles()?
             let state = "user/-/state/com.google"
@@ -163,7 +167,7 @@ test "the ids of each stream" {
 
 test "ids come in pages without gaps, also when an article arrives" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let ann = set_up()?.0
             articles()?
             let first = http.call(.Get, "$API/stream/items/ids?s=user/-/state/com.google/reading-list&n=2", ann)
@@ -182,7 +186,7 @@ test "ids come in pages without gaps, also when an article arrives" {
 
 test "the contents of articles" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let (ann, bo) = set_up()?
             articles()?
             let _ = sql"UPDATE entries SET audio = 'https://e.org/a.mp3', title = '', link = '' WHERE id = 5".exec()?
@@ -211,7 +215,7 @@ priv fn send(who: str, path: str, form: str) -> u16 needs { http.App, std.sys.Cl
 
 test "read marks and stars" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let (ann, bo) = set_up()?
             articles()?
             let state = "user/-/state/com.google"
@@ -255,7 +259,7 @@ priv fn feeds(user: i64) -> str needs { sql.Db } fails { sql.Error } {
 
 test "a phone app renames, moves and leaves feeds" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let (ann, bo) = set_up()?
             sql.exec_script("UPDATE folders SET name = 'News' WHERE id = 1")?
             assert send(ann, "subscription/edit", "ac=edit&s=feed/1&t=Mine&a=user/-/label/Sea+%26+%D0%9B%D0%B5%D1%81/2") == 200
@@ -286,7 +290,7 @@ test "a phone app renames, moves and leaves feeds" {
 
 test "a phone app renames and deletes folders" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Sync(site()) } {
+        provide { reader.slow.Gate.Free, Phones } {
             let (ann, bo) = set_up()?
             sql.exec_script("UPDATE folders SET name = 'News' WHERE id = 1; INSERT INTO folders(user_id, name) VALUES(1, 'Sea')")?
             let label = "user/-/label"
@@ -315,7 +319,7 @@ struct Count { n: i64 }
 
 test "a phone app adds a feed" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { std.sys.Clock.Test, Sync(site()) } {
+        provide { std.sys.Clock.Test, reader.slow.Gate.Free, Phones } {
             let (ann, bo) = set_up()?
             let add = "$API/subscription/quickadd"
             finder("[{\"url\":\"https://n.org/feed\",\"title\":\"New\",\"articles\":3},{\"url\":\"https://n.org/other\",\"title\":\"Other\",\"articles\":1}]", "")?

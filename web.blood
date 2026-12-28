@@ -69,61 +69,64 @@ priv enum Outcome { Done, Unclear, Taken, Gone }
 /// Seconds after which nobody waits for the answer of `reader find` any more.
 const LOOKUP_LATE: i64 = 120
 
-pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, reader.import.Desk, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, reader.import.Desk, reader.child.Runner, reader.slow.Gate, std.sys.Dns, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        // The others need the database, so `reader.serve` runs them on threads of their own.
         b.add(.Get, "/healthz", HEALTH)?
         b.add(.Get, "/static/*path", STATIC)?
-        b.add(.Get, "/", HOME)?
-        b.add(.Get, "/sign-in", SIGN_IN)?
-        b.add(.Get, "/signed-in", SIGNED_IN)?
-        b.add(.Post, "/sign-out", SIGN_OUT)?
-        b.add(.Get, "/signed-out", SIGNED_OUT)?
-        b.add(.Get, "/all", ALL)?
-        b.add(.Get, "/folder/{id}", FOLDER)?
-        b.add(.Get, "/feed/{id}", FEED)?
-        b.add(.Get, "/all/article/{entry}", ALL + ARTICLE)?
-        b.add(.Get, "/folder/{id}/article/{entry}", FOLDER + ARTICLE)?
-        b.add(.Get, "/feed/{id}/article/{entry}", FEED + ARTICLE)?
-        b.add(.Get, "/add", ADD)?
-        b.add(.Get, "/add/{lookup}", LOOKUP)?
-        b.add(.Post, "/add", ASK)?
-        b.add(.Post, "/subscribe", SUBSCRIBE)?
-        b.add(.Get, "/settings", SETTINGS)?
-        b.add(.Get, "/settings/feeds", FEEDS)?
-        b.add(.Get, "/settings/people", PEOPLE)?
-        b.add(.Post, "/settings", PREFERENCES)?
+        b.add_with_plan(.Get, "/", HOME, .Worker {})?
+        b.add_with_plan(.Get, "/sign-in", SIGN_IN, .Worker {})?
+        b.add_with_plan(.Get, "/signed-in", SIGNED_IN, .Worker {})?
+        b.add_with_plan(.Post, "/sign-out", SIGN_OUT, .Worker {})?
+        b.add_with_plan(.Get, "/signed-out", SIGNED_OUT, .Worker {})?
+        b.add_with_plan(.Get, "/all", ALL, .Worker {})?
+        b.add_with_plan(.Get, "/folder/{id}", FOLDER, .Worker {})?
+        b.add_with_plan(.Get, "/feed/{id}", FEED, .Worker {})?
+        b.add_with_plan(.Get, "/all/article/{entry}", ALL + ARTICLE, .Worker {})?
+        b.add_with_plan(.Get, "/folder/{id}/article/{entry}", FOLDER + ARTICLE, .Worker {})?
+        b.add_with_plan(.Get, "/feed/{id}/article/{entry}", FEED + ARTICLE, .Worker {})?
+        b.add_with_plan(.Get, "/add", ADD, .Worker {})?
+        b.add_with_plan(.Get, "/add/{lookup}", LOOKUP, .Worker {})?
+        b.add_with_plan(.Post, "/add", ASK, .Worker {})?
+        b.add_with_plan(.Post, "/subscribe", SUBSCRIBE, .Worker {})?
+        b.add_with_plan(.Get, "/settings", SETTINGS, .Worker {})?
+        b.add_with_plan(.Get, "/settings/feeds", FEEDS, .Worker {})?
+        b.add_with_plan(.Get, "/settings/people", PEOPLE, .Worker {})?
+        b.add_with_plan(.Post, "/settings", PREFERENCES, .Worker {})?
         // For somebody who loads the page with a new password again.
-        b.add(.Get, "/settings/apps", APPS)?
-        b.add(.Post, "/settings/apps", NEW_APP)?
-        b.add(.Post, "/settings/karakeep", CONNECT)?
-        b.add(.Post, "/settings/karakeep/remove", DISCONNECT)?
-        b.add(.Post, "/app/{id}/revoke", REVOKE)?
-        b.add(.Post, "/people/{id}/remove", REMOVE)?
-        b.add(.Post, "/feed/{id}/rename", FEED_NAME)?
-        b.add(.Post, "/feed/{id}/move", FEED_MOVE)?
-        b.add(.Post, "/feed/{id}/unsubscribe", FEED_LEAVE)?
-        b.add(.Post, "/feed/{id}/full", FEED_FULL)?
-        b.add(.Post, "/feed/{id}/password", FEED_PASSWORD)?
-        b.add(.Post, "/full", FULL)?
-        b.add(.Post, "/save", SAVE)?
-        b.add(.Post, "/folder/new", FOLDER_NEW)?
-        b.add(.Post, "/folder/{id}/rename", FOLDER_NAME)?
-        b.add(.Post, "/folder/{id}/delete", FOLDER_DROP)?
-        b.add(.Post, "/read", READ)?
-        b.add(.Post, "/star", STAR)?
-        b.add(.Post, "/read-all", READ_ALL)?
-        b.add(.Post, "/refresh", REFRESH)?
-        b.add(.Get, "/settings/import", IMPORT)?
-        b.add(.Get, "/feeds.opml", DOWNLOAD)?
-        b.add(.Post, "/import/check", CHECK)?
-        b.add(.Post, "/import/start", START)?
-        b.add(.Post, "/import/stop", STOP)?
-        b.add(.Post, "/import/opml", UPLOAD, http.RoutePolicy { max_body: .Some(MAX_FORM) })?
+        b.add_with_plan(.Get, "/settings/apps", APPS, .Worker {})?
+        b.add_with_plan(.Post, "/settings/apps", NEW_APP, .Worker {})?
+        b.add_with_plan(.Post, "/settings/karakeep", CONNECT, .Worker {})?
+        b.add_with_plan(.Post, "/settings/karakeep/remove", DISCONNECT, .Worker {})?
+        b.add_with_plan(.Post, "/app/{id}/revoke", REVOKE, .Worker {})?
+        b.add_with_plan(.Post, "/people/{id}/remove", REMOVE, .Worker {})?
+        b.add_with_plan(.Post, "/feed/{id}/rename", FEED_NAME, .Worker {})?
+        b.add_with_plan(.Post, "/feed/{id}/move", FEED_MOVE, .Worker {})?
+        b.add_with_plan(.Post, "/feed/{id}/unsubscribe", FEED_LEAVE, .Worker {})?
+        b.add_with_plan(.Post, "/feed/{id}/full", FEED_FULL, .Worker {})?
+        b.add_with_plan(.Post, "/feed/{id}/password", FEED_PASSWORD, .Worker {})?
+        b.add_with_plan(.Post, "/full", FULL, .Worker {})?
+        b.add_with_plan(.Post, "/save", SAVE, .Worker {})?
+        b.add_with_plan(.Post, "/folder/new", FOLDER_NEW, .Worker {})?
+        b.add_with_plan(.Post, "/folder/{id}/rename", FOLDER_NAME, .Worker {})?
+        b.add_with_plan(.Post, "/folder/{id}/delete", FOLDER_DROP, .Worker {})?
+        b.add_with_plan(.Post, "/read", READ, .Worker {})?
+        b.add_with_plan(.Post, "/star", STAR, .Worker {})?
+        b.add_with_plan(.Post, "/read-all", READ_ALL, .Worker {})?
+        b.add_with_plan(.Post, "/refresh", REFRESH, .Worker {})?
+        b.add_with_plan(.Get, "/settings/import", IMPORT, .Worker {})?
+        b.add_with_plan(.Get, "/feeds.opml", DOWNLOAD, .Worker {})?
+        b.add_with_plan(.Post, "/import/check", CHECK, .Worker {})?
+        b.add_with_plan(.Post, "/import/start", START, .Worker {})?
+        b.add_with_plan(.Post, "/import/stop", STOP, .Worker {})?
+        b.add(.Post, "/import/opml", UPLOAD, http.RoutePolicy { max_body: .Some(MAX_FORM), body_plan: .Worker {} })?
+        reader.sync.routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if req.route_id == HEALTH { return health() }
         if req.route_id == STATIC { return file(req, settings.static_dir) }
+        if reader.sync.speaks(req) { return reader.sync.respond(req) }
         try {
             let user = visitor(req, settings)?
             if req.route_id >= SIGN_IN && req.route_id <= SIGNED_OUT { return door(req, user is .Some(_), settings, version)?.with_header("Cache-Control", "no-store") }
@@ -166,7 +169,7 @@ priv fn sign_in(back: str) -> str {
 }
 
 /// Signing in and out.
-priv fn door(req: http.Request, known: bool, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
+priv fn door(req: http.Request, known: bool, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.child.Runner, reader.slow.Gate, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
     let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
     if req.route_id == SIGN_OUT {
         if foreign(req, settings) { return not_ours() }
@@ -177,11 +180,15 @@ priv fn door(req: http.Request, known: bool, settings: reader.serve.Settings, ve
     if req.route_id == SIGN_IN {
         let back = reader.oidc.local(http.Form.get_cloned(query, "back") ?? "")
         if known { return go(back) }
+        if !reader.slow.Gate.enter() { return linked(503, reader.slow.BUSY, sign_in(back), "Try again") }
+        defer reader.slow.Gate.leave()
         return match reader.oidc.start(settings, back, reader.work.now()) {
             .Ok(s) => keep(go(s.url), HALF, s.cookie, reader.oidc.PATIENCE)
             .Err(why) => linked(502, why, sign_in(back), "Try again")
         }
     }
+    if !reader.slow.Gate.enter() { return linked(503, reader.slow.BUSY, "/sign-in", "Try again") }
+    defer reader.slow.Gate.leave()
     match reader.oidc.finish(settings, query, cookie(req, HALF), reader.work.now()) {
         .Signed { who, back } => match reader.account.enter(who, settings, reader.work.now())? {
             .Ok(user) => keep(keep(go(back), SESSION, reader.account.open_session(user, reader.work.now())?, reader.account.WEEK), HALF, "", 0)
@@ -655,7 +662,7 @@ priv fn sentence(status: u16, text: str) -> http.Response { page(status, reader.
 priv fn failure(e: sql.Error) -> http.Response needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("reader serve: database: $e")
     match e {
-        .Busy | .Timeout => sentence(503, "Reader is busy. Try again in a moment.")
+        .Busy | .Timeout => sentence(503, reader.slow.BUSY)
         _ => sentence(500, "Something went wrong in Reader. The log says more.")
     }
 }
