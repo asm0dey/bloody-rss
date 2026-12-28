@@ -418,10 +418,9 @@ test "a database of a newer version is noticed" {
 
 test "a released migration stays as it is" {
     // Databases with it are out there, and Reader does not start with a changed one. Add a new migration and its hash instead.
-    let released = "store 1 ac3a66c7827a91547c83cb5535feb05ca4f1a934a1ff531436a53b40739c6f8e search 1 98c949433c031b651e81f6c1135a3441dad31d5d7b01db8f513f2a8df997f74f "
+    let released = "store 1 ac3a66c7827a91547c83cb5535feb05ca4f1a934a1ff531436a53b40739c6f8e store 2 88cc99ea4a5c8608cf9d249be8f5235d40bf12e840024eea2b0489e0fc64a437 search 1 98c949433c031b651e81f6c1135a3441dad31d5d7b01db8f513f2a8df997f74f "
     let all = ""
-    // Version 2 joins with 0.2.0.
-    for m in migrations() { if m.version < 2 { all = "${all}store ${m.version} ${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(m.up)))} " } }
+    for m in migrations() { all = "${all}store ${m.version} ${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(m.up)))} " }
     for m in reader.search.migrations() { all = "${all}search ${m.version} ${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(m.up)))} " }
     assert all == released
 }

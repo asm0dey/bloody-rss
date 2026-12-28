@@ -1,5 +1,8 @@
 # Reader: design
 
+**Since 0.2.0** people sign in through OpenID Connect, and phones use the port of the website: [2026-12-28-openid-sign-in-design.md](2026-12-28-openid-sign-in-design.md). It replaces everything here about
+Authelia's headers, the proxy secret, the admin group, `reader sync` and the second port.
+
 Status: approved by the owner on 2026-12-27.
 
 Lines marked **(call)** are choices made by Claude, not stated by the owner. Change any of them.
@@ -170,6 +173,8 @@ The highest-risk part, with the most tests.
   twice equals cleaning once), and fuzzing.
 
 ## Accounts and security
+
+*Replaced since 0.2.0, from here to the app passwords.*
 
 - **Sign-in:** openresty asks Authelia about each request and passes on `Remote-User`, `Remote-Name` and
   `Remote-Groups`. The app has no login page and no session of its own.
