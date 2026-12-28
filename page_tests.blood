@@ -152,7 +152,7 @@ test "a feed with a problem says what happened" {
 }
 
 test "the page of feeds and folders" {
-    let shell = Shell { user: user(), version: "v1", logout_url: "https://auth.example/logout" }
+    let shell = Shell { user: user(), version: "v1", sign_out: true }
     let shelves = [shelf(1, BAD, "Life"), shelf(2, "Two", "")]
     shelves[1].errors = 1
     shelves[1].last_error = "Broken."

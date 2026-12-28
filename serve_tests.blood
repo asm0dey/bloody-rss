@@ -56,6 +56,9 @@ test "every wrong setting is named, without its secret" {
             std.sys.Env.Test.set("READER_URL", bad)
             assert why().contains("READER_URL")
         }
+        // Browsers keep the session's cookie only with encryption.
+        std.sys.Env.Test.set("READER_URL", "http://news.example")
+        assert why().contains("READER_URL must start with https")
         std.sys.Env.Test.set("READER_URL", "https://News.example/")
         assert why().contains("READER_PROXY_SECRET")
         std.sys.Env.Test.set("READER_PROXY_SECRET", "short-secret")
@@ -110,6 +113,8 @@ test "a fixed user needs no secret but never listens to others" {
         std.sys.Env.Test.unset("READER_OIDC_CLIENT_ID")
         std.sys.Env.Test.unset("READER_OIDC_CLIENT_SECRET")
         std.sys.Env.Test.set("READER_DEV_USER", "dev")
+        assert why() == ""
+        std.sys.Env.Test.set("READER_URL", "http://localhost:8080")
         assert why() == ""
         std.sys.Env.Test.set("READER_LISTEN", "0.0.0.0:8080")
         assert why().contains("READER_DEV_USER")

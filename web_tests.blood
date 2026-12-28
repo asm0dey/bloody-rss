@@ -1,6 +1,5 @@
 namespace reader.web
 
-const SECRET: str = "0123456789abcdef0123456789abcdef"
 
 @derive(sql.Row, Copy)
 struct Count { n: i64 }
@@ -15,14 +14,22 @@ priv fn key() -> reader.secret.Key { reader.secret.key("000102030405060708090a0b
 
 priv fn site() -> reader.serve.Settings {
     reader.serve.Settings {
-        address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: SECRET, admin_group: "admins",
-        logout_url: "https://auth.example/logout", dev_user: "", static_dir: "static",
+        address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: "", admin_group: "",
+        logout_url: "https://auth.example/logout", dev_user: "", static_dir: "static", issuer: "https://auth.example", client_id: "reader", client_secret: "client-secret", open: true,
         work: reader.work.Settings { data: "", private_hosts: [], program: "", key: key() }
     }
 }
 
-/// The headers that the proxy adds for a signed-in user.
-priv fn signed(name: str, groups: str = "") -> str { "X-Reader-Proxy: $SECRET\r\nRemote-User: $name\r\nRemote-Name: $name Name\r\nRemote-Groups: $groups\r\n" }
+/// The cookie of somebody who just signed in.
+priv fn signed(name: str, groups: str = "") -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let who = reader.oidc.Identity { sub: "id-$name", name: name.clone(), display_name: "$name Name", email: "$name@example.com", verified: true, groups: [groups.clone()] }
+    let s = site()
+    s.admins = ["group:admins"]
+    let .Ok(user) = reader.account.enter(who, s, reader.work.now())? else { return "" }
+    carrying(reader.account.open_session(user, reader.work.now())?)
+}
+
+priv fn carrying(token: str) -> str { "Cookie: __Host-reader=$token\r\n" }
 
 priv fn body(r: http.Response) -> str {
     match r.body {
@@ -31,36 +38,174 @@ priv fn body(r: http.Response) -> str {
     }
 }
 
-test "only the proxy can sign someone in" {
+/// The provider, and the ID token and person that it gives.
+layer SignIn(token: str, person: str): reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        let page = match args[args.len() - 1] {
+            "https://auth.example/.well-known/openid-configuration" => "{\"issuer\":\"https://auth.example\",\"authorization_endpoint\":\"https://auth.example/authorize\",\"token_endpoint\":\"https://auth.example/token\",\"userinfo_endpoint\":\"https://auth.example/me\"}"
+            "https://auth.example/token" => token.clone()
+            _ => person.clone()
+        }
+        if page.is_empty() { return .Failed { code: 7, stderr: "curl: (7) no" } }
+        .Done { stdout: std.bytes.of_str(page), stderr: "HTTP/1.1 200 OK\r\n\r\n" }
+    }
+}
+
+const EVE: str = "{\"sub\":\"id-eve\",\"preferred_username\":\"eve\",\"email\":\"eve@example.com\",\"email_verified\":true}"
+
+priv fn token_for(nonce: str) -> str {
+    let claims = "{\"iss\":\"https://auth.example\",\"aud\":\"reader\",\"sub\":\"id-eve\",\"exp\":4000000000,\"nonce\":\"$nonce\"}"
+    "{\"access_token\":\"a\",\"id_token\":\"e30.${std.enc.base64_str(std.bytes.of_str(claims), .UrlNoPad)}.c2ln\"}"
+}
+
+priv fn part(url: str, name: str) -> str { http.Form.get_cloned(http.Form.parse(url.split("?")[1]), name) ?? "" }
+
+/// The value of a cookie that an answer sets, and its attributes.
+priv fn set(r: http.Response, name: str) -> str {
+    for line in r.headers.split("\r\n") { if line.lower().starts_with("set-cookie: ${name.lower()}=") { return line[name.len() + 13..].clone() } }
+    "none"
+}
+
+test "no header says who somebody is" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                    assert http.call(.Get, "/all", "Remote-User: sam\r\n").status == 403
-                    assert http.call(.Get, "/all", "Remote-User: sam\r\nX-Reader-Proxy: ${SECRET}x\r\n").status == 403
-                    assert http.call(.Get, "/all", "X-Reader-Proxy: $SECRET\r\n").status == 403
-                    assert http.call(.Get, "/all", "X-Reader-Proxy: $SECRET\r\nRemote-User: \r\n").status == 403
-                    assert http.call(.Get, "/nothing").status == 403
-                    assert http.call(.Get, "/static/reader.css").status == 403
-                    assert count("SELECT count(*) AS n FROM users")? == 0
-                    assert http.call(.Get, "/all", signed("sam")).status == 200
-                    assert http.call(.Get, "/all", signed("sam")).status == 200
-                    assert count("SELECT count(*) AS n FROM users")? == 1
-                    assert http.call(.Get, "/nothing", signed("sam")).status == 404
+                    set_up()?
+                    let lies = "Remote-User: ann\r\nRemote-Groups: admins\r\nRemote-Email: ann@example.com\r\nX-Reader-Proxy: \r\nX-Forwarded-User: ann\r\nAuthorization: Basic YW5uOnRyaWFs\r\n"
+                    for headers in ["", lies.clone(), carrying(""), carrying("x"), "Cookie: reader=1\r\n"] {
+                        let r = http.call(.Get, "/all", headers)
+                        assert r.status == 303 && r.header("Location") == .Some("/sign-in?back=%2Fall")
+                    }
+                    let bo = signed("bo")?
+                    assert http.call(.Get, "/settings/people", "$lies$bo").status == 404
+                    assert http.call(.Get, "/settings/people", signed("ann", "admins")?).status == 200
                 }
             }
         }
     }
 }
 
-test "admins are the members of one group" {
-    let s = site()
-    assert is_admin(s, "users, admins")
-    assert is_admin(s, "admins")
-    assert !is_admin(s, "notadmins,admins2")
-    assert !is_admin(s, "")
-    s.admin_group = ""
-    assert !is_admin(s, "")
+test "without a session every page leads to signing in, and nothing else is told" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
+                    set_up()?
+                    for path in ["/", "/settings", "/feeds.opml", "/nothing", "/settings/people"] {
+                        let r = http.call(.Get, path)
+                        assert r.status == 303 && (r.header("Location") ?? "").starts_with("/sign-in?back=%2F")
+                    }
+                    assert http.call(.Get, "/all?show=all&q=a%20b").header("Location") == .Some("/sign-in?back=%2Fall%3Fshow%3Dall%26q%3Da%2520b")
+                    let r = http.call(.Post, "/star", ORIGIN, "id=1&value=1")
+                    assert r.status == 401 && body(r).contains("href=\"/sign-in\">Sign in")
+                    assert http.call(.Post, "/nothing", ORIGIN).status == 401
+                    // The script loads the whole page anew then.
+                    assert http.call(.Get, "/all", "X-Pane: list\r\n").status == 401
+                    assert http.call(.Post, "/star", "X-Pane: none\r\n$ORIGIN", "id=1&value=1").status == 401
+                    // These are the same for everybody.
+                    assert http.call(.Get, "/static/reader.css").status == 200
+                    assert http.call(.Get, "/healthz").status != 303
+                    let ann = signed("ann")?
+                    assert http.call(.Get, "/nothing", ann).status == 404
+                }
+            }
+        }
+    }
+}
+
+test "signing in and out" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                reader.store.apply_rules("one")?
+                let begun = provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(site(), "v1") } {
+                    std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
+                    http.call(.Get, "/sign-in?back=%2Fall%3Fshow%3Dall")
+                }
+                let to = begun.header("Location") ?? ""
+                assert begun.status == 303 && to.starts_with("https://auth.example/authorize?") && begun.header("Cache-Control") == .Some("no-store")
+                let half = set(begun, "__Host-reader-sign-in")
+                for a in ["Max-Age=600", "Secure", "HttpOnly", "SameSite=Lax", "Path=/"] { assert half.contains(a) }
+                let back = "/signed-in?code=c&state=${part(to, "state")}"
+                let brings = "Cookie: other=1; __Host-reader-sign-in=${half.split(";")[0]}\r\n"
+                provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn(token_for(part(to, "nonce")), EVE), Web(site(), "v1") } {
+                    std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
+                    let done = http.call(.Get, back, brings)
+                    assert done.status == 303 && done.header("Location") == .Some("/all?show=all") && done.header("Cache-Control") == .Some("no-store")
+                    let session = set(done, "__Host-reader")
+                    for a in ["Max-Age=604800", "Secure", "HttpOnly", "SameSite=Lax", "Path=/"] { assert session.contains(a) }
+                    assert set(done, "__Host-reader-sign-in").contains("Max-Age=0")
+                    let eve = carrying(session.split(";")[0])
+                    assert http.call(.Get, "/all", eve).status == 200
+                    // The browser's back button brings the same address again, now without the first cookie.
+                    assert http.call(.Get, back, eve).header("Location") == .Some("/all")
+                    let late = http.call(.Get, back)
+                    assert late.status == 400 && body(late).contains("href=\"/sign-in\">Sign in")
+                    assert http.call(.Get, "/sign-in?back=/settings", eve).header("Location") == .Some("/settings")
+                    // Another site cannot sign anybody out.
+                    assert http.call(.Post, "/sign-out", "${eve}Origin: https://evil.example\r\n").status == 403
+                    assert http.call(.Get, "/all", eve).status == 200
+                    let out = http.call(.Post, "/sign-out", "$eve$ORIGIN")
+                    assert out.status == 303 && out.header("Location") == .Some("/signed-out") && set(out, "__Host-reader").contains("Max-Age=0")
+                    assert http.call(.Get, "/all", eve).status == 303
+                    let bye = body(http.call(.Get, "/signed-out"))
+                    assert bye.contains("You are signed out.") && bye.contains("content=\"0; url=https://auth.example/logout\"") && bye.contains("href=\"/sign-in\"")
+                }
+                let s = site()
+                s.logout_url = ""
+                provide { reader.import.Desk.Closed, Parser, Web(s, "v1") } { assert !body(http.call(.Get, "/signed-out")).contains("http-equiv=\"refresh\"") }
+            }
+        }
+    }
+}
+
+test "a sign-in that ends without an account says why" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                reader.store.apply_rules("one")?
+                let s = site()
+                s.open = false
+                let begun = provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(s, "v1") } {
+                    std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
+                    http.call(.Get, "/sign-in")
+                }
+                let to = begun.header("Location") ?? ""
+                let brings = "Cookie: __Host-reader-sign-in=${set(begun, "__Host-reader-sign-in").split(";")[0]}\r\n"
+                let back = "/signed-in?code=c&state=${part(to, "state")}"
+                provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn(token_for(part(to, "nonce")), EVE), Web(s, "v1") } {
+                    std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
+                    let r = http.call(.Get, back, brings)
+                    assert r.status == 403 && body(r).contains("Registration is closed. Ask the admin to add eve@example.com.") && body(r).contains("href=\"/sign-in\">Try again")
+                    assert set(r, "__Host-reader") == "none"
+                    assert count("SELECT count(*) AS n FROM users")? == 0
+                }
+                sql.exec_script("UPDATE provider SET read_at = 0")?
+                provide { reader.import.Desk.Closed, std.sys.Dns.Memory, SignIn("", ""), Web(s, "v1") } {
+                    // No address: the provider is down.
+                    let r = http.call(.Get, "/sign-in?back=/feed/3")
+                    assert r.status == 502 && body(r).contains("does not answer") && body(r).contains("href=\"/sign-in?back=%2Ffeed%2F3\">Try again")
+                }
+            }
+        }
+    }
+}
+
+test "the fixed user of a developer needs no session" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                let s = site()
+                s.dev_user = "dev"
+                provide { reader.import.Desk.Closed, Parser, Web(s, "v1") } {
+                    assert http.call(.Get, "/settings/people").status == 200
+                    assert !body(http.call(.Get, "/settings")).contains("Sign out")
+                    assert http.call(.Get, "/sign-in").header("Location") == .Some("/all")
+                }
+            }
+        }
+    }
 }
 
 test "every page has the safety headers" {
@@ -68,7 +213,7 @@ test "every page has the safety headers" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                    for r in [http.call(.Get, "/all", signed("sam")), http.call(.Get, "/nothing", signed("sam")), http.call(.Get, "/all")] {
+                    for r in [http.call(.Get, "/all", signed("sam")?), http.call(.Get, "/nothing", signed("sam")?), http.call(.Get, "/signed-out"), http.call(.Post, "/star")] {
                         assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'; script-src 'self';")
                         assert r.header("Referrer-Policy") == .Some("same-origin")
                         assert r.header("X-Content-Type-Options") == .Some("nosniff")
@@ -85,12 +230,12 @@ test "files of the site are served and nothing else" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                    let r = http.call(.Get, "/static/reader.css?v=1", signed("sam"))
+                    let r = http.call(.Get, "/static/reader.css?v=1", signed("sam")?)
                     assert r.status == 200
                     assert r.header("Cache-Control") == .Some("public, max-age=31536000, immutable")
-                    assert http.call(.Get, "/static/../store.blood", signed("sam")).status == 404
-                    assert http.call(.Get, "/static/%2e%2e/store.blood", signed("sam")).status == 404
-                    assert http.call(.Get, "/static/", signed("sam")).status == 404
+                    assert http.call(.Get, "/static/../store.blood", signed("sam")?).status == 404
+                    assert http.call(.Get, "/static/%2e%2e/store.blood", signed("sam")?).status == 404
+                    assert http.call(.Get, "/static/", signed("sam")?).status == 404
                 }
             }
         }
@@ -142,7 +287,7 @@ test "lists and articles have their own addresses" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     let home = http.call(.Get, "/", ann)
                     assert home.status == 303
                     assert home.header("Location") == .Some("/all")
@@ -168,7 +313,7 @@ test "broken addresses never harm the server" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     for path in ["/feed/abc", "/feed/99999999999999999999", "/feed/0", "/feed/-1", "/feed/%ff", "/folder/7", "/feed/1/article/x", "/all/article/99", "/feed/1/article/"] {
                         assert http.call(.Get, path, ann).status == 404
                     }
@@ -189,7 +334,7 @@ test "one user never sees the pages of another" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let bo = signed("bo")
+                    let bo = signed("bo")?
                     for path in ["/feed/1", "/folder/1", "/all/article/1", "/feed/2/article/1"] {
                         let r = http.call(.Get, path, bo)
                         assert r.status == 404
@@ -208,7 +353,7 @@ test "a pane comes alone when the script asks for it" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     for pane in ["feeds", "list", "more", "article"] {
                         let r = http.call(.Get, "/all/article/1", "${ann}X-Pane: $pane\r\n")
                         assert r.status == 200
@@ -230,11 +375,11 @@ test "a page of fifty articles is small" {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for i in 100i64..160 { entry(i, 1, "A title that is about as long as most titles are, number $i", "https://e.org/$i")? }
-                    let first = body(http.call(.Get, "/feed/1", signed("ann")))
+                    let first = body(http.call(.Get, "/feed/1", signed("ann")?))
                     assert first.len() < 100_000
                     assert first.contains("number 159") && first.contains("number 110") && !first.contains("number 109")
                     assert first.contains("href=\"/feed/1?after=1798099800.110\"")
-                    let second = body(http.call(.Get, "/feed/1?after=1798099800.110", signed("ann")))
+                    let second = body(http.call(.Get, "/feed/1?after=1798099800.110", signed("ann")?))
                     assert second.contains("number 109") && second.contains("First") && !second.contains("number 110")
                     assert !second.contains("after=")
                 }
@@ -273,24 +418,24 @@ test "only forms of this site change something" {
                     for a in additions() { all.push((a.0.clone(), a.1.clone())) }
                     for c in all {
                         for origin in ["", "Origin: null\r\n", "Origin: https://evil.example\r\n", "Origin: http://news.example\r\n", "Origin: https://news.example.evil.example\r\n", "Origin: \r\n"] {
-                            assert http.call(.Post, c.0, "${signed("ann")}$origin", c.1).status == 403
+                            assert http.call(.Post, c.0, "${signed("ann")?}$origin", c.1).status == 403
                         }
-                        assert http.call(.Post, c.0, ORIGIN, c.1).status == 403
+                        assert http.call(.Post, c.0, ORIGIN, c.1).status == 401
                         // GET /add is a page.
-                        if c.0 != "/add" { assert http.call(.Get, c.0, "${signed("ann")}$ORIGIN").status == 405 }
+                        if c.0 != "/add" { assert http.call(.Get, c.0, "${signed("ann")?}$ORIGIN").status == 405 }
                         assert state()? == before
                     }
                     for c in changes() {
-                        let r = http.call(.Post, c.0, "${signed("ann")}$ORIGIN", "${c.1}&back=/feed/1?show=all")
+                        let r = http.call(.Post, c.0, "${signed("ann")?}$ORIGIN", "${c.1}&back=/feed/1?show=all")
                         assert r.status == 303
                         assert r.header("Location") == .Some("/feed/1?show=all")
-                        let again = http.call(.Post, c.0, "${signed("ann")}${ORIGIN}X-Pane: feeds\r\n", c.1).status
+                        let again = http.call(.Post, c.0, "${signed("ann")?}${ORIGIN}X-Pane: feeds\r\n", c.1).status
                         assert again == if c.0 == "/folder/new" { 409 } else { 204 }
                     }
                     // The second /folder/new finds the name taken.
                     assert state()? == 1_001_200_000_101
                     for a in additions() {
-                        let r = http.call(.Post, a.0, "${signed("ann")}$ORIGIN", a.1)
+                        let r = http.call(.Post, a.0, "${signed("ann")?}$ORIGIN", a.1)
                         assert r.status == 303
                         assert r.header("Location") == .Some(a.2.clone())
                     }
@@ -307,7 +452,7 @@ test "a change only leads back to this site" {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
                     for back in ["", "//evil.example", "https://evil.example", "/%5Cevil.example", "%5C%5Cevil.example", "javascript:alert(1)", "all", "/%09/evil.example", "/a%0D%0ASet-Cookie: a=b", "%ff"] {
-                        let r = http.call(.Post, "/read", "${signed("ann")}$ORIGIN", "id=1&value=1&back=$back")
+                        let r = http.call(.Post, "/read", "${signed("ann")?}$ORIGIN", "id=1&value=1&back=$back")
                         assert r.status == 303
                         assert r.header("Location") == .Some("/all")
                     }
@@ -326,11 +471,11 @@ test "broken forms change nothing" {
                     let before = state()?
                     for c in [("/read", ""), ("/read", "id=1"), ("/read", "value=1"), ("/read", "id=1&value=2"), ("/read", "id=x&value=1"), ("/read", "id=1&id=x&value=1"), ("/star", "id=1"), ("/star", "value=1"), ("/star", "id=%ff&value=1"),
                         ("/read-all", "place=all"), ("/read-all", "upto=9"), ("/read-all", "place=feed/x&upto=9"), ("/read-all", "place=feed&upto=9"), ("/read-all", "place=nothing/1&upto=9"), ("/read-all", "place=all&upto=x"), ("/refresh", "feed=x"), ("/feed/x/rename", "name=a"), ("/feed/1/move", "folder=x"), ("/feed/1/move", ""), ("/feed/1/rename", ""), ("/folder/new", "name=+"), ("/folder/1/rename", ""), ("/folder/x/delete", ""), ("/add", ""), ("/add", "address=+"), ("/subscribe", ""), ("/subscribe", "folder=1"), ("/subscribe", "url=file:///etc/passwd"), ("/subscribe", "url=https://e.org/9&url=x"), ("/subscribe", "url=https://e.org/9&folder=x"), ("/subscribe", "url=https://e.org/9&folder=new&new_folder=+")] {
-                        assert http.call(.Post, c.0, "${signed("ann")}$ORIGIN", c.1).status == 400
+                        assert http.call(.Post, c.0, "${signed("ann")?}$ORIGIN", c.1).status == 400
                     }
                     assert state()? == before
-                    assert http.call(.Get, "/all", signed("ann")).status == 200
-                    assert body(http.call(.Get, "/all/article/99", signed("ann"))).contains("This article is gone. Reader deletes old articles that you have read.")
+                    assert http.call(.Get, "/all", signed("ann")?).status == 200
+                    assert body(http.call(.Get, "/all/article/99", signed("ann")?)).contains("This article is gone. Reader deletes old articles that you have read.")
                 }
             }
         }
@@ -343,17 +488,17 @@ test "a page has the buttons for its place" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let html = body(http.call(.Get, "/folder/1/article/1", signed("ann")))
+                    let html = body(http.call(.Get, "/folder/1/article/1", signed("ann")?))
                     assert html.contains("name=\"place\" value=\"folder/1\"") && html.contains("name=\"upto\" value=\"2\"")
                     assert html.contains("name=\"back\" value=\"/folder/1/article/1\"")
                     assert html.contains("Mark as read") && html.contains("Add star") && html.contains("Refresh feeds")
-                    let _ = http.call(.Post, "/read", "${signed("ann")}$ORIGIN", "id=1&value=1")
-                    let _ = http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=1&value=1")
-                    let after = body(http.call(.Get, "/all/article/1", signed("ann")))
+                    let _ = http.call(.Post, "/read", "${signed("ann")?}$ORIGIN", "id=1&value=1")
+                    let _ = http.call(.Post, "/star", "${signed("ann")?}$ORIGIN", "id=1&value=1")
+                    let after = body(http.call(.Get, "/all/article/1", signed("ann")?))
                     assert after.contains("Keep unread") && after.contains("Remove star")
                     // Without a subscription there is no read mark to keep.
                     sql.exec_script("DELETE FROM subscriptions WHERE user_id = 1 AND feed_id = 1")?
-                    assert !body(http.call(.Get, "/all/article/1", signed("ann"))).contains("Keep unread")
+                    assert !body(http.call(.Get, "/all/article/1", signed("ann")?)).contains("Keep unread")
                 }
             }
         }
@@ -369,11 +514,12 @@ test "a locked database is only a short trouble" {
             provide { sql.sqlite.Open("$folder/t.db", sql.sqlite.OpenOptions { trusted: true }) } {
                 let _ = sql.migrate(reader.store.migrations())?
                 set_up()?
+                let form = "${signed("ann")?}$ORIGIN"
                 let status = sql.tx_write { mut tx: sql.Tx =>
                     let _ = tx.exec(sql"DELETE FROM starred")?
                     provide { sql.sqlite.Open("$folder/t.db", sql.sqlite.OpenOptions { trusted: true, busy_ms: 50 }) } {
                         provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                            let r = http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=1&value=1")
+                            let r = http.call(.Post, "/star", form, "id=1&value=1")
                             assert body(r).contains("Reader is busy. Try again in a moment.")
                             r.status
                         }
@@ -381,7 +527,7 @@ test "a locked database is only a short trouble" {
                 }?
                 assert status == 503
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                    assert http.call(.Post, "/star", "${signed("ann")}$ORIGIN", "id=1&value=1").status == 303
+                    assert http.call(.Post, "/star", "${signed("ann")?}$ORIGIN", "id=1&value=1").status == 303
                 }
             }
         }
@@ -396,11 +542,11 @@ test "search" {
                     set_up()?
                     for i in 100i64..160 { entry(i, 1, "Box $i", "https://e.org/$i")? }
                     while reader.search.catch_up()? > 0 {}
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     let r = body(http.call(.Get, "/all?q=sec", ann))
                     assert r.contains("1 article in all items") && r.contains("<mark>Sec</mark>ond") && !r.contains("First")
                     assert body(http.call(.Get, "/folder/1?q=sec", ann)).contains("No articles in Life match")
-                    assert body(http.call(.Get, "/all?q=first", signed("bo"))).contains("No articles in all items match")
+                    assert body(http.call(.Get, "/all?q=first", signed("bo")?)).contains("No articles in all items match")
                     let boxes = body(http.call(.Get, "/feed/1?q=box", ann))
                     assert boxes.contains("60 articles in One") && boxes.contains("href=\"/feed/1?q=box&amp;after=1798099800.110\"")
                     let more = body(http.call(.Get, "/feed/1?q=box&after=1798099800.110", ann))
@@ -422,13 +568,13 @@ test "adding a feed" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     let form = "$ann$ORIGIN"
                     assert body(http.call(.Get, "/add", ann)).contains("Website or feed address")
                     assert http.call(.Post, "/add", form, "address=%3Cb%3E.example").header("Location") == .Some("/add/1")
                     let wait = body(http.call(.Get, "/add/1", ann))
                     assert wait.contains("http-equiv=\"refresh\"") && wait.contains("Looking for feeds") && wait.contains("value=\"&lt;b&gt;.example\"")
-                    assert http.call(.Get, "/add/1", signed("bo")).status == 404
+                    assert http.call(.Get, "/add/1", signed("bo")?).status == 404
                     assert http.call(.Get, "/add/x", ann).status == 404
                     sql.exec_script("UPDATE lookups SET created = created - 300")?
                     let late = body(http.call(.Get, "/add/1", ann))
@@ -445,7 +591,7 @@ test "adding a feed" {
                     let _ = http.call(.Post, "/subscribe", form, "url=https://x.example/a&folder=new&new_folder=Birds")
                     assert count("SELECT count(*) AS n FROM subscriptions s JOIN folders d ON d.id = s.folder_id WHERE d.name = 'Birds'")? == 1
                     // The folder of someone else.
-                    assert http.call(.Post, "/subscribe", "${signed("bo")}$ORIGIN", "url=https://x.example/a&folder=1").status == 303
+                    assert http.call(.Post, "/subscribe", "${signed("bo")?}$ORIGIN", "url=https://x.example/a&folder=1").status == 303
                     assert count("SELECT count(*) AS n FROM subscriptions WHERE user_id = 2 AND folder_id IS NOT NULL")? == 0
                 }
             }
@@ -459,14 +605,14 @@ test "folder names are unique" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let form = "${signed("ann")}$ORIGIN"
+                    let form = "${signed("ann")?}$ORIGIN"
                     let r = http.call(.Post, "/folder/new", form, "name=Life")
                     assert r.status == 409 && body(r).contains("You already have a folder with this name.")
                     assert http.call(.Post, "/folder/new", form, "name=Two&back=/settings/feeds").header("Location") == .Some("/settings/feeds")
                     assert http.call(.Post, "/folder/2/rename", form, "name=Life").status == 409
-                    let page = body(http.call(.Get, "/settings/feeds", signed("ann")))
+                    let page = body(http.call(.Get, "/settings/feeds", signed("ann")?))
                     assert page.contains("Feeds and folders") && page.contains("One") && page.contains("Two")
-                    assert !body(http.call(.Get, "/settings/feeds", signed("bo"))).contains("Life")
+                    assert !body(http.call(.Get, "/settings/feeds", signed("bo")?)).contains("Life")
                 }
             }
         }
@@ -479,11 +625,11 @@ test "settings" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     let form = "$ann$ORIGIN"
                     let page = body(http.call(.Get, "/settings", ann))
                     assert page.contains("data-theme=\"system\"") && page.contains("Article order") && page.contains("Shift + A")
-                    assert page.contains("href=\"https://auth.example/logout\">Sign out")
+                    assert page.contains("action=\"/sign-out\"") && page.contains(">Sign out</button>")
                     assert !page.contains("/settings/people")
                     assert body(http.call(.Get, "/all", ann)).contains("href=\"/settings\"")
                     let newest = body(http.call(.Get, "/all?show=all", ann))
@@ -503,7 +649,7 @@ test "settings" {
                     assert body(http.call(.Get, "/settings", ann)).contains("data-theme=\"dark\"")
                     assert http.call(.Post, "/settings", form, "theme=light&order=newest").status == 303
                     assert body(http.call(.Get, "/settings", ann)).contains("aria-checked=\"false\"")
-                    assert body(http.call(.Get, "/settings", signed("bo"))).contains("data-theme=\"system\"")
+                    assert body(http.call(.Get, "/settings", signed("bo")?)).contains("data-theme=\"system\"")
                 }
             }
         }
@@ -522,8 +668,8 @@ test "only admins see and remove people" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
-                    let bo = signed("bo", "admins")
+                    let ann = signed("ann")?
+                    let bo = signed("bo", "admins")?
                     for path in ["/settings/people", "/settings/people?remove=2"] { assert http.call(.Get, path, ann).status == 404 }
                     assert http.call(.Post, "/people/2/remove", "$ann$ORIGIN").status == 404
                     let page = body(http.call(.Get, "/settings/people", bo))
@@ -553,12 +699,12 @@ test "a mark that cannot be kept is not answered as kept" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let headers = "${signed("ann")}$ORIGIN"
+                    let headers = "${signed("ann")?}$ORIGIN"
                     assert http.call(.Post, "/star", headers, "id=1&value=1").status == 303
                     assert http.call(.Post, "/star", headers, "id=1&value=1").status == 303
                     assert http.call(.Post, "/feed/1/unsubscribe", headers, "").status == 303
                     // Another tab still shows the article.
-                    assert body(http.call(.Get, "/all/article/1", signed("ann"))).contains("Remove star and article")
+                    assert body(http.call(.Get, "/all/article/1", signed("ann")?)).contains("Remove star and article")
                     assert http.call(.Post, "/read", headers, "id=1&value=0").status == 404
                     assert http.call(.Post, "/read", headers, "id=1&value=1").status == 303
                     assert http.call(.Post, "/star", headers, "id=1&value=0").status == 303
@@ -578,8 +724,8 @@ test "app passwords in the settings" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
-                    let bo = signed("bo")
+                    let ann = signed("ann")?
+                    let bo = signed("bo")?
                     let empty = body(http.call(.Get, "/settings", ann))
                     assert empty.contains("<h1>Reading and apps</h1>") && empty.contains("App passwords") && empty.contains("https://news.example") && empty.contains("<dd>ann</dd>")
                     assert http.call(.Post, "/settings/apps", ann, "name=Phone").status == 403
@@ -618,36 +764,36 @@ test "the whole article, for those who want it" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                    let _ = http.call(.Get, "/all", signed("ann"))
-                    let _ = http.call(.Get, "/all", signed("bob"))
+                    let _ = http.call(.Get, "/all", signed("ann")?)
+                    let _ = http.call(.Get, "/all", signed("bob")?)
                     sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'u'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 1), (2, 1);
                         INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(5, 1, 'k', 'https://e.org/a', 'T', '', 0, '', '', '', 1, '', 0, 0, 0), (6, 1, 'l', '', 'T', '', 0, '', '', '', 1, '', 0, 0, 0);
                         INSERT INTO entry_body(entry_id, html, text) VALUES(5, 'own words', 'own'), (6, 'own words', 'own')")?
                     let at = "/feed/1/article/5"
-                    let ours = "${signed("ann")}Origin: https://news.example\r\n"
-                    assert body(http.call(.Get, at, signed("ann"))).contains(">Full article</button>")
+                    let ours = "${signed("ann")?}Origin: https://news.example\r\n"
+                    assert body(http.call(.Get, at, signed("ann")?)).contains(">Full article</button>")
                     // Without a link there is no page to get.
-                    assert !body(http.call(.Get, "/feed/1/article/6", signed("ann"))).contains("Full article")
+                    assert !body(http.call(.Get, "/feed/1/article/6", signed("ann")?)).contains("Full article")
                     let asked = http.call(.Post, "/full", ours, "id=5&back=$at%3Ftext%3Dfull")
                     assert asked.status == 303 && asked.header("Location") == .Some("$at?text=full")
                     assert http.call(.Post, "/full", ours, "id=7").status == 404
-                    let waiting = body(http.call(.Get, "$at?text=full", signed("ann")))
+                    let waiting = body(http.call(.Get, "$at?text=full", signed("ann")?))
                     assert waiting.contains("Getting the full article") && waiting.contains("own words") && waiting.contains("http-equiv=\"refresh\"")
                     sql.exec_script("UPDATE entry_full SET state = 'done', why = 'The site refuses access (403).'")?
-                    let failed = body(http.call(.Get, "$at?text=full", signed("ann")))
+                    let failed = body(http.call(.Get, "$at?text=full", signed("ann")?))
                     assert failed.contains("The site refuses access (403).") && failed.contains("own words") && failed.contains("Try again") && !failed.contains("http-equiv=\"refresh\"")
                     // Nobody asked here, so there is nothing to report.
-                    assert !body(http.call(.Get, at, signed("ann"))).contains("refuses access")
+                    assert !body(http.call(.Get, at, signed("ann")?)).contains("refuses access")
                     sql.exec_script("UPDATE entry_full SET why = '', html = 'all the words', minutes = 7")?
-                    let full = body(http.call(.Get, "$at?text=full", signed("ann")))
+                    let full = body(http.call(.Get, "$at?text=full", signed("ann")?))
                     assert full.contains("all the words") && !full.contains("own words") && full.contains("7 min read") && full.contains("Feed\u{2019}s own text")
-                    assert body(http.call(.Get, at, signed("ann"))).contains("own words")
+                    assert body(http.call(.Get, at, signed("ann")?)).contains("own words")
                     assert http.call(.Post, "/feed/1/full", ours, "value=1&back=/settings/feeds").status == 303
-                    assert body(http.call(.Get, "/settings/feeds", signed("ann"))).contains("aria-checked=\"true\"")
-                    assert body(http.call(.Get, at, signed("ann"))).contains("all the words")
-                    assert body(http.call(.Get, "$at?text=feed", signed("ann"))).contains("own words")
-                    assert body(http.call(.Get, at, signed("bob"))).contains("own words")
-                    assert body(http.call(.Get, "/settings/feeds", signed("bob"))).contains("aria-checked=\"false\"")
+                    assert body(http.call(.Get, "/settings/feeds", signed("ann")?)).contains("aria-checked=\"true\"")
+                    assert body(http.call(.Get, at, signed("ann")?)).contains("all the words")
+                    assert body(http.call(.Get, "$at?text=feed", signed("ann")?)).contains("own words")
+                    assert body(http.call(.Get, at, signed("bob")?)).contains("own words")
+                    assert body(http.call(.Get, "/settings/feeds", signed("bob")?)).contains("aria-checked=\"false\"")
                     // Phones get the same.
                     assert reader.library.contents(1, [5])?[0].html == "all the words"
                     assert reader.library.contents(2, [5])?[0].html == "own words"
@@ -679,16 +825,16 @@ test "importing from Miniflux" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                    let ann = signed("ann", "admins")
+                    let ann = signed("ann", "admins")?
                     let form = "$ann$ORIGIN"
                     let start = body(http.call(.Get, "/settings/import", ann))
                     assert start.contains("Miniflux address") && start.contains("Check Miniflux") && start.contains("Upload OPML file") && start.contains("href=\"/settings/import\" aria-current")
                     assert !start.contains("data-again")
                     // Others see the files only.
-                    let bo = body(http.call(.Get, "/settings/import", signed("bo")))
+                    let bo = body(http.call(.Get, "/settings/import", signed("bo")?))
                     assert bo.contains("Upload OPML file") && !bo.contains("Miniflux")
                     for path in ["/import/check", "/import/start", "/import/stop"] {
-                        assert http.call(.Post, path, "${signed("bo")}$ORIGIN", "address=a.test&key=k&id=1").status == 404
+                        assert http.call(.Post, path, "${signed("bo")?}$ORIGIN", "address=a.test&key=k&id=1").status == 404
                         assert http.call(.Post, path, ann, "address=a.test&key=k&id=1").status == 403
                     }
                     for bad in ["", "address=a.test", "key=k", "address=+&key=k"] { assert http.call(.Post, "/import/check", form, bad).status == 400 }
@@ -702,7 +848,7 @@ test "importing from Miniflux" {
                     assert checking.contains("http-equiv=\"refresh\"")
                     assert !checking.contains("s3cret")
                     // Another admin.
-                    let eve = signed("eve", "admins")
+                    let eve = signed("eve", "admins")?
                     let other = body(http.call(.Get, "/settings/import", eve))
                     assert other.contains("Another admin is importing") && !other.contains("Check Miniflux") && !other.contains("flux.test")
                     let _ = http.call(.Post, "/import/check", "$eve$ORIGIN", "address=b.test&key=k")
@@ -742,7 +888,7 @@ test "feeds as a file" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                    let bo = signed("bo")
+                    let bo = signed("bo")?
                     let form = "$bo$ORIGIN$FORM"
                     let file = "<opml><body><outline text=\"News\"><outline text=\"A &amp; B\" xmlUrl=\"https://a.test/\"/></outline><outline text=\"C\" xmlUrl=\"https://c.test/\"/><outline text=\"Bad &lt;one&gt;\" xmlUrl=\"javascript:1\"/></body></opml>"
                     assert http.call(.Post, "/import/opml", "$bo$FORM", form_with(file)).status == 403
@@ -759,7 +905,7 @@ test "feeds as a file" {
                     let mine = http.call(.Get, "/feeds.opml", bo)
                     assert mine.status == 200 && (mine.header("Content-Disposition") ?? "").contains("attachment") && (mine.header("Content-Type") ?? "").contains("opml")
                     assert body(mine).contains("A &amp; B") && body(mine).contains("https://c.test/")
-                    assert !body(http.call(.Get, "/feeds.opml", signed("ann"))).contains("xmlUrl")
+                    assert !body(http.call(.Get, "/feeds.opml", signed("ann")?)).contains("xmlUrl")
                 }
             }
         }
@@ -794,7 +940,7 @@ test "adding a feed with a password" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     let form = "$ann$ORIGIN"
                     let _ = http.call(.Post, "/add", form, "address=moved.test")
                     asks(1, CLUB)?
@@ -840,9 +986,9 @@ test "forged forms get no login" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let form = "${signed("ann")}$ORIGIN"
-                    let bo = "${signed("bo")}$ORIGIN"
-                    let _ = http.call(.Get, "/all", signed("bo"))
+                    let form = "${signed("ann")?}$ORIGIN"
+                    let bo = "${signed("bo")?}$ORIGIN"
+                    let _ = http.call(.Get, "/all", signed("bo")?)
                     let _ = http.call(.Post, "/add", form, "address=$CLUB&user=sam&password=pw")
                     finds(1, PRIVATE)?
                     // The lookup of somebody else, and addresses that it did not find or that are not private.
@@ -859,7 +1005,7 @@ test "forged forms get no login" {
                         assert http.call(.Post, "/feed/${c.1}/password", c.0, "user=eve&password=x").status == 404
                     }
                     for path in ["/feed/$own/password", "/add", "/subscribe"] {
-                        assert http.call(.Post, path, signed("ann"), "address=$CLUB&user=eve&password=x&url=$CLUB&lookup=2").status == 403
+                        assert http.call(.Post, path, signed("ann")?, "address=$CLUB&user=eve&password=x&url=$CLUB&lookup=2").status == 403
                     }
                     assert opened("SELECT login FROM feeds WHERE id = $own", 1)? == "sam pw"
                     assert count("SELECT count(*) AS n FROM feeds WHERE login <> ''")? == 1
@@ -882,7 +1028,7 @@ test "a login inside an address never stays there" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let form = "${signed("ann")}$ORIGIN"
+                    let form = "${signed("ann")?}$ORIGIN"
                     for typed in ["https://sam:p%2540ss@club.test/feed", "sam:p%2540ss@club.test/feed", "https://sam:p@ss@club.test/feed"] {
                         assert http.call(.Post, "/add", form, "address=$typed").status == 303
                         assert opened("SELECT login FROM lookups WHERE address = '$CLUB' ORDER BY id DESC LIMIT 1", 1)? == "sam p@ss"
@@ -908,7 +1054,7 @@ test "the password of a feed in the settings" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     assert !body(http.call(.Get, "/settings/feeds", ann)).contains("Private to you")
                     let login = reader.secret.seal_login(key(), 1, "https://club.test:443", reader.secret.Login { user: "sam", password: "geheim" })?
                     let feed = reader.library.subscribe(1, CLUB, .None, 100, "Club", login)?
@@ -937,7 +1083,7 @@ test "connecting Karakeep" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let ann = signed("ann")
+                    let ann = signed("ann")?
                     let form = "$ann$ORIGIN"
                     let off = body(http.call(.Get, "/settings", ann))
                     assert off.contains("Saves the link of an article to your own Karakeep.") && off.contains("Address of your Karakeep") && off.contains(">Connect</button>")
@@ -961,8 +1107,8 @@ test "connecting Karakeep" {
                     sql.exec_script("UPDATE karakeep SET state = 'done'")?
                     let on = body(http.call(.Get, "/settings", ann))
                     assert on.contains("Connected") && on.contains("https://keep.test") && on.contains("Disconnect") && !on.contains("Address of your Karakeep") && !on.contains("s3cret")
-                    assert !body(http.call(.Get, "/settings", signed("bo"))).contains("keep.test")
-                    let _ = http.call(.Post, "/settings/karakeep/remove", "${signed("bo")}$ORIGIN", "")
+                    assert !body(http.call(.Get, "/settings", signed("bo")?)).contains("keep.test")
+                    let _ = http.call(.Post, "/settings/karakeep/remove", "${signed("bo")?}$ORIGIN", "")
                     assert count("SELECT count(*) AS n FROM karakeep")? == 1
                     assert http.call(.Post, "/settings/karakeep/remove", form, "").header("Location") == .Some("/settings#karakeep")
                     assert count("SELECT count(*) AS n FROM karakeep")? == 0
@@ -978,21 +1124,21 @@ test "saving an article" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let form = "${signed("ann")}$ORIGIN"
+                    let form = "${signed("ann")?}$ORIGIN"
                     assert http.call(.Post, "/save", form, "id=1").status == 404
-                    assert !body(http.call(.Get, "/all/article/1", signed("ann"))).contains("Save to Karakeep")
+                    assert !body(http.call(.Get, "/all/article/1", signed("ann")?)).contains("Save to Karakeep")
                     sql.exec_script("INSERT INTO karakeep(user_id, address, key, state) VALUES(1, 'https://keep.test', 'SEALED', 'done'), (2, 'https://keep.test', 'SEALED', 'done'); UPDATE entries SET link = 'https://e.org/a' WHERE id = 1")?
-                    assert body(http.call(.Get, "/all/article/1", signed("ann"))).contains("Save to Karakeep")
-                    assert http.call(.Post, "/save", signed("ann"), "id=1").status == 403
+                    assert body(http.call(.Get, "/all/article/1", signed("ann")?)).contains("Save to Karakeep")
+                    assert http.call(.Post, "/save", signed("ann")?, "id=1").status == 403
                     assert http.call(.Post, "/save", form, "id=x").status == 400
-                    let _ = http.call(.Get, "/all", signed("bo"))
-                    assert http.call(.Post, "/save", "${signed("bo")}$ORIGIN", "id=1").status == 404
+                    let _ = http.call(.Get, "/all", signed("bo")?)
+                    assert http.call(.Post, "/save", "${signed("bo")?}$ORIGIN", "id=1").status == 404
                     assert count("SELECT count(*) AS n FROM saved")? == 0
                     let r = http.call(.Post, "/save", form, "id=1&back=/all/article/1")
                     assert r.status == 303 && r.header("Location") == .Some("/all/article/1")
                     assert http.call(.Post, "/save", "${form}X-Pane: none\r\n", "id=1").status == 204
                     assert count("SELECT count(*) AS n FROM saved WHERE user_id = 1 AND entry_id = 1")? == 1
-                    assert body(http.call(.Get, "/settings", signed("ann"))).contains("<kbd>b</kbd></dt><dd>Save to Karakeep</dd>")
+                    assert body(http.call(.Get, "/settings", signed("ann")?)).contains("<kbd>b</kbd></dt><dd>Save to Karakeep</dd>")
                 }
             }
         }
@@ -1005,14 +1151,14 @@ test "two feeds with a password at one address" {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    let form = "${signed("ann")}$ORIGIN"
+                    let form = "${signed("ann")?}$ORIGIN"
                     let _ = http.call(.Post, "/add", form, "address=https://club.test/&user=sam&password=pw")
                     finds(1, "[{\"url\":\"https://club.test/feed\",\"title\":\"Club\",\"articles\":20,\"private\":true},{\"url\":\"https://club.test/two\",\"title\":\"Two\",\"articles\":1,\"private\":true}]")?
                     assert http.call(.Post, "/subscribe", form, "lookup=1&url=https://club.test/feed&folder=").status == 303
                     let to = http.call(.Post, "/subscribe", form, "lookup=1&url=https://club.test/two&folder=").header("Location") ?? ""
-                    let page = body(http.call(.Get, to, signed("ann")))
+                    let page = body(http.call(.Get, to, signed("ann")?))
                     assert page.contains("Sign in to feed") && page.contains("name=\"address\" value=\"https://club.test/two\"")
-                    for odd in ["/add/1?for=9", "/add/1?for=x"] { assert body(http.call(.Get, odd, signed("ann"))).contains("value=\"https://club.test/feed\"") }
+                    for odd in ["/add/1?for=9", "/add/1?for=x"] { assert body(http.call(.Get, odd, signed("ann")?)).contains("value=\"https://club.test/feed\"") }
                 }
             }
         }
@@ -1024,7 +1170,7 @@ test "a file of feeds with logins in their addresses" {
         provide { reader.search.Index.Live } {
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
-                    let form = "${signed("bo")}$ORIGIN$FORM"
+                    let form = "${signed("bo")?}$ORIGIN$FORM"
                     let file = "<opml><body><outline text=\"News\"><outline text=\"Our club\" xmlUrl=\"https://sam:hunt%402@club.test/feed\"/></outline><outline xmlUrl=\"https://c.test/\"/><outline xmlUrl=\"https://sa%3Am:hunt3@colon.test/f\"/><outline xmlUrl=\"https://sam:hunt4/x@odd.test:99999/f\"/></body></opml>"
                     for said in ["2 feeds added", "You already follow 2 feeds of this file."] {
                         let r = http.call(.Post, "/import/opml", form, form_with(file))

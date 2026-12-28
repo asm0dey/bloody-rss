@@ -8,6 +8,10 @@ const WORKER_LATE: i64 = 1_800
 const HEALTH: u32 = 1
 const STATIC: u32 = 2
 const HOME: u32 = 3
+const SIGN_IN: u32 = 4
+const SIGNED_IN: u32 = 5
+const SIGN_OUT: u32 = 6
+const SIGNED_OUT: u32 = 7
 const ALL: u32 = 10
 const FOLDER: u32 = 11
 const FEED: u32 = 12
@@ -49,6 +53,11 @@ const CONNECT: u32 = 53
 const DISCONNECT: u32 = 54
 const SAVE: u32 = 55
 
+/// Browsers take a cookie with `__Host-` only from this very host, and only over HTTPS.
+const SESSION: str = "__Host-reader"
+/// Between the two halves of signing in.
+const HALF: str = "__Host-reader-sign-in"
+
 const MAX_FILE: u64 = 1_048_576
 /// Larger ones get a sentence too, up to this size.
 const MAX_FORM: u64 = 10_485_760
@@ -60,11 +69,15 @@ priv enum Outcome { Done, Unclear, Taken, Gone }
 /// Seconds after which nobody waits for the answer of `reader find` any more.
 const LOOKUP_LATE: i64 = 120
 
-pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, reader.import.Desk, reader.child.Runner, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { sql.Db, reader.search.Index, reader.import.Desk, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/healthz", HEALTH)?
         b.add(.Get, "/static/*path", STATIC)?
         b.add(.Get, "/", HOME)?
+        b.add(.Get, "/sign-in", SIGN_IN)?
+        b.add(.Get, "/signed-in", SIGNED_IN)?
+        b.add(.Post, "/sign-out", SIGN_OUT)?
+        b.add(.Get, "/signed-out", SIGNED_OUT)?
         b.add(.Get, "/all", ALL)?
         b.add(.Get, "/folder/{id}", FOLDER)?
         b.add(.Get, "/feed/{id}", FEED)?
@@ -110,16 +123,14 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
 
     fn handle(mut req: http.Request) -> http.Response {
         if req.route_id == HEALTH { return health() }
-        if !from_proxy(req, settings) { return sentence(403, "This site only opens through its sign-in page.") }
-        let name = if settings.dev_user.is_empty() { req.header("Remote-User") ?? "" } else { settings.dev_user.clone() }
-        if name.trim().is_empty() { return sentence(403, "You are not signed in.") }
-        if http.unmatched_response(req) is .Some(answer) {
-            return if answer.status == 404 { sentence(404, "There is no page at this address.") } else { answer }
-        }
         if req.route_id == STATIC { return file(req, settings.static_dir) }
         try {
-            let admin = !settings.dev_user.is_empty() || is_admin(settings, req.header("Remote-Groups") ?? "")
-            let user = reader.account.visit(name, req.header("Remote-Name") ?? "", admin, reader.work.now())?
+            let user = visitor(req, settings)?
+            if req.route_id >= SIGN_IN && req.route_id <= SIGNED_OUT { return door(req, user is .Some(_), settings, version)?.with_header("Cache-Control", "no-store") }
+            let .Some(user) = user else { return stranger(req) }
+            if http.unmatched_response(req) is .Some(answer) {
+                return if answer.status == 404 { sentence(404, "There is no page at this address.") } else { answer }
+            }
             answer(req, user, settings, version)?
         } catch {
             std.os.Errno { .. } => {
@@ -131,6 +142,67 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
     }
 }
 
+/// Whom the session belongs to. No header of a proxy counts, because anybody who reaches this server could send it.
+priv fn visitor(req: http.Request, settings: reader.serve.Settings) -> Option<reader.account.User> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if !settings.dev_user.is_empty() { return .Some(reader.account.local_user(settings.dev_user, reader.work.now())?) }
+    reader.account.by_session(cookie(req, SESSION), reader.work.now())?
+}
+
+/// The answer without a session, the same for all addresses.
+priv fn stranger(req: http.Request) -> http.Response {
+    let reads = req.method() == .Get || req.method() == .Head
+    // The script loads the whole page anew then.
+    if !reads || req.header("X-Pane") is .Some(_) { return linked(401, "You are signed out. Sign in and try again.", "/sign-in", "Sign in") }
+    let path = std.text.from_utf8_lossy(req.path())
+    let query = std.text.from_utf8_lossy(req.query())
+    go(sign_in(if query.is_empty() { path } else { "$path?$query" }))
+}
+
+/// The address that signs in and comes back to `back`.
+priv fn sign_in(back: str) -> str {
+    let place = ""
+    std.enc.push_percent(mut place, reader.oidc.local(back), .Component)
+    "/sign-in?back=$place"
+}
+
+/// Signing in and out.
+priv fn door(req: http.Request, known: bool, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno } {
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    if req.route_id == SIGN_OUT {
+        if foreign(req, settings) { return not_ours() }
+        reader.account.end_session(cookie(req, SESSION))?
+        return keep(go("/signed-out"), SESSION, "", 0)
+    }
+    if req.route_id == SIGNED_OUT { return if known { go("/all") } else { page(200, reader.page.signed_out(version, settings.logout_url)) } }
+    if req.route_id == SIGN_IN {
+        let back = reader.oidc.local(http.Form.get_cloned(query, "back") ?? "")
+        if known { return go(back) }
+        return match reader.oidc.start(settings, back, reader.work.now()) {
+            .Ok(s) => keep(go(s.url), HALF, s.cookie, reader.oidc.PATIENCE)
+            .Err(why) => linked(502, why, sign_in(back), "Try again")
+        }
+    }
+    match reader.oidc.finish(settings, query, cookie(req, HALF), reader.work.now()) {
+        .Signed { who, back } => match reader.account.enter(who, settings, reader.work.now())? {
+            .Ok(user) => keep(keep(go(back), SESSION, reader.account.open_session(user, reader.work.now())?, reader.account.WEEK), HALF, "", 0)
+            .Err(why) => keep(linked(403, why, "/sign-in", "Try again"), HALF, "", 0)
+        }
+        // The back button brings this address again. It does not start anew by itself: without cookies that would never end.
+        .Again => if known { go("/all") } else { linked(400, "This sign-in is no longer valid.", "/sign-in", "Sign in") }
+        .Failed { why } => linked(502, why, "/sign-in", "Try again")
+    }
+}
+
+priv fn cookie(req: http.Request, name: str) -> str { http.Cookie.get(req.header("Cookie") ?? "", name) ?? "" }
+
+/// Sets a cookie, or deletes it with no seconds left.
+priv fn keep(move r: http.Response, name: str, value: str, seconds: i64) -> http.Response {
+    let .Some(line) = http.Cookie.format(name, value, http.CookieOptions { max_age: .Some(seconds.to_u64()) }) else { return r }
+    r.with_added_header("Set-Cookie", line)
+}
+
+priv fn linked(status: u16, text: str, to: str, link: str) -> http.Response { page(status, reader.page.message("system", "", text, to, link)) }
+
 priv fn answer(req: http.Request, user: reader.account.User, settings: reader.serve.Settings, version: str) -> http.Response needs { sql.Db, reader.search.Index, reader.import.Desk, reader.child.Runner, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     if req.route_id == HOME { return go("/all") }
     if req.route_id == APPS { return go("/settings") }
@@ -139,7 +211,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     // Other people do not learn that there is such a page.
     let only_admins = req.route_id == PEOPLE || req.route_id == REMOVE || req.route_id >= CHECK && req.route_id <= STOP
     if only_admins && !user.admin { return missing(user, version, "There is no page at this address.") }
-    let shell = reader.page.Shell { user: user.clone(), version: version.clone(), logout_url: settings.logout_url.clone() }
+    let shell = reader.page.Shell { user: user.clone(), version: version.clone(), sign_out: settings.dev_user.is_empty() }
     if req.route_id == IMPORT { return page(200, import_page(req, shell, "", .None)?) }
     if req.route_id == DOWNLOAD {
         return http.Response.text(200, reader.opml.write(reader.library.shelves(user.id)?)).with_header("Content-Type", "text/x-opml; charset=utf-8")
@@ -162,7 +234,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
                 }
                 reader.page.feeds_page(shell, shelves, reader.library.folders(user.id)?, names)
             }
-            PEOPLE => reader.page.people_page(shell, reader.account.people()?, number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "remove")))
+            PEOPLE => reader.page.people_page(shell, reader.account.people()?, number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "remove")), settings.open)
             _ => reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, "", reader.karakeep.of(user.id)?)
         })
     }
@@ -569,16 +641,6 @@ priv fn cursor(text: str) -> Option<reader.library.Cursor> {
 priv fn go(path: str) -> http.Response { http.Response.empty(303).with_header("Location", path) }
 
 priv fn missing(user: reader.account.User, version: str, text: str) -> http.Response { page(404, reader.page.message(user.preferences.theme, version, text)) }
-
-/// The proxy adds a secret, because anybody who reaches this server could send `Remote-User`.
-priv fn from_proxy(req: http.Request, settings: reader.serve.Settings) -> bool {
-    if !settings.dev_user.is_empty() { return true }
-    std.crypto.ct_eq(std.bytes.of_str(req.header("X-Reader-Proxy") ?? ""), std.bytes.of_str(settings.secret))
-}
-
-priv fn is_admin(settings: reader.serve.Settings, groups: str) -> bool {
-    !settings.admin_group.is_empty() && groups.split(",").any({ g => g.trim() == settings.admin_group })
-}
 
 priv fn page(status: u16, move content: html.Html) -> http.Response {
     http.Response.html(status, move content)

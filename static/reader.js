@@ -46,6 +46,8 @@
     const next = () => setTimeout(async () => {
       try {
         const r = await fetch(location.pathname, { redirect: 'manual' })
+        // The visit has ended.
+        if (r.type === 'opaqueredirect') return location.reload()
         if (r.ok) {
           const now = one('#' + progress.id, new DOMParser().parseFromString(await r.text(), 'text/html'))
           // Somebody may be about to press the button, so it stays while it is the same.
@@ -81,8 +83,11 @@
       if (e.name === 'AbortError') throw e
       throw Error('Reader does not answer. Try again in a moment.')
     }
-    // The sign-in page is on another site, so an expired visit ends in a redirect.
-    if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) throw Error('You are signed out. Load the page again.')
+    // The visit has ended. The whole page goes to the sign-in and comes back.
+    if (r.status === 401) {
+      location.assign(options?.method ? location : url)
+      throw new DOMException('', 'AbortError')
+    }
     if (r.status === 404) throw Error('This is gone. Load the page again.')
     if (!r.ok) throw Error('That did not work. Try again.')
     return r.text()

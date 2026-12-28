@@ -28,7 +28,8 @@ pub struct Frame {
 }
 
 /// What every page of the settings needs.
-pub struct Shell { user: reader.account.User, version: str, logout_url: str }
+/// `sign_out` is false for the fixed user of a developer.
+pub struct Shell { user: reader.account.User, version: str, sign_out: bool }
 
 const PLUS: str = "M12 5v14M5 12h14"
 const LEFT: str = "M19 12H5M11 6l-6 6 6 6"
@@ -138,8 +139,15 @@ priv fn problem(f: Frame) -> html.Html {
 }
 
 /// A page with one sentence, for errors.
-pub fn message(theme: str, version: str, text: str) -> html.Html {
-    document(theme, version, "Reader", html"", html"<main class=\"message\"><h1>Reader</h1><p>$text</p><p><a href=\"/all\">Back to articles</a></p></main>")
+/// A sentence and one link.
+pub fn message(theme: str, version: str, text: str, to: str = "/all", link: str = "Back to articles") -> html.Html {
+    document(theme, version, "Reader", html"", html"<main class=\"message\"><h1>Reader</h1><p>$text</p><p><a href=\"$to\">$link</a></p></main>")
+}
+
+/// With a `logout_url` it goes on there. A redirect after the form would be against the content security policy.
+pub fn signed_out(version: str, logout_url: str) -> html.Html {
+    let head = if logout_url.is_empty() { html"" } else { html"<meta http-equiv=\"refresh\" content=\"0; url=$logout_url\">" }
+    document("system", version, "Reader", head, html"<main class=\"message\"><h1>Reader</h1><p>You are signed out.</p><p><a href=\"/sign-in\">Sign in</a></p></main>")
 }
 
 priv fn document(theme: str, version: str, title: str, head: html.Html, content: html.Html) -> html.Html {
@@ -526,7 +534,7 @@ priv fn settings(shell: Shell, path: str, title: str, side: html.Html, content: 
         html"<a class=\"place\" href=\"${x.0}\" $here>${x.1}</a>"
     })
     let name = if shell.user.display_name.is_empty() { shell.user.name.clone() } else { shell.user.display_name.clone() }
-    let out = if shell.logout_url.is_empty() { html"" } else { html"<a href=\"${shell.logout_url}\">Sign out</a>" }
+    let out = if !shell.sign_out { html"" } else { html"<form method=\"post\" action=\"/sign-out\"><button>Sign out</button></form>" }
     // The script loads only the part that changes.
     let head = if waits { html.Html.raw_trusted("<noscript><meta http-equiv=\"refresh\" content=\"2\"></noscript>") } else { html"" }
     document(shell.user.preferences.theme, shell.version, title, head, html"<div class=\"settings\"><nav aria-label=\"Settings\"><a class=\"place back\" href=\"/all\">${icon(BACK)}Back to articles</a><strong>Settings</strong>$links<div class=\"who\"><span>Signed in as $name</span>$out</div></nav>
@@ -653,8 +661,8 @@ priv fn segments(name: str, now: str, options: [(str, str)], rest: html.Html) ->
     html"<form method=\"post\" action=\"/settings\">$rest<div class=\"segments\" role=\"group\" aria-label=\"${if name == "theme" { "Theme" } else { "Article order" }}\">$buttons</div></form>"
 }
 
-/// `asked` is the account that the admin is about to remove, or 0.
-pub fn people_page(shell: Shell, people: [reader.account.Person], asked: i64) -> html.Html {
+/// `asked` is the account that the admin is about to remove, or 0. `open` is about registration.
+pub fn people_page(shell: Shell, people: [reader.account.Person], asked: i64, open: bool) -> html.Html {
     let question = html""
     let rows: Vec<html.Html> = []
     for p in people {
@@ -663,11 +671,11 @@ pub fn people_page(shell: Shell, people: [reader.account.Person], asked: i64) ->
         let remove = if other { html"<a class=\"edge\" href=\"/settings/people?remove=${p.id}#remove\">Remove<span class=\"hidden\"> $name</span></a>" } else { html"" }
         rows.push(html"<tr><th scope=\"row\"><strong>$name</strong><small>${p.name}</small></th><td>${time(p.last_visit)}</td><td>${p.feeds}</td><td>$remove</td></tr>")
         if other && p.id == asked {
-            question = html"<section class=\"remove\" id=\"remove\"><h2>Remove $name?</h2><p>This deletes their subscriptions and stars. You cannot undo it. To keep them out, also remove them in Authelia. Otherwise their next visit creates an empty account.</p>
+            question = html"<section class=\"remove\" id=\"remove\"><h2>Remove $name?</h2><p>This deletes their subscriptions and stars and signs them out everywhere, also on their phones. You cannot undo it. ${if open { "Registration is open, so they can come back with an empty account." } else { "They can come back with an empty account only if READER_ALLOWED or READER_ADMINS still names them." }}</p>
 <div class=\"choices\"><form method=\"post\" action=\"/people/${p.id}/remove\">${hidden("back", "/settings/people")}<button class=\"main\">Remove account</button></form><a class=\"plain\" href=\"/settings/people\">Keep account</a></div></section>"
         }
     }
-    settings(shell, "/settings/people", "People", html"", html"<p class=\"soft\">Authelia decides who can sign in. An account appears here on the first visit. Only admins see this page.</p>
+    settings(shell, "/settings/people", "People", html"", html"<p class=\"soft\">${if open { "Registration is open: everybody whom your sign-in provider knows can create an account." } else { "Registration is closed: only people in READER_ALLOWED or READER_ADMINS can create an account." }} Only admins see this page.</p>
 <div class=\"table\"><table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Last visit</th><th scope=\"col\">Feeds</th><th scope=\"col\"><span class=\"hidden\">Actions</span></th></tr></thead><tbody>$rows</tbody></table></div>$question")
 }
 

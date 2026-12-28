@@ -42,6 +42,7 @@ pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
         return .Err("READER_URL must be the address of the site, such as https://news.example, without a path")
     }
     let dev_user = std.sys.Env.var_non_empty("READER_DEV_USER") ?? ""
+    if dev_user.is_empty() && !url.starts_with("https://") { return .Err("READER_URL must start with https, because browsers keep a sign-in only with encryption") }
     let secret = std.sys.Env.var_non_empty("READER_PROXY_SECRET") ?? ""
     if dev_user.is_empty() && secret.len() < SECRET_LENGTH {
         return .Err("READER_PROXY_SECRET must have at least $SECRET_LENGTH characters")
@@ -151,7 +152,7 @@ priv fn version(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// Serves until SIGTERM or SIGINT. False if the web server failed before that.
-pub fn run(settings: Settings) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+pub fn run(settings: Settings) -> bool needs { std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
     let version = version(settings.static_dir)?
     std.sys.Fs.make_dir_all(settings.work.data)?
     provide { sql.sqlite.Open("${settings.work.data}/search.db", sql.sqlite.OpenOptions { trusted: true }) } {

@@ -15,14 +15,13 @@ pub struct User { id: i64, name: str, display_name: str, admin: bool, preference
 @derive(sql.Row)
 struct Stored { id: i64, display_name: str, preferences: str, last_visit: i64 }
 
-/// The account of a signed-in person. The first visit creates it.
-pub fn visit(name: str, display_name: str, admin: bool, now: i64) -> User needs { sql.Db } fails { sql.Error } {
+/// The fixed user of a developer.
+pub fn local_user(name: str, now: i64) -> User needs { sql.Db } fails { sql.Error } {
     let known = stored(name)?
-    if known is .Some(u) && u.display_name == display_name && now - u.last_visit < HOUR { return user(u, name, admin) }
-    let _ = sql"INSERT INTO users(name, display_name, last_visit) VALUES($name, $display_name, $now)
-        ON CONFLICT(name) DO UPDATE SET display_name = excluded.display_name, last_visit = excluded.last_visit".exec()?
+    if known is .Some(u) && now - u.last_visit < HOUR { return user(u, name, true) }
+    let _ = sql"INSERT INTO users(name, last_visit) VALUES($name, $now) ON CONFLICT(name) DO UPDATE SET last_visit = excluded.last_visit".exec()?
     match stored(name)? {
-        .Some(u) => user(u, name, admin)
+        .Some(u) => user(u, name, true)
         .None => fail sql.Error.NotFound
     }
 }

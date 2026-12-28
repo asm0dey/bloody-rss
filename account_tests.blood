@@ -9,28 +9,25 @@ priv fn count(query: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.quer
 
 priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
 
-test "the first visit creates an account" {
-    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        let sam = visit("sam", "Sam Okoro", false, NOW)?
-        assert sam.name == "sam"
-        assert sam.display_name == "Sam Okoro"
-        assert !sam.admin
-        assert sam.preferences.theme == "system"
-        assert visit("sam", "Sam O.", true, NOW + 10)?.id == sam.id
-        assert visit("sam", "Sam O.", true, NOW + 10)?.display_name == "Sam O."
-        assert visit("sam", "Sam O.", true, NOW + 10)?.admin
-        assert visit("Sam", "", false, NOW)?.id != sam.id
-        assert count("SELECT count(*) AS n FROM users")? == 2
+/// Signs somebody in.
+priv fn visit(name: str, display_name: str, admin: bool, now: i64) -> User needs { sql.Db } fails { sql.Error } {
+    let who = person(name)
+    who.display_name = display_name.clone()
+    match enter(who, rules(true, [], if admin { [who.email.clone()] } else { [] }), now)? {
+        .Ok(u) => u
+        .Err(_) => fail sql.Error.NotFound
     }
 }
 
-test "the last visit is written once an hour" {
+test "the fixed user of a developer is an admin" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        let _ = visit("sam", "", false, NOW)?
-        let _ = visit("sam", "", false, NOW + 3_599)?
+        let dev = local_user("dev", NOW)?
+        assert dev.name == "dev" && dev.admin && !dev.limited
+        assert local_user("dev", NOW + 3_599)?.id == dev.id
         assert count("SELECT last_visit AS n FROM users")? == NOW
-        let _ = visit("sam", "", false, NOW + 3_600)?
+        let _ = local_user("dev", NOW + 3_600)?
         assert count("SELECT last_visit AS n FROM users")? == NOW + 3_600
+        assert count("SELECT count(*) AS n FROM users")? == 1
     }
 }
 
