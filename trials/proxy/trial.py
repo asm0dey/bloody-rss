@@ -1,7 +1,7 @@
-"""trial.py FOLDER SECRET CONTAINER: what visitors and phones may and may not do behind openresty and Authelia. Started by run.sh."""
+"""trial.py FOLDER SECRET READER PROXY: what visitors and phones may and may not do behind the proxy and Authelia. The last two are containers. Started by run.sh."""
 import gzip, http.client, json, re, socket, ssl, subprocess, sys, time, urllib.parse
 
-folder, secret, container = sys.argv[1:]
+folder, secret, container, proxy = sys.argv[1:]
 trust = ssl.create_default_context(cafile=folder + "/snippets/cert.pem")
 NEWS, AUTH = "news.trial.localhost", "auth.trial.localhost"
 bad = 0
@@ -54,7 +54,7 @@ ours = lambda r: "Reader" in r.text or r.status == 200  # a page or a file of Re
 for path in ("/", "/all", "/healthz", "/static/reader.css", "/settings", "/nothing"):
     r = call(NEWS, "GET", path)
     check(f"without a sign-in {path} leads to Authelia", r.status == 302 and r.where.startswith(f"https://{AUTH}:8443/?rd=") and not ours(r), r)
-six = subprocess.run(["docker", "exec", container, "/usr/bin/curl", "-sk", "--resolve", f"{NEWS}:443:[::1]", "-w", "%{http_code} %{redirect_url}", "-o", "/dev/null", f"https://{NEWS}/"], capture_output=True, text=True).stdout
+six = subprocess.run(["docker", "exec", proxy, "/usr/bin/curl", "-sk", "--resolve", f"{NEWS}:443:[::1]", "-w", "%{http_code} %{redirect_url}", "-o", "/dev/null", f"https://{NEWS}/"], capture_output=True, text=True).stdout
 check("a visitor with IPv6 gets this site, not another one", six.startswith(f"302 https://{AUTH}:8443/?rd="), six)
 r = call(NEWS, "POST", "/subscribe", {"url": "http://feeds:8099/boats.xml"}, OWN)
 check("a form without a sign-in does nothing", r.status in (302, 303) and AUTH in r.where, r)

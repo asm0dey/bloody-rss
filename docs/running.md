@@ -49,7 +49,7 @@ All settings are environment variables. A wrong one stops the start with a messa
 | `READER_PRIVATE_HOSTS` | no | Hosts inside your own network that may be read as feeds, separated by commas. All other private addresses are refused. |
 | `READER_DEV_USER` | no | Signs everybody in as this user. Only for development, and only on `127.0.0.1`. |
 
-## Behind openresty and Authelia
+## Behind a proxy and Authelia
 
 Reader has no passwords for the website. It believes these headers, but only when `X-Reader-Proxy` holds the secret:
 
@@ -63,7 +63,40 @@ Reader has no passwords for the website. It believes these headers, but only whe
 **The proxy must set all four itself on every request**, so that nothing a visitor sends in them gets through. `proxy_set_header`
 does that: it replaces the visitor's header, and leaves it out when the new value is empty.
 
-The two files for openresty are ready in `deploy/`:
+### Nginx Proxy Manager
+
+The rules are ready in `deploy/npm.conf`. `PROXY=npm bash trials/proxy/run.sh` tries exactly this file with a real NPM and a real Authelia.
+
+1. NPM runs in a container, where `127.0.0.1` is NPM itself. So put Reader into its network. This shows the name of the network:
+
+   ```sh
+   docker inspect -f '{{range $name, $n := .NetworkSettings.Networks}}{{$name}} {{end}}' CONTAINER_OF_NPM
+   ```
+
+   Put `deploy/compose.override.yaml` beside `compose.yaml`, replace `PROXY_NETWORK` in it by that name, then `docker compose up -d --wait`.
+   Docker Compose reads the file by itself, and upgrades leave it alone. If the name is `host`, leave this file out and write `127.0.0.1` for `reader` in `npm.conf`.
+   If it is `bridge`, containers have no names there: first give NPM a network of its own.
+2. In `npm.conf` replace `PROXY_SECRET`. If your other sites reach Authelia by another name than `authelia:9091`, replace that too.
+3. In NPM add a proxy host:
+
+   | Tab | Field | Value |
+   |---|---|---|
+   | Details | Domain Names | the host of `READER_URL` |
+   | Details | Scheme, Forward Hostname, Forward Port | `http`, `reader`, `8080` |
+   | Details | Cache Assets, Block Common Exploits | **off** |
+   | Custom Locations | | leave empty |
+   | SSL | SSL Certificate, Force SSL | your certificate, on |
+   | Advanced | | all of `npm.conf` |
+
+- "Cache Assets" sends styles and scripts past Authelia, and Reader refuses them. Custom locations go past Authelia as well.
+- An access list of NPM does nothing here, because `npm.conf` brings its own `location /`.
+- NPM keeps the secret in its database, so everybody who may edit this host in NPM can sign in to Reader as anybody.
+- Use Authelia's name in the Docker network, not its public address: nginx does not check the certificate, and would believe whoever answers there.
+- Do not add an Authelia rule with `bypass` for this site. Reader would answer "You are not signed in."
+
+### openresty or nginx
+
+The two files are ready in `deploy/`:
 
 - **`deploy/reader.conf`** is the site. It needs `snippets/ssl.conf` and `snippets/authelia-location.conf` from
   [Authelia's nginx guide](https://www.authelia.com/integration/proxies/nginx/).
@@ -74,7 +107,7 @@ Replace `news.example` and `PROXY_SECRET` in them. `trials/proxy/run.sh` tries e
 - Keep all `proxy_set_header` lines in this one block. nginx ignores those of the outer block as soon as an inner one has its own.
 - Both files then hold a secret, so only root should be able to read them.
 - `client_max_body_size` belongs to the whole server. In `location /` alone, an upload of more than 1 MB ends with error 500, because the question to Authelia still has the smaller limit.
-- If openresty runs in a container itself, `127.0.0.1` is that container. Then put both into one Docker network, and use `http://reader:8080` and `http://reader:8081`.
+- If openresty runs in a container itself, `127.0.0.1` is that container. Then use `deploy/compose.override.yaml` as above, and `http://reader:8080` and `http://reader:8081`.
 - Do not add an Authelia rule with `bypass` for this site. Reader would answer "You are not signed in."
 
 ## Phone apps

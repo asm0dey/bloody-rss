@@ -12,7 +12,7 @@
 - **Moving in:** import from Miniflux with folders, stars and read state, and OPML in both directions.
 - **Also:** several people with separate feeds, feeds with a password, and saving articles to [Karakeep](https://karakeep.app).
 
-It has no login page of its own: [Authelia](https://www.authelia.com) behind openresty signs people in. **Never put it on the internet without that.**
+It has no login page of its own: [Authelia](https://www.authelia.com) behind Nginx Proxy Manager or openresty signs people in. **Never put it on the internet without that.**
 
 ## Try it on your computer
 
@@ -36,7 +36,7 @@ chmod 600 .env          # fill it in, it explains itself
 docker compose up -d --wait
 ```
 
-- [docs/running.md](docs/running.md): settings, openresty and Authelia, phone apps, upgrades, backups
+- [docs/running.md](docs/running.md): settings, Nginx Proxy Manager or openresty with Authelia, phone apps, upgrades, backups
 - [docs/going-live.md](docs/going-live.md): the whole move from Miniflux, step by step
 
 ## Keyboard

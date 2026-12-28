@@ -21,7 +21,7 @@ Copy the files, from your own computer:
 
 ```sh
 ssh blog mkdir -p reader
-scp compose.yaml .env.example deploy/reader.conf deploy/reader-sync.conf blog:reader/
+scp compose.yaml .env.example deploy/compose.override.yaml deploy/npm.conf blog:reader/
 ```
 
 Then on the server:
@@ -33,32 +33,55 @@ sed -e "s|^READER_URL=.*|READER_URL=https://reader.asm0dey.site|" \
     -e "s|^READER_PROXY_SECRET=.*|READER_PROXY_SECRET=$(openssl rand -hex 32)|" \
     -e "s|^READER_SECRET_KEY=.*|READER_SECRET_KEY=$(openssl rand -hex 32)|" .env.example > .env
 nano .env                            # the logout address, your admin group, hosts in your own network
-docker compose up -d --wait
+docker compose -f compose.yaml up -d --wait     # without the network of NPM for now, that is step 3
 ```
 
 **You should see:** `Container reader-reader-1 Healthy`. Put `READER_SECRET_KEY` from `.env` into your password manager now.
 
-If port 8080 or 8081 is taken, change the number after `127.0.0.1:` in `compose.yaml`, and the same number in the files of step 3.
+If port 8080 or 8081 is taken, change the number after `127.0.0.1:` in `compose.yaml`. NPM does not use these two, only step 6 does.
 
-## 3. openresty and Authelia
+## 3. Nginx Proxy Manager and Authelia
 
-Still in `reader` on the server. This fills in the address and the secret:
+Still in `reader` on the server. First put Reader into the network of NPM. This lists your containers with their networks:
+
+```sh
+docker ps --format '{{.Names}}: {{.Networks}}'
+```
+
+Put the network of NPM for `NETWORK`. If there are several, take the one that Authelia is in too:
+
+```sh
+sed -i "s/PROXY_NETWORK/NETWORK/" compose.override.yaml
+docker compose up -d --wait
+```
+
+If the network is called `host` or `bridge`, see "Nginx Proxy Manager" in `running.md` first.
+
+Then fill in the secret and show the rules:
 
 ```sh
 . ./.env
-chmod 600 reader.conf reader-sync.conf
-sed -i "s/news\.example/reader.asm0dey.site/g; s/PROXY_SECRET/$READER_PROXY_SECRET/g" reader.conf reader-sync.conf
+sed -i "s/PROXY_SECRET/$READER_PROXY_SECRET/g" npm.conf
+chmod 600 npm.conf
+cat npm.conf
 ```
 
-1. Move `reader.conf` to your sites and `reader-sync.conf` to `snippets/`, owned by root and with mode 600.
-2. Compare the `listen` and `include` lines in `reader.conf` with your other sites that use Authelia. Yours may differ. If they send visitors from port 80 to https in the same file, do that here too.
-3. In Authelia, add a rule for `reader.asm0dey.site` with the policy of your other sites, not `bypass`. Restart Authelia.
-4. `openresty -t`, then `openresty -s reload`.
+1. In NPM, open a site that uses Authelia already and look how it reaches it, in "Advanced" or in the snippets. If that is not `http://authelia:9091`, change it in `npm.conf`.
+2. "Add Proxy Host". **Details:** domain `reader.asm0dey.site`, scheme `http`, host `reader`, port `8080`. Leave "Cache Assets" and "Block Common Exploits" **off**.
+3. **SSL:** your certificate or a new one, and "Force SSL" on. **Advanced:** paste all of `npm.conf`. Leave "Custom Locations" empty. Save.
+4. In Authelia, add a rule for `reader.asm0dey.site` with the policy of your other sites, not `bypass`. Restart Authelia.
 
-If openresty itself runs in a container, see "Behind openresty and Authelia" in `running.md` first.
-
-**You should see:** `https://reader.asm0dey.site` asks you to sign in at Authelia, then shows an empty Reader. In a private window
+**You should see:** the host is "Online" in NPM. `https://reader.asm0dey.site` asks you to sign in at Authelia, then shows an empty Reader. In a private window
 `https://reader.asm0dey.site/reader/api/0/token` says `Unauthorized`, without Authelia.
+
+If something else comes:
+
+| You see | Look at |
+|---|---|
+| "This site only opens through its sign-in page." | The secret in "Advanced" is not the one in `.env`. |
+| "You are not signed in." | Authelia has a `bypass` rule for this site. |
+| Error 500, or it loads without end | NPM does not reach Authelia: its name in `npm.conf`, and the network. |
+| Error 502 | NPM does not reach Reader: the network in `compose.override.yaml`. |
 
 ## 4. Import from Miniflux
 
@@ -99,17 +122,17 @@ For a few days, as you like. Then import once more as in step 4: it brings what 
 1. On the server in `reader`, a backup outside the container:
    `docker compose cp "reader:$(docker compose exec -T reader /app/reader backup)" before-switch.db`
 2. In `.env`: `READER_URL=https://news.asm0dey.site`. Then `docker compose up -d --wait`.
-3. In openresty: put `news.asm0dey.site` into `server_name` of `reader.conf`, and take Nextflux's site out. Keep its file. If it also sends visitors from port 80
-   to https, `reader.conf` needs that part now.
-4. The site `miniflux.news.asm0dey.site` gets `return 302 https://news.asm0dey.site/;` as its only location. Not 301: browsers never forget that one, and you may want to go back.
-5. Authelia: the same policy for `news.asm0dey.site`. Restart Authelia, `openresty -t`, `openresty -s reload`.
+3. In NPM, note what Nextflux's host has under "Advanced" and "SSL". Then change its domain to `nextflux.asm0dey.site`: NPM allows a domain only once, even when a host is disabled.
+4. In Reader's host, change the domain to `news.asm0dey.site`, and under "SSL" choose the certificate for it.
+5. In Miniflux's host, keep a copy of "Advanced", then put only this there: `location / { return 302 https://news.asm0dey.site/; }`. Not 301: browsers never forget that one,
+   and you may want to go back. In Authelia, the same policy for `news.asm0dey.site`, then restart it.
 6. In Capy Reader: sign in again with `https://news.asm0dey.site`. What you read and starred is on the server.
 
 **You should see:** Reader at `news.asm0dey.site`, and adding or removing a star works.
 
 ## 9. Going back
 
-At any time: put the files of Nextflux and Miniflux back into openresty and reload. Both still run. What you read in Reader meanwhile is not in Miniflux.
+At any time, in NPM: give Reader's host the domain `reader.asm0dey.site` again, Nextflux's host `news.asm0dey.site`, and Miniflux's host its old "Advanced". Set `READER_URL` back too. Both still run. What you read in Reader meanwhile is not in Miniflux.
 
 ## 10. Finish, after two weeks
 
