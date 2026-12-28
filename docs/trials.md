@@ -191,7 +191,7 @@ Release build on the owner's computer, 27 December 2026.
 - **openresty 1.31 and Authelia 4.39** (`trials/proxy/run.sh`): a visitor who sends the sign-in headers or even the secret stays who they are, and eleven odd addresses under the
   phone paths open no page of the website. 10,000 article ids for a phone take 25 kB. Found on the way: uploads of more than 1 MB failed with error 500. A person in a browser
   (`trials/proxy/browser.js`) signs in, adds a feed, reads, stars, searches and signs out at 390 and 1360 px.
-- **Nginx Proxy Manager 2.17 and Authelia 4.39** (`PROXY=npm bash trials/proxy/run.sh`, 28 December 2026): the same 49 checks pass with `deploy/npm.conf`, entered through NPM's own
+- **Nginx Proxy Manager 2.17 and Authelia 4.39** (`PROXY=npm bash trials/proxy/run.sh`, 28 December 2026): the same 50 checks pass with `deploy/npm.conf`, entered through NPM's own
   interface for programs. When Reader's container gets another address, NPM finds it again. With "Cache Assets" on, styles go past Authelia and Reader refuses them.
 - **As on GitHub:** in a plain Ubuntu 24.04 all 302 tests pass, and the binary built there passes the container trial. It needs `blood pkg fetch`, Clang and lld first.
 - **`docs/going-live.md`,** steps 2 to 6, followed with the commands of the text itself, the real openresty and Authelia and a stand-in for Miniflux: 4 feeds and 1,201 articles came over.

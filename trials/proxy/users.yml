@@ -1,4 +1,4 @@
-# Only for this trial. The password of both is "trial".
+# Only for this trial. The password of all is "trial".
 users:
   ann:
     displayname: Ann Ångström
@@ -10,3 +10,8 @@ users:
     email: bob@trial.localhost
     password: $argon2id$v=19$m=1024,t=1,p=1$AaMFyU6EThqy1CcQ1WnaKQ$1Ecn/4xeRt4wQlFKPaxHmvPJJHTs6wRUx9lPdAaarFU
     groups: [people]
+  eve:
+    displayname: Eve
+    email: eve@trial.localhost
+    password: $argon2id$v=19$m=1024,t=1,p=1$AaMFyU6EThqy1CcQ1WnaKQ$1Ecn/4xeRt4wQlFKPaxHmvPJJHTs6wRUx9lPdAaarFU
+    groups: []

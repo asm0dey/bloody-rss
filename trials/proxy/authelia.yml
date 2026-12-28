@@ -1,10 +1,10 @@
 # Only for this trial: these secrets protect nothing.
 log: { level: warn }
-server:
-  endpoints: { authz: { auth-request: { implementation: AuthRequest } } }
 identity_validation: { reset_password: { jwt_secret: trial-only-trial-only-trial-only } }
 authentication_backend: { file: { path: /config/users.yml } }
-access_control: { default_policy: one_factor }
+access_control:
+  default_policy: deny
+  rules: [{ domain: news.trial.localhost, policy: one_factor, subject: ["group:people"] }]
 session:
   secret: trial-only-trial-only-trial-only
   cookies:

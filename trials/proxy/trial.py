@@ -60,6 +60,8 @@ r = call(NEWS, "POST", "/subscribe", {"url": "http://feeds:8099/boats.xml"}, OWN
 check("a form without a sign-in does nothing", r.status in (302, 303) and AUTH in r.where, r)
 
 ann, bob = sign_in("ann"), sign_in("bob")
+r = call(NEWS, "GET", "/all", None, [], sign_in("eve"))
+check("eve has an account, but is not in the group", r.status == 403 and "Reader" not in r.text, r)
 get = lambda path, cookie, headers=(): call(NEWS, "GET", path, None, headers, cookie)
 r = get("/settings", ann)
 check("ann is ann", "Ann Ångström" in r.text and ">ann<" in r.text, re.findall("(?s)<main.*", r.text) or r)

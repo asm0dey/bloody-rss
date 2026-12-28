@@ -63,6 +63,53 @@ Reader has no passwords for the website. It believes these headers, but only whe
 **The proxy must set all four itself on every request**, so that nothing a visitor sends in them gets through. `proxy_set_header`
 does that: it replaces the visitor's header, and leaves it out when the new value is empty.
 
+### Authelia
+
+This is for an Authelia that runs already and has a site of its own, here `https://auth.example.com`. If you have none yet, begin with
+[Authelia's guide](https://www.authelia.com/integration/deployment/docker/). Then in its `configuration.yml`:
+
+1. **The rule.** Add it to those you have. The first rule that fits decides, so it goes above any for `*.example.com`:
+
+   ```yaml
+   access_control:
+     default_policy: deny
+     rules:
+       - domain: reader.example.com
+         policy: two_factor          # or one_factor: the password alone
+         subject: ["group:people"]   # only this group; without the line, everybody with an account
+   ```
+
+2. **The domain.** Reader must lie under a `domain` that is in `session.cookies` already. If your other sites end in the same domain, there is nothing to do:
+
+   ```yaml
+   session:
+     cookies:
+       - domain: example.com
+         authelia_url: https://auth.example.com
+   ```
+
+3. **Groups.** Whoever is in `admins` may import from Miniflux and sees "People". `READER_ADMIN_GROUP` takes another name. With a file of users:
+
+   ```yaml
+   users:
+     ann:                            # the name in Reader, and for signing in on a phone
+       displayname: Ann
+       groups: [people, admins]      # beside the password and email that are there
+   ```
+
+   With LDAP, set the groups there.
+4. **Signing out.** In Reader's `.env`: `READER_LOGOUT_URL=https://auth.example.com/logout`.
+5. Check the file, then restart Authelia:
+
+   ```sh
+   docker exec CONTAINER_OF_AUTHELIA authelia config validate --config /config/configuration.yml
+   docker restart CONTAINER_OF_AUTHELIA
+   ```
+
+- Nothing is needed under `server.endpoints`: the address that the proxy asks, `/api/authz/auth-request`, is there by itself. If you list endpoints there, `auth-request` must be among them.
+- Phones need no rule, because the proxy does not ask Authelia about them.
+- A person's name must stay the same. Another name is another account in Reader.
+
 ### Nginx Proxy Manager
 
 The rules are ready in `deploy/npm.conf`. `PROXY=npm bash trials/proxy/run.sh` tries exactly this file with a real NPM and a real Authelia.

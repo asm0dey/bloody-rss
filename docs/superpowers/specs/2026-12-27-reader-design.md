@@ -7,12 +7,12 @@ Lines marked **(call)** are choices made by Claude, not stated by the owner. Cha
 ## Intent
 
 A Google Reader style RSS reader written in Blood, with a modern web interface. It replaces two
-running sites: `news.asm0dey.site` (Nextflux) and `miniflux.news.asm0dey.site` (Miniflux). There is
+running sites: `news.example.com` (Nextflux) and `miniflux.example.com` (Miniflux). There is
 no Miniflux behind it. Miniflux is a source of ideas; none of its code is ported.
 
 The owner is the first user. More users may come, so accounts exist from the first version.
 
-**It works when** the owner has moved their Miniflux data over, reads daily at `news.asm0dey.site`
+**It works when** the owner has moved their Miniflux data over, reads daily at `news.example.com`
 on desktop, phone and in Capy Reader, and has switched the other two services off.
 
 ## Goals
@@ -275,7 +275,7 @@ setting outside the database. The owner's usual choice, Google Tink, has no vers
    Reader since then. The one exception: a feed that the user left in Reader comes back.
 3. Capy Reader gets a new account pointing at Reader.
 4. Both systems run side by side. When the owner is satisfied, openresty points
-   `news.asm0dey.site` at Reader, and the Miniflux address is redirected or removed. The owner does this step.
+   `news.example.com` at Reader, and the Miniflux address is redirected or removed. The owner does this step.
 
 Only an admin may import from Miniflux, because imported article text is visible to every subscriber of that
 feed. Other users import OPML, which only adds feeds. **(call)**
