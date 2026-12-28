@@ -33,6 +33,8 @@ People without Authelia cannot use Reader at all. With OpenID Connect the provid
 | `READER_REGISTRATION` | `closed`, the default, or `open` |
 | `READER_ALLOWED` | With closed registration: email addresses that may create an account, separated by commas |
 | `READER_ADMINS` | Email addresses or `group:admins`. They may always create an account. Empty: nobody is an admin |
+| `READER_MAX_FEEDS` | Most feeds for each person who is not an admin. Empty: no limit |
+| `READER_MAX_STARS` | Most starred articles for each person who is not an admin. Empty: no limit |
 
 The issuer and the two from the provider are required.
 Gone: `READER_PROXY_SECRET`, `READER_ADMIN_GROUP`, `READER_SYNC_LISTEN`. `READER_DEV_USER` stays, only on `127.0.0.1`.
@@ -63,6 +65,17 @@ so it may have a private address without being in `READER_PRIVATE_HOSTS`. **(cal
 - If the name belongs to somebody else already, signing in is refused with a sentence.
 - An account of version 0.1 has no `sub`. The first person who signs in with exactly its name gets it, so nothing has to be moved. **(call)**
 
+## Limits
+
+Feeds and stars are what grows without end: other articles are deleted after 90 or 180 days. The limits are the same for everybody but admins, who have none. **(call)**
+
+- They hold wherever a feed or star is added: on the page, from an OPML file and on a phone.
+- At the limit a page says so: "You follow 100 feeds, the most that this Reader allows. Unsubscribe from one first." An OPML file adds as many as fit, and says how many were left out.
+- A phone gets a refusal for a feed. A star too many is not kept, and the next sync takes it away on the phone, because an error there could make the app try again for ever. **(call)**
+- Who has more already, as after a lower limit, keeps them and cannot add any.
+- Settings shows people how much they have used, such as "12 of 100 feeds". The People page shows feeds and stars of everybody.
+- An app password does not say who is an admin, so `users` remembers it from the last sign-in. It counts for limits only: a phone still cannot do anything as an admin.
+
 ## Sessions
 
 - A random token of 256 bits in the cookie `__Host-reader`: `Secure`, `HttpOnly`, `SameSite=Lax`. The database keeps only its hash.
@@ -82,11 +95,11 @@ Phone addresses accept only app passwords, never the cookie, and all other pages
 Strangers reach Reader itself: the redirect, `/signed-in`, `/healthz`, the styles and the phone addresses. Before, only the phone addresses. Everything else answers with the redirect before it reads the database for more than the session.
 Blood's cryptography is unaudited. Here it makes random tokens, hashes and the encrypted cookie; HTTPS stays with curl and the proxy.
 
-With open registration every stranger can make the server fetch and keep feeds. Reader has no limit for each person, and this version adds none. **(call)**
+With open registration every stranger can make the server fetch and keep feeds. So set both limits then; Reader starts without them, but says so in the log. The number of accounts is not limited, nor how often somebody looks for feeds. **(call)**
 
 ## Checks
 
-- Tests with a made-up provider: wrong or missing `state`, `nonce`, `iss`, `aud`, `exp`, `sub`; a code used twice; an unverified email; open and closed registration, with and without an account, on and off the list; a foreign return page; a name that is taken; headers such as `Remote-User`, which must do nothing.
+- Tests with a made-up provider: wrong or missing `state`, `nonce`, `iss`, `aud`, `exp`, `sub`; a code used twice; an unverified email; open and closed registration, with and without an account, on and off the list; one feed and one star too many on the page, from OPML and on a phone; a foreign return page; a name that is taken; headers such as `Remote-User`, which must do nothing.
 - A trial with the real Authelia behind the real Nginx Proxy Manager and behind openresty, in place of `trials/proxy`, and a person in a browser.
 - The owner tries Google, because that needs their account there.
 
