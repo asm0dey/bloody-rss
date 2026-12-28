@@ -1,13 +1,16 @@
-/// Who is using the site. Authelia signs people in; this keeps their account.
+/// Who is using the site. `reader.oidc` learns who somebody is; this keeps their account and their sessions.
 namespace reader.account
 
 const HOUR: i64 = 3_600
+/// Of a session, in seconds.
+pub const WEEK: i64 = 7 * 86_400
 
 /// `theme` is `system`, `light` or `dark`.
 @derive(std.Json)
 pub struct Preferences { theme: str = "system", oldest_first: bool = false, read_on_scroll: bool = false }
 
-pub struct User { id: i64, name: str, display_name: str, admin: bool, preferences: Preferences }
+/// `limited` is not the opposite of `admin`: the phone of an admin is neither.
+pub struct User { id: i64, name: str, display_name: str, admin: bool, preferences: Preferences, limited: bool = true }
 
 @derive(sql.Row)
 struct Stored { id: i64, display_name: str, preferences: str, last_visit: i64 }
@@ -30,8 +33,54 @@ priv fn stored(name: str) -> Option<Stored> needs { sql.Db } fails { sql.Error }
 
 priv fn user(u: Stored, name: str, admin: bool) -> User {
     let preferences = (try std.json.decode<Preferences>(u.preferences)).ok() ?? Preferences {}
-    User { id: u.id, name: name.clone(), display_name: u.display_name.clone(), admin, preferences }
+    User { id: u.id, name: name.clone(), display_name: u.display_name.clone(), admin, preferences, limited: !admin }
 }
+
+@derive(sql.Row)
+struct Member { id: i64, name: str, preferences: str, sub: str }
+
+/// The account of a person whom the provider knows. The first sign-in creates it, if they may have one. The error is a sentence.
+pub fn enter(who: reader.oidc.Identity, s: reader.serve.Settings, now: i64) -> Result<User, str> needs { sql.Db } fails { sql.Error } {
+    let admin = s.admins.any({ a => who.verified && a == who.email || a.starts_with("group:") && who.groups.contains(a[6..].clone()) })
+    sql.tx_write { mut tx: sql.Tx =>
+        // Accounts of version 0.1 have no `sub`. The first person with the name gets them.
+        let known = tx.query_opt<Member>(sql"SELECT id, name, preferences, sub FROM users WHERE sub = ${who.sub} AND sub <> '' OR name = ${who.name} ORDER BY sub = ${who.sub} DESC LIMIT 1")?
+        if known is .Some(m) && m.sub != who.sub && !m.sub.is_empty() { return .Err("The name ${who.name} is taken in this Reader. Ask the admin.") }
+        if known is .None && !admin && !s.open && !(who.verified && s.allowed.contains(who.email)) { return .Err(closed(who)) }
+        let m = match known {
+            .Some(m) => m
+            .None => tx.query_one<Member>(sql"INSERT INTO users(name) VALUES(${who.name}) RETURNING id, name, preferences, sub")?
+        }
+        let _ = tx.exec(sql"UPDATE users SET sub = ${who.sub}, display_name = ${who.display_name}, admin = $admin, last_visit = $now WHERE id = ${m.id}")?
+        .Ok(user(Stored { id: m.id, display_name: who.display_name.clone(), preferences: m.preferences.clone(), last_visit: now }, m.name, admin))
+    }?
+}
+
+priv fn closed(who: reader.oidc.Identity) -> str {
+    if who.email.is_empty() { return "Registration is closed, and your sign-in provider does not tell Reader your email address." }
+    if !who.verified { return "Registration is closed, and your sign-in provider does not confirm that ${who.email} is your address." }
+    "Registration is closed. Ask the admin to add ${who.email}."
+}
+
+/// Lets the user in for a week. Only the browser gets the token, the database has a hash.
+pub fn open_session(user: User, now: i64) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let token = std.enc.base64_str(std.sys.Random.bytes(32)?, .UrlNoPad)
+    let _ = sql"INSERT INTO sessions(hash, user_id, admin, ends) VALUES(${hashed(token)}, ${user.id}, ${user.admin}, ${now + WEEK})".exec()?
+    token
+}
+
+@derive(sql.Row)
+struct Guest { id: i64, name: str, display_name: str, preferences: str, last_visit: i64, admin: bool }
+
+pub fn by_session(token: str, now: i64) -> Option<User> needs { sql.Db } fails { sql.Error } {
+    if token.is_empty() || token.len() > 100 { return .None }
+    let .Some(g) = sql"SELECT u.id, u.name, u.display_name, u.preferences, u.last_visit, s.admin FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.hash = ${hashed(token)} AND s.ends > $now".query_opt<Guest>()? else { return .None }
+    if now - g.last_visit >= HOUR { let _ = sql"UPDATE users SET last_visit = $now WHERE id = ${g.id}".exec()? }
+    .Some(user(Stored { id: g.id, display_name: g.display_name.clone(), preferences: g.preferences.clone(), last_visit: g.last_visit }, g.name, g.admin))
+}
+
+pub fn end_session(token: str) needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM sessions WHERE hash = ${hashed(token)}".exec()? }
 
 pub fn save_preferences(user: i64, p: Preferences) needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE users SET preferences = ${std.json.encode(p)} WHERE id = $user".exec()?
@@ -55,6 +104,7 @@ pub fn remove(id: i64) needs { sql.Db } fails { sql.Error } {
         let _ = tx.exec(sql"DELETE FROM folders WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM lookups WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM app_passwords WHERE user_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM sessions WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM karakeep WHERE user_id = $id")?
         let _ = tx.exec(sql"DELETE FROM saved WHERE user_id = $id")?
         // The next account can get the same id, so nobody owns these copies any more. `clean_up` deletes them.
@@ -87,7 +137,7 @@ pub fn new_app_password(user: i64, name: str, now: i64) -> str needs { sql.Db, s
 /// As it is stored, however somebody typed it.
 pub fn tidy_password(typed: str) -> str { std.text.join(typed.split_whitespace(), "").replace("-", "").lower() }
 
-/// A fast hash is enough: nobody can guess 100 random bits.
+/// A fast hash is enough: nobody can guess 100 random bits or more.
 priv fn hashed(tidy: str) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str(tidy))) }
 
 pub fn app_passwords(user: i64) -> Vec<AppPassword> needs { sql.Db } fails { sql.Error } {
@@ -99,13 +149,15 @@ pub fn revoke(user: i64, id: i64) needs { sql.Db } fails { sql.Error } {
 }
 
 @derive(sql.Row)
-struct Holder { id: i64, name: str, display_name: str, preferences: str, last_visit: i64, password: i64, last_used: i64 }
+struct Holder { id: i64, name: str, display_name: str, preferences: str, last_visit: i64, admin: bool, password: i64, last_used: i64 }
 
-/// The user of an app password. Never an admin: only Authelia's headers say who is one.
+/// The user of an app password. Never an admin: that needs a session.
 pub fn by_app_password(typed: str, now: i64) -> Option<User> needs { sql.Db } fails { sql.Error } {
     if typed.len() > 100 { return .None }
-    let .Some(h) = sql"SELECT u.id, u.name, u.display_name, u.preferences, u.last_visit, p.id AS password, p.last_used FROM app_passwords p JOIN users u ON u.id = p.user_id
+    let .Some(h) = sql"SELECT u.id, u.name, u.display_name, u.preferences, u.last_visit, u.admin, p.id AS password, p.last_used FROM app_passwords p JOIN users u ON u.id = p.user_id
         WHERE p.hash = ${hashed(tidy_password(typed))}".query_opt<Holder>()? else { return .None }
     if now - h.last_used >= HOUR { let _ = sql"UPDATE app_passwords SET last_used = $now WHERE id = ${h.password}".exec()? }
-    .Some(user(Stored { id: h.id, display_name: h.display_name.clone(), preferences: h.preferences.clone(), last_visit: h.last_visit }, h.name, false))
+    let found = user(Stored { id: h.id, display_name: h.display_name.clone(), preferences: h.preferences.clone(), last_visit: h.last_visit }, h.name, false)
+    found.limited = !h.admin
+    .Some(found)
 }

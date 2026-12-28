@@ -149,3 +149,158 @@ test "the private feeds of a removed account are out of reach, also for the next
         assert count("SELECT count(*) AS n FROM feeds")? == 1
     }
 }
+
+@derive(sql.Row)
+struct Text { t: str }
+
+priv fn rules(open: bool, allowed: Vec<str>, admins: Vec<str>) -> reader.serve.Settings {
+    reader.serve.Settings {
+        address: 0, port: 0, sync_address: 0, sync_port: 0, url: "https://news.example", secret: "", admin_group: "", logout_url: "", dev_user: "", static_dir: "",
+        work: reader.work.Settings { data: "", private_hosts: [], program: "", key: reader.secret.Key { id: "", bytes: [] } }, open, allowed: allowed.clone(), admins: admins.clone()
+    }
+}
+
+/// Somebody whose id at the provider is "id-" and the name.
+priv fn person(name: str, verified: bool = true) -> reader.oidc.Identity {
+    reader.oidc.Identity { sub: "id-$name", name: name.clone(), display_name: "$name Lee", email: "$name@example.com", verified, groups: ["readers", "people"] }
+}
+
+/// The name, or why there is no account.
+priv fn entered(who: reader.oidc.Identity, s: reader.serve.Settings) -> str needs { sql.Db } fails { sql.Error } {
+    match enter(who, s, NOW)? {
+        .Ok(u) => "${u.name}${if u.admin { " admin" } else { "" }}${if u.limited { " limited" } else { "" }}"
+        .Err(why) => why.clone()
+    }
+}
+
+test "who may create an account" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let closed = rules(false, ["ann@example.com", "pat@example.com"], ["root@example.com", "group:Staff"])
+        assert entered(person("ann"), closed)? == "ann limited"
+        assert entered(person("eve"), closed)? == "Registration is closed. Ask the admin to add eve@example.com."
+        assert entered(person("pat", false), closed)? == "Registration is closed, and your sign-in provider does not confirm that pat@example.com is your address."
+        let silent = person("pat", false)
+        silent.email = ""
+        assert entered(silent, closed)? == "Registration is closed, and your sign-in provider does not tell Reader your email address."
+        assert entered(person("root", false), closed)?.starts_with("Registration is closed")
+        assert count("SELECT count(*) AS n FROM users")? == 1
+        assert entered(person("root"), closed)? == "root admin"
+        let boss = person("boss", false)
+        boss.groups = ["readers", "Staff"]
+        assert entered(boss, closed)? == "boss admin"
+        assert entered(person("eve", false), rules(true, [], []))? == "eve limited"
+        assert count("SELECT count(*) AS n FROM users")? == 4
+        assert count("SELECT count(*) AS n FROM users WHERE admin = 1")? == 2
+    }
+}
+
+test "nobody is an admin by accident" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        assert entered(person("root", false), rules(true, [], ["root@example.com"]))? == "root limited"
+        let odd = person("odd")
+        // Neither the name of a group nor an empty address is an admin's address.
+        odd.groups = ["root@example.com", "staff", "Staff2", ""]
+        odd.email = ""
+        assert entered(odd, rules(true, [], ["root@example.com", "group:Staff"]))? == "odd limited"
+        assert entered(person("ann"), rules(true, [], []))? == "ann limited"
+    }
+}
+
+test "an account belongs to the provider's id, not to the name or address" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let open = rules(true, [], [])
+        assert entered(person("ann"), open)? == "ann limited"
+        // The list matters only for new accounts.
+        let closed = rules(false, [], [])
+        let ann = person("ann", false)
+        ann.name = "annie"
+        ann.email = "new@example.com"
+        ann.display_name = "Annie"
+        assert entered(ann, closed)? == "ann limited"
+        assert sql.query_one<Text>("SELECT display_name AS t FROM users", [])?.t == "Annie"
+        let other = person("ann")
+        other.sub = "id-2"
+        assert entered(other, open)? == "The name ann is taken in this Reader. Ask the admin."
+        assert count("SELECT count(*) AS n FROM users")? == 1
+    }
+}
+
+test "an account of version 0.1 goes to the first person with its name" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO users(id, name) VALUES(7, 'ann'), (8, 'bo')")?
+        let closed = rules(false, [], [])
+        assert entered(person("Ann"), closed)?.starts_with("Registration is closed")
+        assert enter(person("ann"), closed, NOW)? is .Ok(u) && u.id == 7
+        let other = person("ann")
+        other.sub = "id-2"
+        assert entered(other, closed)?.contains("is taken")
+        let nobody = person("eve")
+        nobody.sub = ""
+        assert entered(nobody, closed)?.starts_with("Registration is closed")
+        assert count("SELECT count(*) AS n FROM users WHERE sub = ''")? == 1
+    }
+}
+
+test "a session lasts seven days" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let s = rules(true, [], ["ann@example.com"])
+        let .Ok(ann) = enter(person("ann"), s, NOW)? else {
+            assert false
+            return
+        }
+        let .Ok(bo) = enter(person("bo"), s, NOW)? else {
+            assert false
+            return
+        }
+        let token = open_session(ann, NOW)?
+        let other = open_session(bo, NOW)?
+        assert token.len() == 43 && token != other
+        assert by_session(token, NOW + 7 * 86_400 - 1)? is .Some(u) && u.name == "ann" && u.admin && !u.limited
+        assert by_session(token, NOW + 7 * 86_400)? is .None
+        assert by_session(other, NOW)? is .Some(u) && u.name == "bo" && !u.admin && u.limited
+        for wrong in ["", "x", "${token}a", "a".repeat(100_000)] { assert by_session(wrong, NOW)? is .None }
+        assert count("SELECT count(*) AS n FROM sessions WHERE hash LIKE '%$token%'")? == 0
+        end_session(token)?
+        assert by_session(token, NOW)? is .None
+        assert by_session(other, NOW)? is .Some(_)
+        remove(bo.id)?
+        assert by_session(other, NOW)? is .None
+        assert count("SELECT count(*) AS n FROM sessions")? == 0
+    }
+}
+
+test "a visit is written once an hour, and ended sessions are cleaned up" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let .Ok(ann) = enter(person("ann"), rules(true, [], []), NOW)? else {
+            assert false
+            return
+        }
+        let token = open_session(ann, NOW)?
+        let _ = by_session(token, NOW + 3_599)?
+        assert count("SELECT last_visit AS n FROM users")? == NOW
+        let _ = by_session(token, NOW + 3_600)?
+        assert count("SELECT last_visit AS n FROM users")? == NOW + 3_600
+        reader.store.clean_up(NOW + 7 * 86_400 - 1)?
+        assert count("SELECT count(*) AS n FROM sessions")? == 1
+        reader.store.clean_up(NOW + 7 * 86_400)?
+        assert count("SELECT count(*) AS n FROM sessions")? == 0
+    }
+}
+
+test "who is an admin is decided at each sign-in" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        let s = rules(true, [], ["group:people"])
+        let .Ok(ann) = enter(person("ann"), s, NOW)? else {
+            assert false
+            return
+        }
+        assert ann.admin
+        let phone = new_app_password(ann.id, "Phone", NOW)?
+        // Phones never act as an admin, but have an admin's limits.
+        assert by_app_password(phone, NOW)? is .Some(u) && !u.admin && !u.limited
+        let left = person("ann")
+        left.groups = []
+        assert entered(left, s)? == "ann limited"
+        assert by_app_password(phone, NOW)? is .Some(u) && !u.admin && u.limited
+    }
+}
