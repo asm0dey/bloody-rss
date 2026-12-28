@@ -98,29 +98,31 @@ pub fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
 /// Whether the address is one for phones, known or not.
 pub fn speaks(req: http.Request) -> bool { req.path().starts_with("/reader/api/") || req.path().starts_with("/accounts/") }
 
-pub fn respond(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Stdio, reader.slow.Gate } {
-    try { answer(req)? } catch { e => {
+/// `most` counts for people who are not admins.
+pub fn respond(req: http.Request, most: reader.library.Amounts) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Stdio, reader.slow.Gate } {
+    try { answer(req, most)? } catch { e => {
         std.sys.Stdio.eprintln("reader serve: database: $e")
         http.Response.text(503, reader.slow.BUSY.clone())
     } }
 }
 
-priv fn answer(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, reader.slow.Gate } fails { sql.Error } {
+priv fn answer(req: http.Request, most: reader.library.Amounts) -> http.Response needs { sql.Db, std.sys.Clock, reader.slow.Gate } fails { sql.Error } {
     let now = reader.work.now()
     let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
     if req.route_id == LOGIN { return sign_in(form, now)? }
     if !req.path().starts_with("/reader/api/") { return http.Response.text(404, "Not Found") }
     let .Some(user) = reader.account.by_app_password(secret(req), now)? else { return refused() }
     if http.unmatched_response(req) is .Some(r) { return r }
+    let most = reader.account.limits(user, most)
     match req.route_id {
         // Tokens against forged forms protect cookies, and there are none here.
         TOKEN => http.Response.text(200, "reader")
         SUBSCRIPTIONS => http.Response.json(200, Subscriptions { subscriptions: reader.library.shelves(user.id)?.map({ s => subscription(s) }) })
         IDS => item_ids(user.id, http.Form.parse(std.text.from_utf8_lossy(req.query())))?
         CONTENTS => contents(user.id, all(form, "i"))?
-        EDIT_TAG => edit_tag(user.id, form)?
+        EDIT_TAG => edit_tag(user.id, form, most.stars)?
         EDIT_FEED => edit_feed(user.id, form)?
-        ADD_FEED => add_feed(user.id, (http.Form.get_cloned(form, "quickadd") ?? "").trim(), now)?
+        ADD_FEED => add_feed(user.id, (http.Form.get_cloned(form, "quickadd") ?? "").trim(), now, most.feeds)?
         RENAME_TAG => rename_tag(user.id, http.Form.get_cloned(form, "s") ?? "", http.Form.get_cloned(form, "dest") ?? "")?
         DROP_TAG => drop_tag(user.id, http.Form.get_cloned(form, "s") ?? "")?
         _ => http.Response.json(200, Tags { tags: reader.library.folders(user.id)?.map({ d => Tag { id: "$LABEL${d.name}", kind: "folder" } }) })
@@ -204,8 +206,8 @@ priv fn known(tag: str) -> bool { tag == "read" || tag == "starred" }
 
 priv fn ok() -> http.Response { http.Response.text(200, "OK") }
 
-/// A phone that was offline can send articles that are gone. They are skipped, so that it does not send them again for ever.
-priv fn edit_tag(user: i64, form: [(str, str)]) -> http.Response needs { sql.Db } fails { sql.Error } {
+/// A phone that was offline can send articles that are gone, and stars above the limit. They are skipped, so that it does not send them again for ever.
+priv fn edit_tag(user: i64, form: [(str, str)], most: i64) -> http.Response needs { sql.Db } fails { sql.Error } {
     let names = all(form, "i")
     let add = all(form, "a").map({ a => after(a, "state") ?? "" })
     let remove = all(form, "r").map({ r => after(r, "state") ?? "" })
@@ -214,7 +216,7 @@ priv fn edit_tag(user: i64, form: [(str, str)]) -> http.Response needs { sql.Db 
     let ids = item_numbers(names)
     for (tags, on) in [(add, true), (remove, false)] {
         if tags.contains("read") { let _ = reader.library.set_read(user, ids, on)? }
-        if tags.contains("starred") { let _ = reader.library.set_starred(user, ids, on)? }
+        if tags.contains("starred") { let _ = reader.library.set_starred(user, ids, on, most)? }
     }
     ok()
 }
@@ -265,10 +267,10 @@ priv fn drop_tag(user: i64, id: str) -> http.Response needs { sql.Db } fails { s
 const LOCKED: str = "This feed needs a user name and password. Add it on the website."
 
 /// Apps expect the feed in the answer, so this waits for `reader find`.
-priv fn add_feed(user: i64, address: str, now: i64) -> http.Response needs { sql.Db, std.sys.Clock, reader.slow.Gate } fails { sql.Error } {
+priv fn add_feed(user: i64, address: str, now: i64, most: i64) -> http.Response needs { sql.Db, std.sys.Clock, reader.slow.Gate } fails { sql.Error } {
     if address.is_empty() { return bad("No address") }
     if !(reader.fetch.typed(address) is .Plain) { return not_added("", LOCKED) }
-    if reader.library.feed_at(user, address)? is .Some(_) { return follow(user, address, now)? }
+    if reader.library.feed_at(user, address)? is .Some(_) { return follow(user, address, now, most)? }
     if !reader.slow.Gate.enter() { return http.Response.text(503, reader.slow.BUSY.clone()) }
     defer reader.slow.Gate.leave()
     let lookup = reader.library.ask(user, address, now)?
@@ -280,7 +282,7 @@ priv fn add_feed(user: i64, address: str, now: i64) -> http.Response needs { sql
         if !l.asks.is_empty() { return not_added(address, LOCKED) }
         let .Ok(found) = try std.json.decode<Vec<reader.find.Found>>(l.found) else { break }
         if found.is_empty() { return not_added(address, l.why) }
-        return follow(user, found[0].url, now, found[0].title)?
+        return follow(user, found[0].url, now, most, found[0].title)?
     }
     not_added(address, "This took too long. Try again.")
 }
@@ -290,8 +292,10 @@ priv fn not_added(address: str, why: str) -> http.Response {
 }
 
 /// A feed that the user follows already stays where it is.
-priv fn follow(user: i64, url: str, now: i64, title: str = "") -> http.Response needs { sql.Db } fails { sql.Error } {
-    if !reader.library.shelves(user)?.any({ s => s.url == url }) { let _ = reader.library.subscribe(user, url, .None, now, title)? }
+priv fn follow(user: i64, url: str, now: i64, most: i64, title: str = "") -> http.Response needs { sql.Db } fails { sql.Error } {
+    if !reader.library.shelves(user)?.any({ s => s.url == url }) {
+        if reader.library.subscribe(user, url, .None, now, title, "", most)? is .None { return not_added(url, reader.page.full_of_feeds(reader.library.used(user)?.feeds, most)) }
+    }
     let .Some(shelf) = reader.library.shelves(user)?.find({ s => s.url == url }) else { return not_added(url, "Try again.") }
     http.Response.json(200, Added { num_results: 1, query: url.clone(), stream_id: "feed/${shelf.feed_id}", stream_name: shelf.feed.clone(), error: "" })
 }

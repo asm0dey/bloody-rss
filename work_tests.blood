@@ -299,11 +299,11 @@ test "a private feed is read with its login, and so are its pages" {
         let origin = "https://club.test:443"
         let good = reader.secret.seal_login(keyed().key, 1, origin, reader.secret.Login { user: "sam", password: "pw" })?
         let wrong = reader.secret.seal_login(keyed().key, 2, origin, reader.secret.Login { user: "sam", password: "no" })?
-        let one = reader.library.subscribe(1, "https://club.test/f?token=1", .None, 100, "", good)?
-        let two = reader.library.subscribe(2, "https://club.test/f?token=1", .None, 100, "", wrong)?
-        let three = reader.library.subscribe(3, "https://club.test/f?token=1", .None, 100)?
+        let one = reader.library.subscribe(1, "https://club.test/f?token=1", .None, 100, "", good)? ?? 0
+        let two = reader.library.subscribe(2, "https://club.test/f?token=1", .None, 100, "", wrong)? ?? 0
+        let three = reader.library.subscribe(3, "https://club.test/f?token=1", .None, 100)? ?? 0
         // Sealed for somebody else, as after a change of the key.
-        let lost = reader.library.subscribe(1, "https://club.test/lost", .None, 100, "", wrong)?
+        let lost = reader.library.subscribe(1, "https://club.test/lost", .None, 100, "", wrong)? ?? 0
         reader.library.set_full(1, one, true)?
         assert round(keyed())? == Round { checked: 4, broken: false }
         assert text("SELECT group_concat(id || ':' || last_error, ' ') AS t FROM (SELECT * FROM feeds ORDER BY id)")? ==
@@ -318,7 +318,7 @@ test "a private feed is read with its login, and so are its pages" {
 
 test "an answer to an old password says nothing about the new one" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        let id = reader.library.subscribe(1, "https://club.test/f", .None, 100, "", "OLD")?
+        let id = reader.library.subscribe(1, "https://club.test/f", .None, 100, "", "OLD")? ?? 0
         let due = reader.store.due(now(), 9)?[0].clone()
         assert reader.library.set_login(1, id, "NEW", 200)?
         for found in [Found.Bad { why: "The site refused the user name or password." }, .Same] {

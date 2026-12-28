@@ -64,7 +64,7 @@ const MAX_FORM: u64 = 10_485_760
 
 /// What became of a form.
 @derive(Copy)
-priv enum Outcome { Done, Unclear, Taken, Gone }
+priv enum Outcome { Done, Unclear, Taken, Full, Gone }
 
 /// Seconds after which nobody waits for the answer of `reader find` any more.
 const LOOKUP_LATE: i64 = 120
@@ -126,7 +126,7 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
     fn handle(mut req: http.Request) -> http.Response {
         if req.route_id == HEALTH { return health() }
         if req.route_id == STATIC { return file(req, settings.static_dir) }
-        if reader.sync.speaks(req) { return reader.sync.respond(req) }
+        if reader.sync.speaks(req) { return reader.sync.respond(req, most(settings)) }
         try {
             let user = visitor(req, settings)?
             if req.route_id >= SIGN_IN && req.route_id <= SIGNED_OUT { return door(req, user is .Some(_), settings, version)?.with_header("Cache-Control", "no-store") }
@@ -219,7 +219,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     let only_admins = req.route_id == PEOPLE || req.route_id == REMOVE || req.route_id >= CHECK && req.route_id <= STOP
     if only_admins && !user.admin { return missing(user, version, "There is no page at this address.") }
     let shell = reader.page.Shell { user: user.clone(), version: version.clone(), sign_out: settings.dev_user.is_empty() }
-    if req.route_id == IMPORT { return page(200, import_page(req, shell, "", .None)?) }
+    if req.route_id == IMPORT { return page(200, import_page(req, shell, settings, "", .None)?) }
     if req.route_id == DOWNLOAD {
         return http.Response.text(200, reader.opml.write(reader.library.shelves(user.id)?)).with_header("Content-Type", "text/x-opml; charset=utf-8")
             .with_header("Content-Disposition", "attachment; filename=\"feeds.opml\"").with_header("X-Content-Type-Options", "nosniff").with_header("Cache-Control", "no-store")
@@ -227,8 +227,8 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     if req.route_id == UPLOAD {
         if foreign(req, settings) { return not_ours() }
         return match uploaded(req, user, settings)? {
-            .Ok(added) => page(200, import_page(req, shell, "", .Some(added))?)
-            .Err(why) => page(400, import_page(req, shell, why, .None)?)
+            .Ok(added) => page(200, import_page(req, shell, settings, "", .Some(added))?)
+            .Err(why) => page(400, import_page(req, shell, settings, why, .None)?)
         }
     }
     if req.route_id >= FEEDS && req.route_id <= PEOPLE {
@@ -242,7 +242,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
                 reader.page.feeds_page(shell, shelves, reader.library.folders(user.id)?, names)
             }
             PEOPLE => reader.page.people_page(shell, reader.account.people()?, number(http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "remove")), settings.open)
-            _ => reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, "", reader.karakeep.of(user.id)?)
+            _ => preferred(shell, settings, "", reader.karakeep.of(user.id)?)?
         })
     }
     if req.route_id < READ { return read(req, user, version)? }
@@ -251,7 +251,8 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         .Err(answer) => return answer
     }
     if req.route_id == ASK { return ask(user, form, settings.work.key)? }
-    if req.route_id == SUBSCRIBE { return if subscribe(user, form)? is .Some(path) { go(path) } else { unclear() } }
+    let limits = reader.account.limits(user, most(settings))
+    if req.route_id == SUBSCRIBE { return subscribe(user, form, limits.feeds)? }
     if req.route_id == FEED_PASSWORD {
         let feed = number(req.param(0))
         let .Some(shelf) = reader.library.shelves(user.id)?.find({ s => s.feed_id == feed && s.private == 1 }) else { return missing(user, version, "You have no private feed at this address.") }
@@ -278,7 +279,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         let .Some(address) = reader.fetch.base(typed) else {
             // Nothing of it is kept or shown, because it may hold a password.
             let wrong = reader.karakeep.Connection { address: "", state: "done", why: "This is not a web address." }
-            return page(400, reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, "", .Some(wrong)))
+            return page(400, preferred(shell, settings, "", .Some(wrong))?)
         }
         reader.karakeep.connect(user.id, address, reader.karakeep.sealed(settings.work.key, user.id, address, api_key)?)?
         return go("/settings#karakeep")
@@ -286,7 +287,7 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
     if req.route_id == NEW_APP {
         // The password is only in this answer, so there is no redirect.
         let password = reader.account.new_app_password(user.id, field(form, "name"), reader.work.now())?
-        return page(200, reader.page.settings_page(shell, settings.url, reader.account.app_passwords(user.id)?, password, reader.karakeep.of(user.id)?))
+        return page(200, preferred(shell, settings, password, reader.karakeep.of(user.id)?)?)
     }
     if req.route_id >= CHECK && req.route_id <= STOP {
         let id = number(.Some(field(form, "id")))
@@ -302,9 +303,13 @@ priv fn answer(req: http.Request, user: reader.account.User, settings: reader.se
         }
         return go("/settings/import")
     }
-    match act(req.route_id, number(req.param(0)), user, form)? {
+    match act(req.route_id, number(req.param(0)), user, form, limits.stars)? {
         .Done => {}
         .Unclear => return unclear()
+        .Full => {
+            let why = reader.page.full_of_stars(reader.library.used(user.id)?.stars, limits.stars)
+            return if req.header("X-Pane") is .Some(_) { http.Response.text(409, why) } else { sentence(409, why) }
+        }
         .Taken => return sentence(409, "You already have a folder with this name.")
         .Gone => return missing(user, version, "Your change was not saved. The article is gone, or you no longer follow its feed.")
     }
@@ -324,10 +329,18 @@ priv fn foreign(req: http.Request, settings: reader.serve.Settings) -> bool { re
 priv fn not_ours() -> http.Response { sentence(403, "This form did not come from Reader.") }
 
 /// `trouble` and `added` are about the file that was just sent.
-priv fn import_page(req: http.Request, shell: reader.page.Shell, trouble: str, added: Option<reader.library.Added>) -> html.Html needs { sql.Db } fails { sql.Error } {
+priv fn import_page(req: http.Request, shell: reader.page.Shell, settings: reader.serve.Settings, trouble: str, added: Option<reader.library.Added>) -> html.Html needs { sql.Db } fails { sql.Error } {
     let again = http.Form.get_cloned(http.Form.parse(std.text.from_utf8_lossy(req.query())), "again") is .Some(_)
     let (own, others) = if shell.user.admin { reader.import.latest(shell.user.id)? } else { (Option<reader.import.Import>.None, false) }
-    reader.page.import_page(shell, own, others, again, trouble, added)
+    reader.page.import_page(shell, own, others, again, trouble, added, settings.max_feeds)
+}
+
+/// What people who are not admins may have at most.
+priv fn most(s: reader.serve.Settings) -> reader.library.Amounts { reader.library.Amounts { feeds: s.max_feeds, stars: s.max_stars } }
+
+/// The first page of the settings.
+priv fn preferred(shell: reader.page.Shell, settings: reader.serve.Settings, fresh: str, keep: Option<reader.karakeep.Connection>) -> html.Html needs { sql.Db } fails { sql.Error } {
+    reader.page.settings_page(shell, settings.url, reader.account.app_passwords(shell.user.id)?, fresh, keep, reader.library.used(shell.user.id)?, reader.account.limits(shell.user, most(settings)))
 }
 
 /// Subscribes to the feeds of an OPML file. The error is a sentence for the user.
@@ -359,7 +372,8 @@ priv fn uploaded(req: http.Request, user: reader.account.User, settings: reader.
             }
         }
     }
-    let added = reader.library.subscribe_all(user.id, open, reader.work.now())?
+    let most = reader.account.limits(user, most(settings)).feeds
+    let added = reader.library.subscribe_all(user.id, open, reader.work.now(), most)?
     let shelves = reader.library.shelves(user.id)?
     for (f, login) in own {
         if shelves.any({ s => s.private == 1 && s.url == f.url }) {
@@ -370,8 +384,12 @@ priv fn uploaded(req: http.Request, user: reader.account.User, settings: reader.
             bad.push(if f.title.is_empty() { f.url.clone() } else { f.title.clone() })
             continue
         }
+        let .Some(feed) = reader.library.subscribe(user.id, f.url, .None, reader.work.now(), "", secret, most)? else {
+            added.left += 1
+            continue
+        }
         let _ = reader.library.add_folder(user.id, f.folder)?
-        let feed = reader.library.subscribe(user.id, f.url, reader.library.folder_named(user.id, f.folder)?, reader.work.now(), "", secret)?
+        reader.library.move_feed(user.id, feed, reader.library.folder_named(user.id, f.folder)?)?
         reader.library.rename_feed(user.id, feed, f.title)?
         added.new += 1
     }
@@ -451,11 +469,11 @@ priv fn looked(req: http.Request, user: reader.account.User, version: str, key: 
 }
 
 /// The page with the new feeds, or `None` if the form is not complete.
-priv fn subscribe(user: reader.account.User, form: [(str, str)]) -> Option<str> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn subscribe(user: reader.account.User, form: [(str, str)], most: i64) -> http.Response needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let urls: Vec<str> = []
     for pair in form {
         if pair.0 != "url" { continue }
-        let .Some(target) = reader.fetch.parse_target(pair.1) else { return .None }
+        let .Some(target) = reader.fetch.parse_target(pair.1) else { return unclear() }
         urls.push(target.url.clone())
     }
     let from = number(.Some(field(form, "lookup")))
@@ -475,25 +493,30 @@ priv fn subscribe(user: reader.account.User, form: [(str, str)]) -> Option<str> 
         login = l.login.clone()
     }
     // Its login is used up, so the page asks for it again.
-    if !locked.is_empty() && login.is_empty() { return .Some("/add/$from?for=$wanted") }
+    if !locked.is_empty() && login.is_empty() { return go("/add/$from?for=$wanted") }
     let chosen = field(form, "folder")
-    if urls.is_empty() || !chosen.is_empty() && chosen != "new" && number(.Some(chosen.clone())) == 0 { return .None }
+    if urls.is_empty() || !chosen.is_empty() && chosen != "new" && number(.Some(chosen.clone())) == 0 { return unclear() }
     let folder: Option<i64> = if chosen == "new" {
         let name = field(form, "new_folder")
         let known = reader.library.folder_named(user.id, name)?
         if known is .None { known = reader.library.add_folder(user.id, name)? }
-        if known is .None { return .None }
+        if known is .None { return unclear() }
         known
     } else if chosen.is_empty() { .None } else { .Some(number(.Some(chosen))) }
     let feed: i64 = 0
-    for url in urls { feed = reader.library.subscribe(user.id, url, folder, reader.work.now(), "", if locked.contains(url) { login.clone() } else { "" })? }
+    for url in urls {
+        let .Some(id) = reader.library.subscribe(user.id, url, folder, reader.work.now(), "", if locked.contains(url) { login.clone() } else { "" }, most)? else {
+            return sentence(409, reader.page.full_of_feeds(reader.library.used(user.id)?.feeds, most))
+        }
+        feed = id
+    }
     if !locked.is_empty() { reader.library.forget_login(user.id, from)? }
-    if urls.len() == 1 { return .Some("/feed/$feed") }
-    .Some(if folder is .Some(id) { "/folder/$id" } else { "/all" })
+    if urls.len() == 1 { return go("/feed/$feed") }
+    go(if folder is .Some(id) { "/folder/$id" } else { "/all" })
 }
 
 /// `id` is the one in the address, or 0.
-priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) -> Outcome needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)], most: i64) -> Outcome needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let on: Option<bool> = match field(form, "value") {
         "1" => .Some(true)
         "0" => .Some(false)
@@ -513,7 +536,7 @@ priv fn act(route: u32, id: i64, user: reader.account.User, form: [(str, str)]) 
             let entry = number(.Some(field(form, "id")))
             let .Some(on) = on else { return .Unclear }
             if entry == 0 { return .Unclear }
-            if !reader.library.set_starred(user.id, [entry], on)? { return .Gone }
+            if !reader.library.set_starred(user.id, [entry], on, most)? { return if most > 0 && reader.library.used(user.id)?.stars >= most { .Full } else { .Gone } }
         }
         READ_ALL => {
             let upto = number(.Some(field(form, "upto")))

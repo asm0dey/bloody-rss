@@ -234,16 +234,16 @@ test "a new subscription starts with the newest twenty articles" {
         set_up()?
         for i in 100i64..130 { entry(i, 3, 1_000 + i)? }
         sql.exec_script("DELETE FROM subscriptions WHERE user_id = 1 AND feed_id = 3; UPDATE feeds SET orphaned_at = 5, next_check = 9000, checked_at = 8000 WHERE id = 3")?
-        assert subscribe(1, "https://e.org/3", .Some(1), 9_000)? == 3
+        assert subscribe(1, "https://e.org/3", .Some(1), 9_000)? == .Some(3)
         assert shown(1, .Feed { id: 3 }, .Unread)?.split(" ").len() == 20
         assert shown(1, .Feed { id: 3 }, .Unread)?.ends_with(" 111 110")
         assert numbers("SELECT count(*) AS n FROM feeds WHERE orphaned_at IS NOT NULL")? == "0"
         // Again: only the folder changes.
         let _ = set_read(1, [129, 128], true)?
-        assert subscribe(1, "https://e.org/3", .None, 9_000)? == 3
+        assert subscribe(1, "https://e.org/3", .None, 9_000)? == .Some(3)
         assert shown(1, .Feed { id: 3 }, .Unread)?.split(" ").len() == 18
         assert numbers("SELECT count(*) AS n FROM subscriptions WHERE user_id = 1 AND feed_id = 3 AND folder_id IS NULL")? == "1"
-        let id = subscribe(2, "https://new.example/feed", .Some(1), 9_000)?
+        let id = subscribe(2, "https://new.example/feed", .Some(1), 9_000)? ?? 0
         assert numbers("SELECT next_check AS n FROM feeds WHERE url = 'https://new.example/feed'")? == "0"
         // Folder 1 belongs to user 1.
         assert numbers("SELECT count(*) AS n FROM subscriptions WHERE feed_id = $id AND folder_id IS NULL")? == "1"
@@ -321,6 +321,59 @@ test "a feed with a problem can be tried again sooner" {
 
 priv fn outline(folder: str, title: str, url: str) -> reader.opml.Outline { reader.opml.Outline { url: url.clone(), title: title.clone(), folder: folder.clone() } }
 
+test "nobody follows more feeds than allowed" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        // User 2 follows one, user 1 three.
+        assert subscribe(2, "https://e.org/1", .None, NOW, "", "", 2)? == .Some(1)
+        assert subscribe(2, "https://new.test/", .None, NOW, "", "", 2)? is .None
+        assert subscribe(2, "https://new.test/", .None, NOW, "", "SEALED", 2)? is .None
+        assert sql.query_one<Number>("SELECT count(*) AS n FROM feeds", [])?.n == 3
+        // One that is followed already is no third, also when a password comes to it.
+        assert subscribe(2, "https://e.org/1", .Some(3), NOW, "", "", 2)? == .Some(1)
+        assert subscribe(2, "https://e.org/1", .None, NOW, "", "SEALED", 2)? is .Some(own) && own > 3
+        assert used(2)? == Amounts { feeds: 2, stars: 1 }
+        // Who has more keeps them, and nobody else counts.
+        assert subscribe(1, "https://new.test/", .None, NOW, "", "", 2)? is .None
+        assert used(1)? == Amounts { feeds: 3, stars: 2 }
+        assert subscribe(1, "https://new.test/", .None, NOW)? is .Some(_)
+    }
+}
+
+test "a file adds as many feeds as fit" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        let list = [outline("New", "A", "https://a.test/"), outline("Bo", "", "https://e.org/3"), outline("Late", "B", "https://b.test/"), outline("", "A again", "https://a.test/"), outline("", "C", "https://c.test/"), outline("", "D", "https://d.test/"), outline("", "E", "https://e.test/")]
+        let added = subscribe_all(2, list, NOW, 2)?
+        assert added.new == 1 && added.left == 4 && added.known == 2 && added.bad.is_empty()
+        assert std.text.join(shelves(2)?.map({ s => s.url.clone() }), " ").contains("https://a.test/")
+        assert sql.query_one<Number>("SELECT count(*) AS n FROM feeds", [])?.n == 4
+        // No folder for those that were left out.
+        assert std.text.join(folders(2)?.map({ f => f.name.clone() }), ",") == "Bo,New"
+        let none = subscribe_all(1, list, NOW, 2)?
+        assert none.new == 0 && none.left == 5
+        assert subscribe_all(1, list, NOW)?.left == 0
+    }
+}
+
+test "nobody keeps more stars than allowed" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        assert !set_starred(1, [3], true, 2)?
+        assert numbers(STARRED)? == "1 4"
+        // The one that has a star already takes no new place.
+        assert set_starred(1, [1, 2, 3, 6], true, 3)?
+        assert used(1)?.stars == 3
+        let _ = set_starred(1, [1, 2, 3, 4, 6], true, 3)?
+        assert used(1)?.stars == 3
+        assert set_starred(1, [1], false, 3)?
+        assert used(1)?.stars == 2
+        // Who has more can take stars away and keeps the others.
+        assert !set_starred(1, [6], true, 1)? && used(1)?.stars == 2
+        assert set_starred(1, [1, 2, 3, 4, 6], true)? && used(1)?.stars == 5
+    }
+}
+
 test "many feeds at once" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(sql.sqlite.MemoryOptions { migrations: reader.store.migrations() }) } {
         sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bob'); INSERT INTO feeds(id, url, title, orphaned_at, next_check, checked_at) VALUES(1, 'https://a.test/', 'A', NULL, 500, 1), (2, 'https://b.test/', 'B', 7, 5000, 1); INSERT INTO folders(id, user_id, name) VALUES(1, 1, 'News'), (2, 2, 'Theirs');
@@ -351,9 +404,9 @@ const LOCKED: str = "https://club.test/f"
 /// Users 1 and 2 follow one address with a password, user 3 without. Each copy has two articles, and user 3's has an error.
 priv fn copies() -> (i64, i64, i64) needs { sql.Db } fails { sql.Error } {
     sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo'), (3, 'cy')")?
-    let a = subscribe(1, LOCKED, .None, NOW, "Club", "SEALED1")?
-    let b = subscribe(2, LOCKED, .None, NOW, "Club", "SEALED2")?
-    let c = subscribe(3, LOCKED, .None, NOW, "Club")?
+    let a = subscribe(1, LOCKED, .None, NOW, "Club", "SEALED1")? ?? 0
+    let b = subscribe(2, LOCKED, .None, NOW, "Club", "SEALED2")? ?? 0
+    let c = subscribe(3, LOCKED, .None, NOW, "Club")? ?? 0
     let id: i64 = 0
     for feed in [a, b, c, a, b, c] {
         id += 1
@@ -389,10 +442,10 @@ test "nobody sees the private copy of somebody else" {
 test "the same address again finds the private copy" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo')")?
-        let a = subscribe(1, LOCKED, .None, NOW, "Club", "SEALED")?
+        let a = subscribe(1, LOCKED, .None, NOW, "Club", "SEALED")? ?? 0
         assert feed_at(1, LOCKED)? == .Some(a)
         assert feed_at(2, LOCKED)? is .None
-        assert subscribe(1, LOCKED, .None, NOW)? == a
+        assert subscribe(1, LOCKED, .None, NOW)? == .Some(a)
         let many = subscribe_all(1, [reader.opml.Outline { url: LOCKED, title: "", folder: "" }], NOW)?
         assert many.new == 0 && many.known == 1
         assert sql"SELECT count(*) AS n FROM feeds".query_one<Number>()?.n == 1
@@ -411,10 +464,10 @@ test "leaving a private copy deletes its login" {
         assert sql"SELECT count(*) AS n FROM feeds WHERE id = $b AND login = 'SEALED2'".query_one<Number>()?.n == 1
         assert shown(1, .Everything, .Starred)? == "1"
         // Without a password it is the copy of everybody.
-        assert subscribe(1, LOCKED, .None, NOW)? == c
+        assert subscribe(1, LOCKED, .None, NOW)? == .Some(c)
         assert shown(1, .Everything, .All)? == "6 3"
         // With one the old copy comes back, and the shared one goes.
-        assert subscribe(1, LOCKED, .None, NOW, "", "NEW")? == a
+        assert subscribe(1, LOCKED, .None, NOW, "", "NEW")? == .Some(a)
         assert shown(1, .Everything, .All)? == "4 1"
         assert sql"SELECT count(*) AS n FROM unread WHERE user_id = 1 AND feed_id = $c".query_one<Number>()?.n == 0
         assert shelves(3)?.len() == 1

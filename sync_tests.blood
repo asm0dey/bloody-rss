@@ -6,9 +6,9 @@ const API: str = "/reader/api/0"
 priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
 
 /// Only the addresses of phones.
-layer Phones: http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio, reader.slow.Gate } {
+layer Phones(most: reader.library.Amounts): http.App needs { sql.Db, std.sys.Clock, std.sys.Stdio, reader.slow.Gate } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { routes(mut b)? }
-    fn handle(mut req: http.Request) -> http.Response { respond(req) }
+    fn handle(mut req: http.Request) -> http.Response { respond(req, most) }
 }
 
 priv fn body(r: http.Response) -> str {
@@ -39,7 +39,7 @@ priv fn phone(password: str) -> str { "Authorization: GoogleLogin auth=$password
 
 test "a phone app signs in with an app password" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let _ = set_up()?
             let password = reader.account.new_app_password(1, "Tablet", NOW)?
             // The keyboard of a phone likes to write a capital first.
@@ -64,7 +64,7 @@ test "a phone app signs in with an app password" {
 
 test "nothing opens without an app password" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let ann = set_up()?.0
             let paths: Vec<(http.Method, str)> = [(.Get, "/token"), (.Get, "/subscription/list"), (.Get, "/tag/list"), (.Get, "/stream/items/ids?s=feed/1"), (.Post, "/stream/items/contents"), (.Post, "/edit-tag"),
                 (.Post, "/subscription/quickadd"), (.Post, "/subscription/edit"), (.Post, "/rename-tag"), (.Post, "/disable-tag"), (.Get, "/nothing")]
@@ -90,7 +90,7 @@ layer Full: reader.slow.Gate {
 
 test "a phone does not wait for a feed when too many others do" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { Full, Phones } {
+        provide { Full, Phones(reader.library.Amounts {}) } {
             let ann = set_up()?.0
             let r = http.call(.Post, "$API/subscription/quickadd", ann, "quickadd=https://e.org/new")
             assert r.status == 503 && body(r) == "Reader is busy. Try again in a moment."
@@ -102,7 +102,7 @@ test "a phone does not wait for a feed when too many others do" {
 
 test "the feeds and folders of a user" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let (ann, bo) = set_up()?
             let r = http.call(.Get, "$API/subscription/list?output=json", ann)
             assert r.status == 200
@@ -136,7 +136,7 @@ priv fn articles() needs { sql.Db } fails { sql.Error } {
 
 test "the ids of each stream" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let (ann, bo) = set_up()?
             articles()?
             let state = "user/-/state/com.google"
@@ -167,7 +167,7 @@ test "the ids of each stream" {
 
 test "ids come in pages without gaps, also when an article arrives" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let ann = set_up()?.0
             articles()?
             let first = http.call(.Get, "$API/stream/items/ids?s=user/-/state/com.google/reading-list&n=2", ann)
@@ -186,7 +186,7 @@ test "ids come in pages without gaps, also when an article arrives" {
 
 test "the contents of articles" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let (ann, bo) = set_up()?
             articles()?
             let _ = sql"UPDATE entries SET audio = 'https://e.org/a.mp3', title = '', link = '' WHERE id = 5".exec()?
@@ -215,7 +215,7 @@ priv fn send(who: str, path: str, form: str) -> u16 needs { http.App, std.sys.Cl
 
 test "read marks and stars" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let (ann, bo) = set_up()?
             articles()?
             let state = "user/-/state/com.google"
@@ -259,7 +259,7 @@ priv fn feeds(user: i64) -> str needs { sql.Db } fails { sql.Error } {
 
 test "a phone app renames, moves and leaves feeds" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let (ann, bo) = set_up()?
             sql.exec_script("UPDATE folders SET name = 'News' WHERE id = 1")?
             assert send(ann, "subscription/edit", "ac=edit&s=feed/1&t=Mine&a=user/-/label/Sea+%26+%D0%9B%D0%B5%D1%81/2") == 200
@@ -290,7 +290,7 @@ test "a phone app renames, moves and leaves feeds" {
 
 test "a phone app renames and deletes folders" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { reader.slow.Gate.Free, Phones } {
+        provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let (ann, bo) = set_up()?
             sql.exec_script("UPDATE folders SET name = 'News' WHERE id = 1; INSERT INTO folders(user_id, name) VALUES(1, 'Sea')")?
             let label = "user/-/label"
@@ -319,7 +319,7 @@ struct Count { n: i64 }
 
 test "a phone app adds a feed" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        provide { std.sys.Clock.Test, reader.slow.Gate.Free, Phones } {
+        provide { std.sys.Clock.Test, reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let (ann, bo) = set_up()?
             let add = "$API/subscription/quickadd"
             finder("[{\"url\":\"https://n.org/feed\",\"title\":\"New\",\"articles\":3},{\"url\":\"https://n.org/other\",\"title\":\"Other\",\"articles\":1}]", "")?
@@ -338,7 +338,7 @@ test "a phone app adds a feed" {
             assert feeds(2)? == "3  Bo, 4  -"
             assert body(http.call(.Post, add, ann, "quickadd=x.org")) == "{\"numResults\":0,\"query\":\"x.org\",\"error\":\"No feed was found at this address.\"}"
             // Each phone finds the copy of its own user.
-            let club = reader.library.subscribe(1, "https://club.test/f", .None, NOW, "Club", "SEALED")?
+            let club = reader.library.subscribe(1, "https://club.test/f", .None, NOW, "Club", "SEALED")? ?? 0
             assert body(http.call(.Post, add, ann, "quickadd=https://club.test/f")).contains("\"streamId\":\"feed/$club\"")
             assert body(http.call(.Post, add, bo, "quickadd=https://club.test/f")).contains("\"numResults\":0")
             assert !body(http.call(.Get, "$API/subscription/list", ann)).contains("SEALED")
@@ -361,6 +361,35 @@ test "a phone app adds a feed" {
             assert waited >= 19 && waited <= 25
             for wrong in ["", "quickadd=", "quickadd=+"] { assert http.call(.Post, add, ann, wrong).status == 400 }
             assert feeds(1)? == "1  Новости / 新聞 & 🦆, 2  -, 4  -"
+        }
+    }
+}
+
+test "a phone adds nothing above the limits" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Clock.Test, reader.slow.Gate.Free, Phones(reader.library.Amounts { feeds: 2, stars: 2 }) } {
+            let (ann, bo) = set_up()?
+            articles()?
+            let add = "$API/subscription/quickadd"
+            let why = "You follow 2 feeds, the most that this Reader allows. Unsubscribe from one first."
+            assert body(http.call(.Post, add, ann, "quickadd=https://e.org/3")) == "{\"numResults\":0,\"query\":\"https://e.org/3\",\"error\":\"$why\"}"
+            finder("[{\"url\":\"https://n.org/feed\",\"title\":\"New\",\"articles\":3}]", "")?
+            assert body(http.call(.Post, add, ann, "quickadd=n.org")).contains(why)
+            assert body(http.call(.Post, add, ann, "quickadd=https://e.org/1")).contains("\"streamId\":\"feed/1\"")
+            let state = "user/-/state/com.google"
+            let starred = "s=$state/starred"
+            let _ = send(ann, "edit-tag", "i=1&i=2&i=3&i=4&i=5&r=$state/starred")
+            // An error here could make the app send the star for ever.
+            assert send(ann, "edit-tag", "i=1&i=2&i=3&i=4&a=$state/starred") == 200
+            assert ids(ann, starred).split(" ").len() == 2
+            let before = ids(ann, starred)
+            assert send(ann, "edit-tag", "i=5&a=$state/starred&a=$state/read") == 200
+            assert ids(ann, starred) == before
+            // An admin stays without limits on the phone.
+            sql.exec_script("UPDATE users SET admin = 1 WHERE id = 1")?
+            assert send(ann, "edit-tag", "i=1&i=2&i=3&i=4&a=$state/starred") == 200
+            assert ids(ann, starred).split(" ").len() == 4
+            assert body(http.call(.Post, add, ann, "quickadd=https://e.org/3")).contains("\"streamId\":\"feed/3\"")
         }
     }
 }

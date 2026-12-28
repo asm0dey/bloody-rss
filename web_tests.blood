@@ -1057,7 +1057,7 @@ test "the password of a feed in the settings" {
                     let ann = signed("ann")?
                     assert !body(http.call(.Get, "/settings/feeds", ann)).contains("Private to you")
                     let login = reader.secret.seal_login(key(), 1, "https://club.test:443", reader.secret.Login { user: "sam", password: "geheim" })?
-                    let feed = reader.library.subscribe(1, CLUB, .None, 100, "Club", login)?
+                    let feed = reader.library.subscribe(1, CLUB, .None, 100, "Club", login)? ?? 0
                     let page = body(http.call(.Get, "/settings/feeds", ann))
                     assert page.split("Private to you").len() == 2 && page.split("/password\"").len() == 2
                     assert page.contains("action=\"/feed/$feed/password\"") && page.contains("name=\"user\"") && page.contains("value=\"sam\"") && !page.contains("geheim") && !page.contains(login)
@@ -1226,6 +1226,63 @@ test "nobody waits for the provider when too many others do" {
                         let r = http.call(.Get, path)
                         assert r.status == 503 && body(r).contains("Reader is busy. Try again in a moment.") && body(r).contains(">Try again</a>")
                     }
+                }
+            }
+        }
+    }
+}
+
+priv fn limited() -> reader.serve.Settings {
+    let s = site()
+    s.max_feeds = 2
+    s.max_stars = 1
+    s
+}
+
+test "limits for people who are not admins" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(index_file()) } {
+        provide { reader.search.Index.Live } {
+            provide { sql.sqlite.MemoryWith(main_file()) } {
+                provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(limited(), "v1") } {
+                    set_up()?
+                    let ann = signed("ann")?
+                    let bo = signed("bo")?
+                    let feeds = "You follow 2 feeds, the most that this Reader allows. Unsubscribe from one first."
+                    let r = http.call(.Post, "/subscribe", "$ann$ORIGIN", "url=https://x.example/a")
+                    assert r.status == 409 && body(r).contains(feeds)
+                    assert count("SELECT count(*) AS n FROM feeds")? == 2
+                    assert http.call(.Post, "/subscribe", "$ann$ORIGIN", "url=https://e.org/2&folder=1").header("Location") == .Some("/feed/2")
+                    // The first ones that fit stay.
+                    let some = http.call(.Post, "/subscribe", "$bo$ORIGIN", "url=https://x.example/a&url=https://x.example/b")
+                    assert some.status == 409 && body(some).contains(feeds)
+                    assert count("SELECT count(*) AS n FROM subscriptions s JOIN feeds f ON f.id = s.feed_id WHERE s.user_id = 2 AND f.url = 'https://x.example/a'")? == 1
+                    assert count("SELECT count(*) AS n FROM feeds WHERE url = 'https://x.example/b'")? == 0
+
+                    assert http.call(.Post, "/star", "$ann$ORIGIN", "id=1&value=1").status == 303
+                    let star = http.call(.Post, "/star", "$ann$ORIGIN", "id=2&value=1")
+                    assert star.status == 409 && body(star).contains("You have 1 star, the most that this Reader allows. Remove one first.")
+                    // The script shows the sentence.
+                    assert body(http.call(.Post, "/star", "$ann${ORIGIN}X-Pane: none\r\n", "id=2&value=1")) == "You have 1 star, the most that this Reader allows. Remove one first."
+                    assert http.call(.Post, "/star", "$ann$ORIGIN", "id=99&value=1").status == 409
+                    assert http.call(.Post, "/star", "$ann$ORIGIN", "id=1&value=0").status == 303
+                    assert http.call(.Post, "/star", "$ann$ORIGIN", "id=2&value=1").status == 303
+                    assert body(http.call(.Get, "/settings", ann)).contains("2 of 2 feeds, 1 of 1 star")
+
+                    let file = "<opml><body><outline text=\"News\" xmlUrl=\"https://e.org/2\"/><outline xmlUrl=\"https://c.test/\"/><outline text=\"Club\" xmlUrl=\"https://sam:hunter@club.test/feed\"/></body></opml>"
+                    let sent = body(http.call(.Post, "/import/opml", "$ann$ORIGIN$FORM", form_with(file)))
+                    assert sent.contains("0 feeds added") && sent.contains("You already follow 1 feed of this file.") && sent.contains("2 feeds were left out, because this Reader allows 2 feeds for each person.")
+                    assert count("SELECT count(*) AS n FROM feeds")? == 3
+
+                    // Who has more keeps them.
+                    sql.exec_script("INSERT INTO feeds(id, url) VALUES(50, 'https://m.test/1'), (51, 'https://m.test/2'); INSERT INTO subscriptions(user_id, feed_id) VALUES(1, 50), (1, 51)")?
+                    assert body(http.call(.Post, "/subscribe", "$ann$ORIGIN", "url=https://x.example/z")).contains("You follow 4 feeds, and this Reader allows 2. Unsubscribe from some first.")
+                    assert count("SELECT count(*) AS n FROM subscriptions WHERE user_id = 1")? == 4
+
+                    let eve = signed("eve", "admins")?
+                    for x in ["a", "b", "c", "d"] { assert http.call(.Post, "/subscribe", "$eve$ORIGIN", "url=https://x.example/$x").status == 303 }
+                    assert !body(http.call(.Get, "/settings", eve)).contains("of 2 feeds")
+                    let people = body(http.call(.Get, "/settings/people", eve))
+                    assert people.contains("Stars") && people.contains("<td>4</td><td>1</td>") && people.contains("<td>4</td><td>0</td>")
                 }
             }
         }

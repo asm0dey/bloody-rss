@@ -246,7 +246,7 @@ test "a feed with a password comes as a private copy, and a password changed in 
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         click("running")?
         // The shared copy never worked for them.
-        let shared = reader.library.subscribe(1, "https://club.test/f", .None, 100)?
+        let shared = reader.library.subscribe(1, "https://club.test/f", .None, 100)? ?? 0
         let _ = reader.library.subscribe(2, "https://club.test/f", .None, 100)?
         provide { std.sys.Dns.Memory, Miniflux(""), Later, Hand } {
             assert bring_all()? == "done 5 2 257 257 "

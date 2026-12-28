@@ -164,7 +164,7 @@ test "a site that wants a login gets one, and only that site" {
 
 test "an article of a private feed brings the login of that feed" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
-        let feed = reader.library.subscribe(1, "https://club.test/feed", .None, 100, "Club", "SEALED")?
+        let feed = reader.library.subscribe(1, "https://club.test/feed", .None, 100, "Club", "SEALED")? ?? 0
         sql.exec_script("INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(5, $feed, 'k', 'https://e.org/a', '', '', 0, '', '', '', 1, '', 0, 0, 0);
             INSERT INTO entry_body(entry_id, html, text) VALUES(5, 'own', 'own')")?
         assert reader.library.ask_full(1, 5, 100)?

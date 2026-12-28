@@ -61,7 +61,7 @@ silent = []
 threading.Thread(target=lambda: [silent.append(stuck.accept()) for _ in iter(int, 1)], daemon=True).start()
 
 env = {'PATH': os.environ['PATH'], 'READER_DATA': folder, 'READER_URL': URL, 'READER_SECRET_KEY': '00' * 32, 'READER_LISTEN': f'127.0.0.1:{PORT}', 'READER_STATIC': 'static',
-       'READER_PRIVATE_HOSTS': '127.0.0.1', 'READER_OIDC_ISSUER': f'https://127.0.0.1:{STUCK}', 'READER_OIDC_CLIENT_ID': 'reader', 'READER_OIDC_CLIENT_SECRET': 'x'}
+       'READER_PRIVATE_HOSTS': '127.0.0.1', 'READER_MAX_FEEDS': '10', 'READER_MAX_STARS': '450', 'READER_OIDC_ISSUER': f'https://127.0.0.1:{STUCK}', 'READER_OIDC_CLIENT_ID': 'reader', 'READER_OIDC_CLIENT_SECRET': 'x'}
 log = open(f'{folder}/log', 'w')
 server = subprocess.Popen([reader, 'serve'], env=env, stderr=log, stdout=log, preexec_fn=lambda: os.sched_setaffinity(0, {0} if ONE else os.sched_getaffinity(0)))
 for _ in range(100):
@@ -136,7 +136,17 @@ stars = db.execute('SELECT count(*) FROM starred').fetchone()[0]
 unread = db.execute('SELECT count(*) FROM unread').fetchone()[0]
 check('no change was lost', stars == sum(on(counts[k]) for k in (1, 3, 5, 7)) and unread == 800 - sum(on(counts[k]) for k in (0, 2, 4, 6)), f'{stars} stars, {unread} unread')
 
-# 4. Stopping while phones wait.
+# 4. Many at once at the limits.
+asked = [pool.submit(ask, 'POST', '/subscribe', form, f'url=http://127.0.0.1:{STUCK}/race/{n}') for n in range(40)]
+got = sorted(f.result()[0] for f in asked)
+feeds = db.execute('SELECT count(*) FROM subscriptions').fetchone()[0]
+check('nobody gets past the limit of feeds', feeds == 10 and got == [303] * 9 + [409] * 31, f'{feeds} feeds')
+asked = [pool.submit(ask, 'POST', '/star', form, f'id={n}&value=1') for n in range(1, 801)]
+got = {f.result()[0] for f in asked}
+stars = db.execute('SELECT count(*) FROM starred').fetchone()[0]
+check('nobody gets past the limit of stars', stars == 450 and got == {303, 409}, f'{stars} stars')
+
+# 5. Stopping while phones wait.
 slow = [add(n) for n in range(20, 25)]
 time.sleep(1)
 started = time.monotonic()

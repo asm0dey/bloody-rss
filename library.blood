@@ -212,11 +212,22 @@ pub fn set_read(user: i64, ids: Vec<i64>, read: bool) -> bool needs { sql.Db } f
     true
 }
 
-/// False if none of the articles can get a star, because they are gone or their feeds are not followed.
-pub fn set_starred(user: i64, ids: Vec<i64>, starred: bool) -> bool needs { sql.Db } fails { sql.Error } {
+/// What a person has, or may have at most. As a limit 0 is none.
+@derive(sql.Row, Copy, std.Eq)
+pub struct Amounts { feeds: i64 = 0, stars: i64 = 0 }
+
+pub fn used(user: i64) -> Amounts needs { sql.Db } fails { sql.Error } {
+    sql"SELECT (SELECT count(*) FROM subscriptions WHERE user_id = $user) AS feeds, (SELECT count(*) FROM starred WHERE user_id = $user) AS stars".query_one<Amounts>()?
+}
+
+/// False if none of the articles can get a star, because they are gone, their feeds are not followed, or the user has `most` stars.
+pub fn set_starred(user: i64, ids: Vec<i64>, starred: bool, most: i64 = 0) -> bool needs { sql.Db } fails { sql.Error } {
     let list = std.json.encode(ids)
     if starred {
-        let _ = sql"INSERT OR IGNORE INTO starred(user_id, entry_id, published) SELECT $user, e.id, e.published FROM json_each($list) j JOIN entries e ON e.id = j.value JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id".exec()?
+        let _ = sql"INSERT OR IGNORE INTO starred(user_id, entry_id, published) SELECT $user, id, published FROM (
+              SELECT e.id, e.published, row_number() OVER (ORDER BY j.key) AS place FROM (SELECT value, min(key) AS key FROM json_each($list) GROUP BY value) j
+              JOIN entries e ON e.id = j.value JOIN subscriptions s ON s.user_id = $user AND s.feed_id = e.feed_id WHERE e.id NOT IN (SELECT entry_id FROM starred WHERE user_id = $user))
+            WHERE $most = 0 OR place <= $most - (SELECT count(*) FROM starred WHERE user_id = $user)".exec()?
         return sql"SELECT count(*) AS n FROM json_each($list) j JOIN starred x ON x.user_id = $user AND x.entry_id = j.value".query_one<Number>()?.n > 0
     }
     let _ = sql"DELETE FROM starred WHERE user_id = $user AND entry_id IN (SELECT value FROM json_each($list))".exec()?
@@ -266,10 +277,12 @@ pub fn feed_at(user: i64, url: str) -> Option<i64> needs { sql.Db } fails { sql.
     sql"SELECT id AS n FROM feeds WHERE url = $url AND (owner = 0 OR owner = $user AND login <> '') ORDER BY owner DESC LIMIT 1".query_opt<Number>()?.map({ move f => f.n })
 }
 
-/// Returns the feed's id. For a feed that the user already follows only the folder changes.
+/// Returns the feed's id, or nothing if it would be more than `most` feeds. For a feed that the user already follows only the folder changes.
 /// `title` is shown until the feed is read for the first time. With an encrypted `login` the user gets an own copy instead of the shared one.
-pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64, title: str = "", login: str = "") -> i64 needs { sql.Db } fails { sql.Error } {
+pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64, title: str = "", login: str = "", most: i64 = 0) -> Option<i64> needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx: sql.Tx =>
+        // Nobody else writes until this transaction ends.
+        if most > 0 && tx.query_one<Number>(sql"SELECT count(*) >= $most AND sum(f.url = $url) = 0 AS n FROM subscriptions s JOIN feeds f ON f.id = s.feed_id WHERE s.user_id = $user")?.n == 1 { return .None }
         let feed = reader.store.feed_row(mut tx, user, url, title, login)?
         if !login.is_empty() {
             leave_shared(mut tx, user, url)?
@@ -283,7 +296,7 @@ pub fn subscribe(user: i64, url: str, folder: Option<i64>, now: i64, title: str 
             // Nobody followed it for a while.
             let _ = tx.exec(sql"UPDATE feeds SET next_check = $now WHERE id = $feed AND next_check > $now AND checked_at <= ${now - 300}")?
         }
-        feed
+        .Some(feed)
     }?
 }
 
@@ -298,14 +311,17 @@ pub fn set_login(user: i64, feed: i64, login: str, now: i64) -> bool needs { sql
     sql"UPDATE feeds SET login = $login, next_check = min(next_check, $now) WHERE id = $feed AND owner = $user AND EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $user AND feed_id = $feed)".exec()? > 0
 }
 
+@derive(sql.Row)
+struct Address { url: str }
+
 @derive(sql.Row, std.Json)
 struct Coming { id: i64, title: str, folder: str }
 
-/// `known` were followed already. `bad` names the ones with an address that Reader cannot use.
-pub struct Added { new: i64, known: i64, bad: Vec<str> }
+/// `known` were followed already. `bad` names the ones with an address that Reader cannot use. `left` did not fit under the limit.
+pub struct Added { new: i64, known: i64, bad: Vec<str>, left: i64 }
 
-/// Subscribes to a list of feeds. Feeds that the user follows already keep their folders and names.
-pub fn subscribe_all(user: i64, feeds: [reader.opml.Outline], now: i64) -> Added needs { sql.Db } fails { sql.Error } {
+/// Subscribes to a list of feeds, and to the first ones that fit if there are more than `most`. Feeds that the user follows already keep their folders and names.
+pub fn subscribe_all(user: i64, feeds: [reader.opml.Outline], now: i64, most: i64 = 0) -> Added needs { sql.Db } fails { sql.Error } {
     let good: Vec<reader.opml.Outline> = []
     let bad: Vec<str> = []
     for f in feeds {
@@ -314,7 +330,20 @@ pub fn subscribe_all(user: i64, feeds: [reader.opml.Outline], now: i64) -> Added
         }
     }
     let list = std.json.encode(good)
+    let left: i64 = 0
     let new = sql.tx_write { mut tx: sql.Tx =>
+        if most > 0 {
+            let free = most - tx.query_one<Number>(sql"SELECT count(*) AS n FROM subscriptions WHERE user_id = $user")?.n
+            let seen: Map<str, bool> = Map.new()
+            for f in tx.query_as<Address>(sql"SELECT f.url FROM feeds f LEFT JOIN subscriptions s ON s.feed_id = f.id AND s.user_id = $user WHERE s.user_id = $user OR f.owner = $user AND f.login <> ''")? { seen.insert(f.url.clone(), true) }
+            let fresh: Vec<reader.opml.Outline> = []
+            for f in good {
+                if seen.contains(f.url) { continue }
+                seen.insert(f.url.clone(), true)
+                if fresh.len().to_i64() < free { fresh.push(f.clone()) } else { left += 1 }
+            }
+            list = std.json.encode(fresh)
+        }
         let _ = tx.exec(sql"INSERT OR IGNORE INTO feeds(url, title) SELECT value ->> '$$.url', value ->> '$$.title' FROM json_each($list)
             WHERE value ->> '$$.url' NOT IN (SELECT url FROM feeds WHERE owner = $user AND login <> '')")?
         let coming = std.json.encode(tx.query_as<Coming>(sql"WITH j(url, title, folder) AS MATERIALIZED (SELECT value ->> '$$.url', value ->> '$$.title', value ->> '$$.folder' FROM json_each($list))
@@ -328,7 +357,7 @@ pub fn subscribe_all(user: i64, feeds: [reader.opml.Outline], now: i64) -> Added
         let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL, next_check = CASE WHEN next_check > $now AND checked_at <= ${now - 300} THEN $now ELSE next_check END WHERE id IN (SELECT value ->> '$$.id' FROM json_each($coming))")?
         new
     }?
-    Added { new, known: good.len().to_i64() - new, bad }
+    Added { new, known: good.len().to_i64() - new - left, bad, left }
 }
 
 /// `None` if the name is empty or taken.

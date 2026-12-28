@@ -85,13 +85,16 @@ pub fn save_preferences(user: i64, p: Preferences) needs { sql.Db } fails { sql.
     let _ = sql"UPDATE users SET preferences = ${std.json.encode(p)} WHERE id = $user".exec()?
 }
 
+/// What this person may have at most, if `most` is what people who are not admins may have.
+pub fn limits(user: User, most: reader.library.Amounts) -> reader.library.Amounts { if user.limited { most } else { reader.library.Amounts {} } }
+
 @derive(sql.Row)
-pub struct Person { id: i64, name: str, display_name: str, last_visit: i64, feeds: i64 }
+pub struct Person { id: i64, name: str, display_name: str, last_visit: i64, feeds: i64, stars: i64 }
 
 /// Everybody who was ever here. The last visitor comes first.
 pub fn people() -> Vec<Person> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT u.id, u.name, u.display_name, u.last_visit, count(s.feed_id) AS feeds FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id
-        GROUP BY u.id ORDER BY u.last_visit DESC, u.id".query_as<Person>()?
+    sql"SELECT u.id, u.name, u.display_name, u.last_visit, (SELECT count(*) FROM subscriptions WHERE user_id = u.id) AS feeds, (SELECT count(*) FROM starred WHERE user_id = u.id) AS stars
+        FROM users u ORDER BY u.last_visit DESC, u.id".query_as<Person>()?
 }
 
 /// Deletes an account and everything that belongs to it.

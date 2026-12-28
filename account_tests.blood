@@ -130,7 +130,7 @@ test "the last use is written once an hour" {
 test "the private feeds of a removed account are out of reach, also for the next account with its number" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         let sam = visit("sam", "Sam", false, NOW)?
-        let feed = reader.library.subscribe(sam.id, "https://club.test/f", .None, NOW, "Club", "SEALED")?
+        let feed = reader.library.subscribe(sam.id, "https://club.test/f", .None, NOW, "Club", "SEALED")? ?? 0
         reader.karakeep.connect(sam.id, "https://keep.test", "SEALED")?
         let _ = sql"INSERT INTO saved(user_id, entry_id, state, asked) VALUES(${sam.id}, 1, 'done', 0)".exec()?
         remove(sam.id)?
@@ -139,7 +139,7 @@ test "the private feeds of a removed account are out of reach, also for the next
         let eve = visit("eve", "Eve", false, NOW)?
         assert eve.id == sam.id
         assert reader.library.feed_at(eve.id, "https://club.test/f")? is .None
-        assert reader.library.subscribe(eve.id, "https://club.test/f", .None, NOW, "Club", "OTHER")? != feed
+        assert reader.library.subscribe(eve.id, "https://club.test/f", .None, NOW, "Club", "OTHER")? != .Some(feed)
         reader.store.clean_up(NOW)?
         reader.store.clean_up(NOW + 31 * 86_400)?
         assert count("SELECT count(*) AS n FROM feeds WHERE id = $feed")? == 0

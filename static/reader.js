@@ -89,6 +89,7 @@
       throw new DOMException('', 'AbortError')
     }
     if (r.status === 404) throw Error('This is gone. Load the page again.')
+    if (r.status === 409) throw Error(await r.text())
     if (!r.ok) throw Error('That did not work. Try again.')
     return r.text()
   }
