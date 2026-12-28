@@ -1,0 +1,325 @@
+namespace reader.oidc
+
+const NOW: i64 = 1_800_000_000
+const ABOUT: str = "{\"issuer\":\"https://auth.example\",\"authorization_endpoint\":\"https://auth.example/authorize\",\"token_endpoint\":\"https://auth.example/token\",\"userinfo_endpoint\":\"https://auth.example/me\",\"scopes_supported\":[\"openid\",\"email\",\"profile\",\"groups\"],\"more\":{\"a\":1}}"
+const ANN: str = "{\"sub\":\"id-1\",\"preferred_username\":\"ann\",\"name\":\"Ann Lee\",\"email\":\"Ann@Example.com\",\"email_verified\":true,\"groups\":[\"admins\",\"readers\"]}"
+
+/// What the provider was asked.
+shareable service Notes {
+    fn add(url: str, input: str);
+    fn all() -> Vec<(str, str)>;
+}
+
+layer Paper: Notes {
+    let page: std.sync.Mutex<Vec<(str, str)>> = std.sync.Mutex.new([])
+    fn add(url: str, input: str) { page.with { mut v => v.push((url.clone(), input.clone())) } }
+    fn all() -> Vec<(str, str)> { page.with { mut v => v.clone() } }
+}
+
+priv fn key() -> reader.secret.Key { reader.secret.key("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") ?? reader.secret.Key { id: "", bytes: [] } }
+
+priv fn site() -> reader.serve.Settings {
+    reader.serve.Settings {
+        address: http.LOOPBACK, port: 8080, sync_address: http.LOOPBACK, sync_port: 8081, url: "https://news.example", secret: "", admin_group: "",
+        logout_url: "", dev_user: "", static_dir: "static", work: reader.work.Settings { data: "", private_hosts: [], program: "", key: key() },
+        issuer: "https://auth.example", client_id: "reader", client_secret: "client:secret/+"
+    }
+}
+
+/// A provider: what it says about itself, the content of the ID token and the page about the person. It writes down what it was asked.
+layer Provider(about: str, token: str, person: str): reader.child.Runner needs { Notes } {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        assert program == "curl"
+        // Other programs can see these.
+        for a in args { assert !a.contains("client") && !a.contains("the-code") && !a.contains("the-access") }
+        let url = args[args.len() - 1]
+        Notes.add(url, std.text.from_utf8_lossy(input))
+        let page = match url {
+            "https://auth.example/.well-known/openid-configuration" => about.clone()
+            "https://auth.example/token" => token.clone()
+            "https://auth.example/me" => person.clone()
+            _ => ""
+        }
+        if page.is_empty() { return .Done { stdout: std.bytes.of_str("<p>Not here</p>"), stderr: "HTTP/1.1 404 Not Found\r\n\r\n" } }
+        .Done { stdout: std.bytes.of_str(page), stderr: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" }
+    }
+}
+
+priv fn memory() -> sql.sqlite.MemoryOptions { sql.sqlite.MemoryOptions { migrations: reader.store.migrations() } }
+
+priv fn set_up() needs { sql.Db, std.sys.DnsTable } fails { sql.Error } {
+    reader.store.apply_rules("one")?
+    std.sys.DnsTable.set("auth.example", ["10.0.0.7"])
+}
+
+priv fn asked(url: str) -> str needs { Notes } {
+    let all: Vec<str> = []
+    for (at, input) in Notes.all() { if at == url { all.push(input.clone()) } }
+    std.text.join(all, "\n")
+}
+
+priv fn times(url: str) -> u64 needs { Notes } {
+    let n: u64 = 0
+    for (at, _) in Notes.all() { if at.ends_with(url) { n += 1 } }
+    n
+}
+
+/// The value of `name` in an address.
+priv fn part(url: str, name: str) -> str {
+    let parts = url.split("?")
+    if parts.len() != 2 { return "" }
+    http.Form.get_cloned(http.Form.parse(parts[1]), name) ?? "none"
+}
+
+priv fn b64(s: str) -> str { std.enc.base64_str(std.bytes.of_str(s), .UrlNoPad) }
+
+/// The answer of the token endpoint, with these claims.
+priv fn answer(claims: str) -> str { "{\"access_token\":\"the-access\",\"token_type\":\"Bearer\",\"id_token\":\"${b64("{\"alg\":\"RS256\"}")}.${b64(claims)}.c2ln\"}" }
+
+priv fn claims(nonce: str) -> str { "{\"iss\":\"https://auth.example\",\"aud\":\"reader\",\"sub\":\"id-1\",\"exp\":${NOW + 900},\"nonce\":\"$nonce\"}" }
+
+/// The claims with another audience and, unless it is empty, an authorized party.
+priv fn meant(nonce: str, aud: str, azp: str) -> str {
+    claims(nonce).replace("\"aud\":\"reader\"", "\"aud\":$aud${if azp.is_empty() { "" } else { ",\"azp\":\"$azp\"" }}")
+}
+
+priv fn begun(s: reader.serve.Settings, back: str) -> Start needs { sql.Db, Notes, std.sys.Dns, std.sys.Random, std.sys.Stdio } {
+    provide { Provider(ABOUT, "", "") } {
+        match start(s, back, NOW) {
+            .Ok(b) => b
+            .Err(why) => Start { url: why.clone(), cookie: "" }
+        }
+    }
+}
+
+priv fn back_with(url: str, code: str = "the-code") -> Vec<(str, str)> { [("state", part(url, "state")), ("code", code.clone())] }
+
+/// `Signed` as one line, or the reason, or "again".
+priv fn told(f: Finished) -> str {
+    match f {
+        .Signed { who, back } => "${who.sub} ${who.name} ${who.display_name} ${who.email} ${who.verified} ${std.text.join(who.groups, "+")} $back"
+        .Again => "again"
+        .Failed { why } => "failed: $why"
+    }
+}
+
+test "the browser is sent with everything the standard asks for" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Paper } {
+            set_up()?
+            let b = begun(site(), "/feed/3")
+            assert b.url.starts_with("https://auth.example/authorize?")
+            assert part(b.url, "response_type") == "code"
+            assert part(b.url, "client_id") == "reader"
+            assert part(b.url, "scope") == "openid profile email groups"
+            assert part(b.url, "redirect_uri") == "https://news.example/signed-in"
+            assert part(b.url, "code_challenge_method") == "S256"
+            assert part(b.url, "code_challenge").len() == 43
+            assert part(b.url, "state").len() == 43 && part(b.url, "nonce").len() == 43
+            assert part(b.url, "state") != part(b.url, "nonce")
+            // The browser keeps them, but cannot read them.
+            assert !b.cookie.is_empty() && !b.cookie.contains(part(b.url, "state"))
+            let other = begun(site(), "/feed/3")
+            assert part(other.url, "state") != part(b.url, "state")
+        }
+    }
+}
+
+test "a provider without groups is not asked for them, and one with a question mark in its address works" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Paper } {
+            set_up()?
+            let about = ABOUT.replace(",\"groups\"]", "]").replace("example/authorize", "example/authorize?a=b")
+            provide { Provider(about, "", "") } {
+                let .Ok(b) = start(site(), "/all", NOW) else {
+                    assert false
+                    return
+                }
+                assert b.url.starts_with("https://auth.example/authorize?a=b&response_type=code")
+                assert part(b.url, "scope") == "openid profile email"
+            }
+        }
+    }
+}
+
+test "a sign-in that went well" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Paper } {
+            set_up()?
+            let b = begun(site(), "/feed/3?x=1")
+            provide { Provider(ABOUT, answer(claims(part(b.url, "nonce"))), ANN) } {
+                assert told(finish(site(), back_with(b.url), b.cookie, NOW + 599)) == "id-1 ann Ann Lee ann@example.com true admins+readers /feed/3?x=1"
+            }
+            let sent = asked("https://auth.example/token")
+            // Both halves are encoded before they are joined.
+            assert sent.contains("Authorization: Basic ${std.enc.base64_str(std.bytes.of_str("reader:client%3Asecret%2F%2B"), .Standard)}\"")
+            assert sent.contains("Content-Type: application/x-www-form-urlencoded")
+            let form = http.Form.parse(sent.split("data-raw = \"")[1].split("\"")[0])
+            assert http.Form.get_cloned(form, "grant_type") == .Some("authorization_code")
+            assert http.Form.get_cloned(form, "code") == .Some("the-code")
+            assert http.Form.get_cloned(form, "redirect_uri") == .Some("https://news.example/signed-in")
+            let verifier = http.Form.get_cloned(form, "code_verifier") ?? ""
+            assert std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad) == part(b.url, "code_challenge")
+            assert asked("https://auth.example/me") == "Authorization: Bearer the-access\n"
+        }
+    }
+}
+
+test "answers that the standard allows are accepted" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Paper } {
+            set_up()?
+            let b = begun(site(), "/all")
+            let nonce = part(b.url, "nonce")
+            for good in [meant(nonce, "[\"reader\"]", ""), meant(nonce, "[\"other\",\"reader\"]", "reader"), meant(nonce, "\"reader\"", "reader"), claims(nonce).replace("${NOW + 900}", "${NOW - 59}")] {
+                provide { Provider(ABOUT, answer(good), ANN) } { assert told(finish(site(), back_with(b.url), b.cookie, NOW)).starts_with("id-1 ann") }
+            }
+            provide { Provider(ABOUT, answer(claims(nonce)), ANN) } {
+                let query = back_with(b.url)
+                query.push(("iss", "https://auth.example"))
+                assert told(finish(site(), query, b.cookie, NOW)).starts_with("id-1 ann")
+            }
+        }
+    }
+}
+
+test "every wrong answer is refused" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Paper } {
+            set_up()?
+            let b = begun(site(), "/all")
+            let n = part(b.url, "nonce")
+            let wrong: Vec<(str, str, str)> = [
+                ("iss", answer(claims(n).replace("auth.example", "evil.example")), ANN),
+                ("aud", answer(meant(n, "\"other\"", "")), ANN),
+                ("aud list", answer(meant(n, "[\"other\"]", "")), ANN),
+                ("two aud, no azp", answer(meant(n, "[\"other\",\"reader\"]", "")), ANN),
+                ("azp", answer(meant(n, "\"reader\"", "other")), ANN),
+                ("nonce", answer(claims("x$n")), ANN),
+                ("no nonce", answer(claims("")), ANN),
+                ("exp", answer(claims(n).replace("${NOW + 900}", "${NOW - 61}")), ANN),
+                ("no exp", answer(claims(n).replace("\"exp\"", "\"ex\"")), ANN),
+                ("two parts", answer(claims(n)).replace(".c2ln", ""), ANN),
+                ("no JSON inside", answer("hello"), ANN),
+                ("no token", "{\"access_token\":\"the-access\"}", ANN),
+                ("no access token", answer(claims(n)).replace("the-access", ""), ANN),
+                ("a line break in it", answer(claims(n)).replace("the-access", "a\\nurl = x"), ANN),
+                ("no JSON", "<p>", ANN),
+                ("other sub", answer(claims(n).replace("id-1", "id-2")), ANN),
+                ("empty sub", answer(claims(n).replace("id-1", "")), ANN.replace("id-1", "")),
+                ("no person", answer(claims(n)), "")
+            ]
+            let passed = ""
+            for (what, token, person) in wrong {
+                provide { Provider(ABOUT, token, person) } {
+                    if !told(finish(site(), back_with(b.url), b.cookie, NOW)).starts_with("failed: ") { passed = "$passed[$what]" }
+                }
+            }
+            assert passed == ""
+        }
+    }
+}
+
+test "without the right cookie and state the provider is not even asked" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Paper } {
+            set_up()?
+            let b = begun(site(), "/all")
+            let other = begun(site(), "/all")
+            let before = times("")
+            provide { Provider(ABOUT, answer(claims(part(b.url, "nonce"))), ANN) } {
+                assert finish(site(), back_with(b.url), "", NOW) is .Again
+                assert finish(site(), back_with(b.url), "nonsense", NOW) is .Again
+                assert finish(site(), back_with(b.url), b.cookie, NOW + 601) is .Again
+                // Somebody else's sign-in, or that of another tab.
+                assert finish(site(), back_with(other.url), b.cookie, NOW) is .Again
+                assert finish(site(), [("code", "the-code")], b.cookie, NOW) is .Again
+                let moved = back_with(b.url)
+                moved.push(("iss", "https://evil.example"))
+                assert finish(site(), moved, b.cookie, NOW) is .Failed { .. }
+                assert told(finish(site(), [("state", part(b.url, "state")), ("error", "access_denied")], b.cookie, NOW)) == "failed: You did not sign in."
+                assert finish(site(), [("state", part(b.url, "state")), ("error", "server_error")], b.cookie, NOW) is .Failed { .. }
+                assert finish(site(), [("state", part(b.url, "state"))], b.cookie, NOW) is .Failed { .. }
+            }
+            assert times("") == before
+            // A key of another Reader.
+            let s = site()
+            s.work.key = reader.secret.key("ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f") ?? key()
+            provide { Provider(ABOUT, "", "") } { assert finish(s, back_with(b.url), b.cookie, NOW) is .Again }
+        }
+    }
+}
+
+test "only true counts as verified" {
+    for (text, verified) in [("\"email_verified\":true", true), ("\"email_verified\":\"true\"", true), ("\"email_verified\":false", false), ("\"email_verified\":\"false\"", false), ("\"email_verified\":1", false), ("\"x\":true", false)] {
+        let .Ok(who) = identity(ANN.replace("\"email_verified\":true", text)) else {
+            assert false
+            return
+        }
+        assert who.verified == verified
+    }
+}
+
+priv fn named(json: str) -> str {
+    match identity(json) {
+        .Ok(who) => "${who.name}|${std.text.join(who.groups, "+")}"
+        .Err(_) => "refused"
+    }
+}
+
+test "the name and the groups" {
+    assert named("{\"sub\":\"1\",\"preferred_username\":\" ann \",\"email\":\"a@e.org\",\"email_verified\":true}") == "ann|"
+    assert named("{\"sub\":\"1\",\"email\":\"A@e.org\",\"email_verified\":true}") == "a@e.org|"
+    // Anybody could claim it.
+    assert named("{\"sub\":\"1\",\"email\":\"a@e.org\"}") == "refused"
+    assert named("{\"sub\":\"1\",\"name\":\"Ann\"}") == "refused"
+    assert named("{\"sub\":\"1\",\"preferred_username\":\"a\\nb\"}") == "refused"
+    assert named("{\"sub\":\"1\",\"preferred_username\":\"${"a".repeat(201)}\"}") == "refused"
+    assert named("{\"sub\":\"1\",\"preferred_username\":\"ann\",\"groups\":\"admins\"}") == "ann|admins"
+    assert named("{\"sub\":\"1\",\"preferred_username\":\"ann\",\"groups\":[\"a\",1,\"b\"]}") == "ann|a+b"
+}
+
+test "pages of this site only" {
+    for good in ["/feed/3?x=1", "/all", "/signed"] { assert local(good) == good }
+    for bad in ["", "//evil.example", "/\\evil.example", "https://evil.example", "/a\r\nb", "/a b", "/ä", "all", "/sign-in", "/sign-in?back=/all", "/signed-in?code=1", "/signed-out", "/sign-out", "/${"a".repeat(1_000)}"] { assert local(bad) == "/all" }
+}
+
+test "the provider's description is kept for an hour" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Paper } {
+            set_up()?
+            provide { Provider(ABOUT, "", "") } {
+                assert start(site(), "/all", NOW) is .Ok(_)
+                assert start(site(), "/all", NOW + 3_599) is .Ok(_)
+                assert times("openid-configuration") == 1
+                assert start(site(), "/all", NOW + 3_601) is .Ok(_)
+                assert times("openid-configuration") == 2
+            }
+        }
+    }
+}
+
+test "a provider that is down or not what it should be gives a sentence" {
+    for about in ["", "<html>", "[]", ABOUT.replace("https://auth.example\"", "https://evil.example\""), ABOUT.replace("https://auth.example\"", "https://auth.example/\""), ABOUT.replace("https://auth.example/token", "http://auth.example/token"), ABOUT.replace("https://auth.example/authorize", "javascript:alert(1)"), ABOUT.replace("userinfo_endpoint", "x")] {
+        provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+            provide { std.sys.Dns.Memory, Paper } {
+                set_up()?
+                provide { Provider(about, "", "") } { assert start(site(), "/all", NOW) is .Err(why) && why.contains("sign-in provider") }
+                // The next try asks again.
+                provide { Provider(ABOUT, "", "") } { assert start(site(), "/all", NOW + 1) is .Ok(_) }
+            }
+        }
+    }
+}
+
+test "a path in the issuer stays" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        provide { std.sys.Dns.Memory, Paper } {
+            set_up()?
+            let s = site()
+            s.issuer = "https://auth.example/o/reader/"
+            provide { Provider("", "", "") } { let _ = start(s, "/all", NOW) }
+            assert times("https://auth.example/o/reader/.well-known/openid-configuration") == 1
+        }
+    }
+}

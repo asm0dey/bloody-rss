@@ -267,3 +267,22 @@ test "an address without a scheme means https" {
     assert base("") is .None
     assert base("a b") is .None
 }
+
+/// Says what curl got, and that it had ten seconds.
+layer Chosen: reader.child.Runner {
+    fn run(program: str, args: [str], input: [u8], limit_ms: u64, max_output: u64) -> reader.child.Outcome {
+        let all = std.text.join(args.to_vec(), "|")
+        assert !all.contains("Bearer") && !all.contains("code") && all.contains("|--max-time|10.000|")
+        .Done { stdout: input.to_vec(), stderr: "HTTP/1.1 302 Found\r\nLocation: http://moved.test/end\r\n\r\n" }
+    }
+}
+
+test "an address that the administrator chose may be private, but not without encryption" {
+    provide { std.sys.Dns.Memory, Chosen } {
+        names()
+        assert sent(ask("https://inside.test/me", "Authorization: Bearer a", "")) == "Authorization: Bearer a\n"
+        assert sent(ask("https://inside.test/token", "Authorization: Bearer a", "code=1&b=2")) == "header = \"Authorization: Bearer a\"\nheader = \"Content-Type: application/x-www-form-urlencoded\"\ndata-raw = \"code=1&b=2\"\n"
+        assert ask("https://inside.test/me", "", "") is .Ok(r) && r.status == 302
+        assert ask("http://good.test/me", "", "") is .Err(.BadUrl)
+    }
+}

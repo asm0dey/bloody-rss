@@ -1,0 +1,221 @@
+/// Asks an OpenID Connect provider who somebody is. `start` sends the browser there, `finish` reads what it brings back.
+namespace reader.oidc
+
+/// How long somebody may take to sign in, in seconds.
+pub const PATIENCE: i64 = 600
+const DESCRIPTION_LASTS: i64 = 3_600
+/// The clocks of two servers differ a little.
+const CLOCKS: i64 = 60
+const LONGEST_NAME: u64 = 200
+const LONGEST_PATH: u64 = 1_000
+
+const DOWN: str = "The sign-in provider does not answer. Try again in a moment."
+const WRONG: str = "The sign-in provider gave an answer that Reader cannot use. The log says more."
+
+/// `sub` never changes at the provider, all others can.
+pub struct Identity { sub: str, name: str, display_name: str, email: str, verified: bool, groups: Vec<str> }
+
+/// Where to send the browser, and what it must bring back.
+pub struct Start { url: str, cookie: str }
+
+pub enum Finished {
+    Signed { who: Identity, back: str }
+    /// Too late, from another tab or from somebody else: nothing wrong with the provider.
+    Again
+    /// A sentence for the visitor.
+    Failed { why: str }
+}
+
+/// What the provider says about itself.
+@derive(std.Json)
+struct Description { issuer: str, authorize: str, token: str, person: str, groups: bool }
+
+@derive(sql.Row)
+struct Kept { description: str, read_at: i64 }
+
+/// What Reader must remember between the two halves. The browser keeps it, sealed.
+@derive(std.Json)
+struct Begun { state: str, nonce: str, verifier: str, back: str, at: i64 }
+
+pub fn start(s: reader.serve.Settings, back: str, now: i64) -> Result<Start, str> needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Random, std.sys.Stdio } {
+    let d = match description(s, now) {
+        .Ok(d) => d
+        .Err(why) => return .Err(why)
+    }
+    try {
+        let b = Begun { state: random()?, nonce: random()?, verifier: random()?, back: local(back), at: now }
+        let challenge = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(b.verifier)), .UrlNoPad)
+        let query = form([("response_type", "code"), ("client_id", s.client_id.clone()), ("scope", if d.groups { "openid profile email groups" } else { "openid profile email" }), ("redirect_uri", return_address(s)), ("state", b.state.clone()), ("nonce", b.nonce.clone()), ("code_challenge", challenge), ("code_challenge_method", "S256")])
+        .Ok(Start { url: "${d.authorize}${if d.authorize.contains("?") { "&" } else { "?" }}$query", cookie: reader.secret.seal(s.work.key, "sign-in", std.json.encode(b))? })
+    } catch { _ => .Err("Something went wrong in Reader. Try again in a moment.") }
+}
+
+/// `query` is what the provider put into the address, `cookie` is from `start`.
+pub fn finish(s: reader.serve.Settings, query: [(str, str)], cookie: str, now: i64) -> Finished needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Stdio } {
+    let .Some(json) = reader.secret.open(s.work.key, "sign-in", cookie) else { return .Again }
+    let begun: Option<Begun> = try std.json.decode(json)
+    let .Some(b) = begun else { return .Again }
+    if now - b.at > PATIENCE { return .Again }
+    if !std.crypto.ct_eq(std.bytes.of_str(http.Form.get_cloned(query, "state") ?? ""), std.bytes.of_str(b.state)) { return .Again }
+    if http.Form.get_cloned(query, "iss") is .Some(iss) && iss != s.issuer { return unusable("the answer came from another provider") }
+    if http.Form.get_cloned(query, "error") is .Some(e) {
+        if e == "access_denied" { return .Failed { why: "You did not sign in." } }
+        return unusable("it refused with ${word(e)}")
+    }
+    let code = http.Form.get_cloned(query, "code") ?? ""
+    if code.is_empty() { return unusable("the code is missing") }
+    let d = match description(s, now) {
+        .Ok(d) => d
+        .Err(why) => return .Failed { why }
+    }
+    let login = reader.secret.Login { user: encoded(s.client_id), password: encoded(s.client_secret) }
+    let sent = form([("grant_type", "authorization_code"), ("code", code), ("redirect_uri", return_address(s)), ("code_verifier", b.verifier.clone())])
+    let answer = match reader.fetch.ask(d.token, reader.fetch.basic("", login).header, sent) {
+        .Ok(r) => r
+        .Err(e) => return down("the token endpoint", e)
+    }
+    let read: Option<std.json.Value> = try std.json.Value.parse_bytes(answer.body)
+    let .Some(tokens) = read else { return unusable("the token endpoint answered ${answer.status} without JSON") }
+    if answer.status != 200 { return unusable("the token endpoint answered ${answer.status} ${word(reader.feed.json_text(tokens, "error"))}") }
+    let sub = match subject(reader.feed.json_text(tokens, "id_token"), s, b.nonce, now) {
+        .Ok(sub) => sub
+        .Err(why) => return unusable(why)
+    }
+    let access = reader.feed.json_text(tokens, "access_token")
+    if access.is_empty() || !std.bytes.of_str(access).all({ c => c > 32 && c < 127 }) { return unusable("the access token is missing or damaged") }
+    let page = match reader.fetch.ask(d.person, "Authorization: Bearer $access", "") {
+        .Ok(r) => r
+        .Err(e) => return down("the userinfo endpoint", e)
+    }
+    if page.status != 200 { return unusable("the userinfo endpoint answered ${page.status}") }
+    match identity(std.text.from_utf8_lossy(page.body)) {
+        .Err(why) => .Failed { why }
+        .Ok(who) => if who.sub == sub { .Signed { who, back: local(b.back) } } else { unusable("the userinfo endpoint spoke of somebody else") }
+    }
+}
+
+/// The path, if it is a page of this site to come back to. Otherwise the start page.
+pub fn local(back: str) -> str {
+    let bytes = std.bytes.of_str(back)
+    // A browser reads `//host` and `/\host` as another site.
+    let fine = back.starts_with("/") && !back.starts_with("//") && back.len() <= LONGEST_PATH && bytes.all({ c => c > 32 && c < 127 && c != '\\' })
+    let path = back.split("?")[0]
+    if !fine || path == "/sign-in" || path == "/signed-in" || path == "/sign-out" || path == "/signed-out" { return "/all" }
+    back.clone()
+}
+
+/// Reads the page about a person. The error is a sentence for the visitor.
+priv fn identity(json: str) -> Result<Identity, str> {
+    let .Ok(v) = try std.json.Value.parse(json) else { return .Err(WRONG) }
+    let email = reader.feed.json_text(v, "email").trim().lower()
+    // Some providers write it as a text.
+    let verified = !email.is_empty() && if v.get_view("email_verified") is .Some(e) { e.as_bool() == .Some(true) || e.as_str() == .Some("true") } else { false }
+    let chosen = reader.feed.json_text(v, "preferred_username").trim().clone()
+    let name = if !chosen.is_empty() { chosen } else if verified { email.clone() } else { "" }
+    if name.is_empty() { return .Err("The sign-in provider tells Reader neither a user name nor a confirmed email address, so there is no name for your account.") }
+    if name.len() > LONGEST_NAME || std.bytes.of_str(name).any({ c => c < 32 || c == 127 }) { return .Err("Your user name does not work in Reader.") }
+    let groups: Vec<str> = []
+    if v.get_view("groups") is .Some(g) {
+        if g.as_str() is .Some(one) { groups.push(one) }
+        for i in 0..(if g.is_array() { g.len() } else { 0 }) { if g.at_view(i) is .Some(x) && x.as_str() is .Some(one) { groups.push(one) } }
+    }
+    .Ok(Identity { sub: reader.feed.json_text(v, "sub"), name, display_name: reader.feed.json_text(v, "name").trim().clone(), email, verified, groups })
+}
+
+/// Who the ID token is about. The error is for the log.
+priv fn subject(token: str, s: reader.serve.Settings, nonce: str, now: i64) -> Result<str, str> {
+    // The signature is not checked: the token came straight from the provider over HTTPS (OpenID Connect Core, 3.1.3.7).
+    let parts = token.split(".")
+    if parts.len() != 3 { return .Err("the ID token is missing or damaged") }
+    let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(parts[1]), .UrlNoPad)
+    let .Some(json) = bytes else { return .Err("the ID token is damaged") }
+    let .Ok(v) = try std.json.Value.parse_bytes(json) else { return .Err("the ID token is damaged") }
+    if reader.feed.json_text(v, "iss") != s.issuer { return .Err("the ID token is from another provider") }
+    let for_us = reader.feed.json_text(v, "aud") == s.client_id
+    let others = false
+    if v.get_view("aud") is .Some(list) && list.is_array() {
+        others = list.len() > 1
+        for i in 0..list.len() { if list.at_view(i) is .Some(a) && a.as_str() == .Some(s.client_id.clone()) { for_us = true } }
+    }
+    let party = reader.feed.json_text(v, "azp")
+    if !for_us || party != s.client_id && (others || !party.is_empty()) { return .Err("the ID token is for another program") }
+    if (if v.get_view("exp") is .Some(e) { e.as_i64() ?? 0 } else { 0 }) + CLOCKS < now { return .Err("the ID token is too old. Is the clock right?") }
+    if reader.feed.json_text(v, "nonce") != nonce { return .Err("the ID token is from another sign-in") }
+    let sub = reader.feed.json_text(v, "sub")
+    if sub.is_empty() { .Err("the ID token names nobody") } else { .Ok(sub) }
+}
+
+/// Asks the provider at most once an hour. The error is a sentence for the visitor.
+priv fn description(s: reader.serve.Settings, now: i64) -> Result<Description, str> needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Stdio } {
+    let row: Option<Option<Kept>> = try sql"SELECT description, read_at FROM provider WHERE id = 1".query_opt<Kept>()
+    if row is .Some(.Some(k)) && k.read_at <= now && now - k.read_at < DESCRIPTION_LASTS {
+        let kept: Option<Description> = try std.json.decode(k.description)
+        if kept is .Some(d) { return .Ok(d.clone()) }
+    }
+    let base = if s.issuer.ends_with("/") { s.issuer[..s.issuer.len() - 1].clone() } else { s.issuer.clone() }
+    let page = match reader.fetch.ask("$base/.well-known/openid-configuration", "", "") {
+        .Ok(r) => r
+        .Err(e) => {
+            log("no description: ${reader.work.reason(e)}")
+            return .Err(DOWN)
+        }
+    }
+    let read: Option<std.json.Value> = try std.json.Value.parse_bytes(page.body)
+    let .Some(v) = read else {
+        log("$base/.well-known/openid-configuration answered ${page.status} without JSON")
+        return .Err(if page.status >= 500 { DOWN } else { WRONG })
+    }
+    let d = Description { issuer: reader.feed.json_text(v, "issuer"), authorize: secure(v, "authorization_endpoint"), token: secure(v, "token_endpoint"), person: secure(v, "userinfo_endpoint"), groups: false }
+    if d.issuer != s.issuer {
+        log("the provider calls itself \"${word(d.issuer)}\", so READER_OIDC_ISSUER must be exactly that")
+        return .Err(WRONG)
+    }
+    if d.authorize.is_empty() || d.token.is_empty() || d.person.is_empty() {
+        log("the description lacks an https address for authorization, token or userinfo")
+        return .Err(WRONG)
+    }
+    if v.get_view("scopes_supported") is .Some(list) { for i in 0..(if list.is_array() { list.len() } else { 0 }) { if list.at_view(i) is .Some(x) && x.as_str() == .Some("groups") { d.groups = true } } }
+    // Without it the next visitor only waits a little longer.
+    let _kept: Option<i64> = try sql"UPDATE provider SET description = ${std.json.encode(d)}, read_at = $now WHERE id = 1".exec()
+    .Ok(d)
+}
+
+/// An https address from the description, or nothing.
+priv fn secure(v: std.json.Value, key: str) -> str {
+    if reader.fetch.parse_target(reader.feed.json_text(v, key)) is .Some(t) && t.scheme == "https" { t.url.clone() } else { "" }
+}
+
+priv fn return_address(s: reader.serve.Settings) -> str { "${s.url}/signed-in" }
+
+priv fn random() -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.base64_str(std.sys.Random.bytes(32)?, .UrlNoPad) }
+
+priv fn encoded(s: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
+priv fn form(pairs: [(str, str)]) -> str {
+    let all: Vec<str> = []
+    for (name, value) in pairs { all.push("$name=${encoded(value)}") }
+    std.text.join(all, "&")
+}
+
+/// What a stranger wrote, made short and harmless for the log.
+priv fn word(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(s) { if out.len() < 200 && c > 32 && c < 127 { out.push_byte(c) } }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn log(why: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("reader serve: signing in: $why") }
+
+priv fn unusable(why: str) -> Finished needs { std.sys.Stdio } {
+    log(why)
+    .Failed { why: WRONG }
+}
+
+priv fn down(what: str, e: reader.fetch.FetchFailure) -> Finished needs { std.sys.Stdio } {
+    log("$what: ${reader.work.reason(e)}")
+    .Failed { why: DOWN }
+}

@@ -6,6 +6,8 @@ pub const MAX_BODY: u64 = 10_485_760
 const MAX_REDIRECTS: u64 = 5
 /// For all redirects together.
 const LIMIT_MS: u64 = 30_000
+/// Somebody waits for this answer.
+const ASK_LIMIT_MS: u64 = 10_000
 const CURL_TIMED_OUT: u8 = 28
 const CURL_TOO_LARGE: u8 = 63
 
@@ -179,20 +181,27 @@ pub fn post(url: str, header: str, json: str, private_hosts: [str]) -> Result<Re
     step(url, "", "", header, LIMIT_MS, private_hosts, json)
 }
 
+/// For an https address that the administrator chose, so it may be private. With `form` it is a POST. Follows no redirects.
+pub fn ask(url: str, header: str, form: str) -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
+    let .Some(target) = parse_target(url) else { return .Err(.BadUrl) }
+    if target.scheme != "https" { return .Err(.BadUrl) }
+    step(url, "", "", header, ASK_LIMIT_MS, [target.host.clone()], form, "application/x-www-form-urlencoded")
+}
+
 /// In quotes for curl's settings.
 priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
 
-/// With `json` it is a POST.
-priv fn step(url: str, etag: str, last_modified: str, header: str, limit_ms: u64, private_hosts: [str], json: str = "") -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
+/// With `data` it is a POST.
+priv fn step(url: str, etag: str, last_modified: str, header: str, limit_ms: u64, private_hosts: [str], data: str = "", kind: str = "application/json") -> Result<Response, FetchFailure> needs { reader.child.Runner, std.sys.Dns } {
     let .Some(target) = parse_target(url) else { return .Err(.BadUrl) }
     // A line break would start another header or setting.
-    if !header.is_empty() && !is_header_value(header) || !json.is_empty() && !is_header_value(json) { return .Err(.BadUrl) }
+    if !header.is_empty() && !is_header_value(header) || !data.is_empty() && !is_header_value(data) { return .Err(.BadUrl) }
     let address = match checked_address(target.host, private_hosts) {
         .Ok(a) => a
         .Err(e) => return .Err(e)
     }
-    let args = curl_args(target, address, etag, last_modified, limit_ms, if !json.is_empty() { .Request } else if !header.is_empty() { .Header } else { .Nothing })
-    let input = if !json.is_empty() { "header = ${quoted(header)}\nheader = \"Content-Type: application/json\"\ndata-raw = ${quoted(json)}\n" } else if !header.is_empty() { "$header\n" } else { "" }
+    let args = curl_args(target, address, etag, last_modified, limit_ms, if !data.is_empty() { .Request } else if !header.is_empty() { .Header } else { .Nothing })
+    let input = if !data.is_empty() { "header = ${quoted(header)}\nheader = \"Content-Type: $kind\"\ndata-raw = ${quoted(data)}\n" } else if !header.is_empty() { "$header\n" } else { "" }
     let outcome = reader.child.Runner.run("curl", args, std.bytes.of_str(input), limit_ms + 1_000, MAX_BODY)
     if failure(outcome) is .Some(e) { return .Err(e.clone()) }
     let .Done { stdout: page, stderr: head } = outcome else { return .Err(.TimedOut) }
