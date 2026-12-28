@@ -42,10 +42,10 @@ struct Member { id: i64, name: str, preferences: str, sub: str }
 pub fn enter(who: reader.oidc.Identity, s: reader.serve.Settings, now: i64) -> Result<User, str> needs { sql.Db } fails { sql.Error } {
     let admin = s.admins.any({ a => who.verified && a == who.email || a.starts_with("group:") && who.groups.contains(a[6..].clone()) })
     sql.tx_write { mut tx: sql.Tx =>
-        // Accounts of version 0.1 have no `sub`. The first person with the name gets them.
+        // Accounts of version 0.1 have no `sub`. The first person with the name gets them, if they could also create one: some providers let people choose their names.
         let known = tx.query_opt<Member>(sql"SELECT id, name, preferences, sub FROM users WHERE sub = ${who.sub} AND sub <> '' OR name = ${who.name} ORDER BY sub = ${who.sub} DESC LIMIT 1")?
         if known is .Some(m) && m.sub != who.sub && !m.sub.is_empty() { return .Err("The name ${who.name} is taken in this Reader. Ask the admin.") }
-        if known is .None && !admin && !s.open && !(who.verified && s.allowed.contains(who.email)) { return .Err(closed(who)) }
+        if !(known is .Some(m) && m.sub == who.sub) && !admin && !s.open && !(who.verified && s.allowed.contains(who.email)) { return .Err(closed(who)) }
         let m = match known {
             .Some(m) => m
             .None => tx.query_one<Member>(sql"INSERT INTO users(name) VALUES(${who.name}) RETURNING id, name, preferences, sub")?

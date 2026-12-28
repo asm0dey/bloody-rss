@@ -108,11 +108,10 @@ pub fn respond(req: http.Request, most: reader.library.Amounts) -> http.Response
 
 priv fn answer(req: http.Request, most: reader.library.Amounts) -> http.Response needs { sql.Db, std.sys.Clock, reader.slow.Gate } fails { sql.Error } {
     let now = reader.work.now()
+    if http.unmatched_response(req) is .Some(r) { return r }
     let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
     if req.route_id == LOGIN { return sign_in(form, now)? }
-    if !req.path().starts_with("/reader/api/") { return http.Response.text(404, "Not Found") }
     let .Some(user) = reader.account.by_app_password(secret(req), now)? else { return refused() }
-    if http.unmatched_response(req) is .Some(r) { return r }
     let most = reader.account.limits(user, most)
     match req.route_id {
         // Tokens against forged forms protect cookies, and there are none here.
@@ -271,8 +270,8 @@ priv fn add_feed(user: i64, address: str, now: i64, most: i64) -> http.Response 
     if address.is_empty() { return bad("No address") }
     if !(reader.fetch.typed(address) is .Plain) { return not_added("", LOCKED) }
     if reader.library.feed_at(user, address)? is .Some(_) { return follow(user, address, now, most)? }
-    if !reader.slow.Gate.enter() { return http.Response.text(503, reader.slow.BUSY.clone()) }
-    defer reader.slow.Gate.leave()
+    if !reader.slow.Gate.enter(.Feed) { return http.Response.text(503, reader.slow.BUSY.clone()) }
+    defer reader.slow.Gate.leave(.Feed)
     let lookup = reader.library.ask(user, address, now)?
     for _ in 0..LOOKS {
         if reader.slow.Gate.closed() { break }

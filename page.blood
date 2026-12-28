@@ -704,7 +704,7 @@ pub fn import_page(shell: Shell, own: Option<reader.import.Import>, others: bool
         html"<section class=\"import\"><div><h2>From Miniflux</h2><p class=\"soft\">Brings folders, feeds, stars, and read and unread articles. Only admins can do this.</p></div><div id=\"import\" $more>$now</div></section>"
     }
     let answer = if added is .Some(a) { added_feeds(a, most) } else if !trouble.is_empty() { html"<p class=\"problem\" role=\"alert\">$trouble</p>" } else { html"" }
-    settings(shell, "/settings/import", "Import and export", html"", html"$miniflux<section class=\"import\" id=\"opml\"><div><h2>OPML file</h2><p class=\"soft\">Almost every reader can save its feeds and folders as an OPML file. It does not hold articles or stars.</p></div>$answer
+    settings(shell, "/settings/import", "Import and export", html"", html"$miniflux<section class=\"import\" id=\"opml\"><div><h2>OPML file</h2><p class=\"soft\">Almost every reader can save its feeds and folders as an OPML file. It does not hold articles or stars. A file can have up to 1 MB.</p></div>$answer
 <div class=\"choices\"><form class=\"upload\" method=\"post\" action=\"/import/opml#opml\" enctype=\"multipart/form-data\"><input type=\"file\" name=\"file\" aria-label=\"OPML file\" accept=\".opml,.xml,text/x-opml,text/xml,application/xml\" required><button class=\"edge\">Upload OPML file</button></form><a class=\"edge\" href=\"/feeds.opml\" download>Download my feeds</a></div></section>", waits)
 }
 

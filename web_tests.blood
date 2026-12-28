@@ -92,14 +92,15 @@ test "without a session every page leads to signing in, and nothing else is told
             provide { sql.sqlite.MemoryWith(main_file()) } {
                 provide { reader.slow.Gate.Free, reader.import.Desk.Closed, Parser, Web(site(), "v1") } {
                     set_up()?
-                    for path in ["/", "/settings", "/feeds.opml", "/nothing", "/settings/people"] {
+                    for path in ["/", "/settings", "/feeds.opml", "/settings/people"] {
                         let r = http.call(.Get, path)
                         assert r.status == 303 && (r.header("Location") ?? "").starts_with("/sign-in?back=%2F")
                     }
                     assert http.call(.Get, "/all?show=all&q=a%20b").header("Location") == .Some("/sign-in?back=%2Fall%3Fshow%3Dall%26q%3Da%2520b")
                     let r = http.call(.Post, "/star", ORIGIN, "id=1&value=1")
                     assert r.status == 401 && body(r).contains("href=\"/sign-in\">Sign in")
-                    assert http.call(.Post, "/nothing", ORIGIN).status == 401
+                    // The thread that takes all connections answers this, so it asks no database.
+                    assert http.call(.Post, "/nothing", ORIGIN).status == 404 && http.call(.Get, "/nothing").status == 404
                     // The script loads the whole page anew then.
                     assert http.call(.Get, "/all", "X-Pane: list\r\n").status == 401
                     assert http.call(.Post, "/star", "X-Pane: none\r\n$ORIGIN", "id=1&value=1").status == 401
@@ -1200,7 +1201,7 @@ test "phones have their own addresses and their own passwords" {
                     // One does not open what the other opens.
                     assert http.call(.Get, "/reader/api/0/token", ann).status == 401
                     assert http.call(.Post, "/reader/api/0/edit-tag", "$ann$ORIGIN", "i=1&a=user/-/state/com.google/read").status == 401
-                    assert http.call(.Get, "/reader/api/0/nothing", ann).status == 401
+                    assert http.call(.Get, "/reader/api/0/nothing", ann).status == 404
                     assert http.call(.Get, "/accounts/nothing", ann).status == 404
                     assert http.call(.Get, "/all", phone).status == 303
                     assert http.call(.Post, "/star", "$phone$ORIGIN", "id=1&value=1").status == 401
@@ -1211,8 +1212,8 @@ test "phones have their own addresses and their own passwords" {
 }
 
 layer Full: reader.slow.Gate {
-    fn enter() -> bool { false }
-    fn leave() {}
+    fn enter(_what: reader.slow.Wait) -> bool { false }
+    fn leave(_what: reader.slow.Wait) {}
     fn close() {}
     fn closed() -> bool { false }
 }

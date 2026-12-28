@@ -168,7 +168,7 @@ docker run --rm -v reader_reader-data:/data --user 10001 python:3.14-alpine pyth
 docker compose up -d --wait
 ```
 
-**The next person who signs in with the name of an account gets it.** So do this only with a provider where nobody can take somebody else's name, and sign in at once.
+**The next person who signs in with the name of an account gets it,** if they may have one. So close the registration before, keep only people whom you know in `READER_ALLOWED`, and open it again when all are back.
 
 ## Who may have an account
 
@@ -250,12 +250,14 @@ server {
 Reader no longer believes headers of the proxy, and needs one port instead of two. Accounts, feeds, stars and the passwords of phones stay.
 
 1. Make a backup as in "Upgrade".
-2. Set up the provider as in "Signing in", with the same user names as before: **the first person who signs in with the name of an old account gets it.** With your own Authelia nothing can go wrong there. With
-   a provider where people choose their names, or with Google, old accounts do not fit: export your feeds as OPML before.
+2. Set up the provider as in "Signing in", with the same user names as before: **the first person who signs in with the name of an old account gets it,** with all its feeds and passwords. With closed
+   registration only admins and `READER_ALLOWED` can, so put the addresses of everybody who has an account there. With Google old accounts do not fit, because its names are email addresses: export your feeds as OPML before.
 3. In `.env` remove `READER_PROXY_SECRET`, `READER_ADMIN_GROUP` and `READER_SYNC_LISTEN`, and add the new settings from `.env.example`.
 4. Take the new `compose.yaml`, then `docker compose up -d --wait`.
 5. In NPM empty "Advanced" of Reader's host. In openresty use the block above.
-6. Sign in once yourself.
+6. Sign in, and let everybody else do it. Then remove the accounts under "People" that nobody came back to. **Do this before you open the registration,** at the latest where people choose their own user names.
+
+**Back to 0.1** needs more than the old version number: the backup, the old `compose.yaml` and `.env`, and the old text under "Advanced" in the proxy.
 
 ## Phone apps
 

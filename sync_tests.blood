@@ -67,7 +67,7 @@ test "nothing opens without an app password" {
         provide { reader.slow.Gate.Free, Phones(reader.library.Amounts {}) } {
             let ann = set_up()?.0
             let paths: Vec<(http.Method, str)> = [(.Get, "/token"), (.Get, "/subscription/list"), (.Get, "/tag/list"), (.Get, "/stream/items/ids?s=feed/1"), (.Post, "/stream/items/contents"), (.Post, "/edit-tag"),
-                (.Post, "/subscription/quickadd"), (.Post, "/subscription/edit"), (.Post, "/rename-tag"), (.Post, "/disable-tag"), (.Get, "/nothing")]
+                (.Post, "/subscription/quickadd"), (.Post, "/subscription/edit"), (.Post, "/rename-tag"), (.Post, "/disable-tag")]
             for p in paths {
                 for headers in ["", "Authorization: \r\n", "Authorization: GoogleLogin auth=\r\n", "Authorization: GoogleLogin auth=x\r\n", "Authorization: Bearer x\r\n", "Remote-User: ann\r\nRemote-Groups: admins\r\n"] {
                     let r = http.call(p.0, "$API${p.1}", headers, "i=1&a=user/-/state/com.google/read")
@@ -75,15 +75,16 @@ test "nothing opens without an app password" {
                     assert body(r) == "Unauthorized"
                 }
             }
-            for path in ["/all", "/settings", "/healthz", "/", "/static/reader.css", "/READER/api/0/token"] { assert http.call(.Get, path, "${ann}Remote-User: ann\r\n").status == 404 }
+            // The thread that takes all connections answers these, so it asks no database.
+            for path in ["$API/nothing", "$API/user-info", "/all", "/settings", "/healthz", "/", "/static/reader.css", "/READER/api/0/token"] { assert http.call(.Get, path, "${ann}Remote-User: ann\r\n").status == 404 }
         }
     }
 }
 
 /// Everybody else is in there already.
 layer Full: reader.slow.Gate {
-    fn enter() -> bool { false }
-    fn leave() {}
+    fn enter(_what: reader.slow.Wait) -> bool { false }
+    fn leave(_what: reader.slow.Wait) {}
     fn close() {}
     fn closed() -> bool { false }
 }

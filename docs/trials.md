@@ -205,6 +205,8 @@ In place of the openresty, NPM and Authelia lines above, which were about the he
   twice; the sign-in headers of 0.1 do nothing; a stranger with an account at Authelia does not get in while registration is closed; the limits hold; an old cookie is worth nothing after signing out.
   A person in a browser (`trials/proxy/browser.js`) signs in, adds a feed, reads, stars, searches and signs out at 390 and 1360 px.
 - **Many at once** (`trials/threads.py`): with five slow requests under way pages come in under 100 ms, also with one processor. 40 feeds added at once with a limit of 10 gave exactly 10.
+- **Strangers:** 300 uploads of 1.2 MB at once without a session raised Reader to 414 MB at most; 256 connections are taken, the others refused. Before the review 100 uploads of 10 MB took 1.75 GB. An address that
+  does not exist needs no database: with the database locked by somebody else, others wait 2 ms, where it was 9.8 s.
 - **From 0.1.1:** a volume filled by the released image kept its accounts, feeds, stars and the password of a phone. Each person got their old account at the first sign-in.
 - **Phones:** the sync code of Capy Reader works on the one port. NPM does not compress its answers: 10,000 article ids take 160 kB there, 25 kB behind openresty.
 - Not tried: Google or any other provider, and the Capy app on a real phone.

@@ -3,10 +3,14 @@ namespace reader.slow
 
 pub const BUSY: str = "Reader is busy. Try again in a moment."
 
+/// Each kind has places of its own, so that phones keep nobody from signing in.
+@derive(Copy)
+pub enum Wait { SignIn, Feed }
+
 pub shareable service Gate {
     /// Whether there is room. Then `leave` must follow.
-    fn enter() -> bool;
-    fn leave();
+    fn enter(what: Wait) -> bool;
+    fn leave(what: Wait);
     /// The server is about to stop, so nobody should wait any longer.
     fn close();
     fn closed() -> bool;
@@ -14,21 +18,35 @@ pub shareable service Gate {
 
 /// Room for everybody.
 pub layer Gate.Free: Gate {
-    fn enter() -> bool { true }
-    fn leave() {}
+    fn enter(_what: Wait) -> bool { true }
+    fn leave(_what: Wait) {}
     fn close() {}
     fn closed() -> bool { false }
 }
 
-pub layer Gate.Open(most: u32): Gate {
-    let inside: std.sync.Atomic<u32> = std.sync.Atomic.new<u32>(0)
+pub layer Gate.Open(sign_ins: u32, feeds: u32): Gate {
+    let signing: std.sync.Atomic<u32> = std.sync.Atomic.new<u32>(0)
+    let adding: std.sync.Atomic<u32> = std.sync.Atomic.new<u32>(0)
     let shut: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
-    fn enter() -> bool {
-        if inside.fetch_add(1, .AcqRel) < most { return true }
-        let _ = inside.fetch_sub(1, .AcqRel)
+    fn enter(what: Wait) -> bool {
+        match what {
+            .SignIn => {
+                if signing.fetch_add(1, .AcqRel) < sign_ins { return true }
+                let _ = signing.fetch_sub(1, .AcqRel)
+            }
+            .Feed => {
+                if adding.fetch_add(1, .AcqRel) < feeds { return true }
+                let _ = adding.fetch_sub(1, .AcqRel)
+            }
+        }
         false
     }
-    fn leave() { let _ = inside.fetch_sub(1, .AcqRel) }
+    fn leave(what: Wait) {
+        let _ = match what {
+            .SignIn => signing.fetch_sub(1, .AcqRel)
+            .Feed => adding.fetch_sub(1, .AcqRel)
+        }
+    }
     fn close() { shut.store(true, .Release) }
     fn closed() -> bool { shut.load(.Acquire) }
 }

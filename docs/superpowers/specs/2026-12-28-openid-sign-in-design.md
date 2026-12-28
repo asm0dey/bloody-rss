@@ -63,7 +63,8 @@ so it may have a private address without being in `READER_PRIVATE_HOSTS`. **(cal
 
 - People are recognised by the provider's fixed id (`sub`), a new column in `users`. The name in Reader, also for phones, is `preferred_username`, or else the email address, and stays as it was at the first visit.
 - If the name belongs to somebody else already, signing in is refused with a sentence.
-- An account of version 0.1 has no `sub`. The first person who signs in with exactly its name gets it, so nothing has to be moved. **(call)**
+- An account of version 0.1 has no `sub`. The first person who signs in with exactly its name gets it, so nothing has to be moved. **(call)** They must be allowed to
+  have an account, as for a new one, because some providers let people choose their names. (Changed after the review.)
 
 ## Limits
 
@@ -91,12 +92,13 @@ Reader needed a second port because the proxy had to let phones past Authelia. N
 Phone addresses accept only app passwords, never the cookie, and all other pages only the cookie. The proxy needs no rules: one host, one port.
 
 Blood's web server answers one request after the other. A phone that adds a feed waits up to 20 seconds, and a provider can be slow, so nobody else would get a page meanwhile.
-So one thread takes connections and eight others answer them, each request with its own connection to the database. At most five of them may do something slow at once; the next one reads "Reader is busy. Try again in a moment."
+So one thread takes connections and eight others answer them, each request with its own connection to the database. At most three may wait for the provider and two for a new feed, so that phones keep nobody from signing in; the next one reads "Reader is busy. Try again in a moment."
 Tried on 2026-12-28 with five slow requests under way: pages come in under 30 ms, also with one processor. Eight threads that each take connections themselves were tried first: a page waited 20 s there, because a thread takes several connections at once and answers them in order.
 
 ## What gets riskier
 
-Strangers reach Reader itself: the redirect, `/signed-in`, `/healthz`, the styles and the phone addresses. Before, only the phone addresses. Everything else answers with the redirect before it reads the database for more than the session.
+Strangers reach Reader itself: the redirect, `/signed-in`, `/healthz`, the styles and the phone addresses. Before, only the phone addresses. Every page answers with the redirect before it reads the database for more than the session, and unknown addresses are answered without the database.
+Bodies are at most 1.2 MB and connections at most 256, so that strangers cannot fill the memory of the container.
 Blood's cryptography is unaudited. Here it makes random tokens, hashes and the encrypted cookie; HTTPS stays with curl and the proxy.
 
 With open registration every stranger can make the server fetch and keep feeds. So set both limits then; Reader starts without them, but says so in the log. The number of accounts is not limited, nor how often somebody looks for feeds. **(call)**

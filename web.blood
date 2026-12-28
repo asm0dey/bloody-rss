@@ -59,8 +59,8 @@ const SESSION: str = "__Host-reader"
 const HALF: str = "__Host-reader-sign-in"
 
 const MAX_FILE: u64 = 1_048_576
-/// Larger ones get a sentence too, up to this size.
-const MAX_FORM: u64 = 10_485_760
+/// Slightly larger ones get a sentence too. Not more, because strangers can send them as well, and they are in memory before anybody looks at the session.
+const MAX_FORM: u64 = 1_200_000
 
 /// What became of a form.
 @derive(Copy)
@@ -126,14 +126,15 @@ pub layer Web(settings: reader.serve.Settings, version: str): http.App needs { s
     fn handle(mut req: http.Request) -> http.Response {
         if req.route_id == HEALTH { return health() }
         if req.route_id == STATIC { return file(req, settings.static_dir) }
+        // These come on the thread that takes all connections, so they must not wait for the database.
+        if http.unmatched_response(req) is .Some(answer) {
+            return if reader.sync.speaks(req) || answer.status != 404 { answer } else { sentence(404, "There is no page at this address.") }
+        }
         if reader.sync.speaks(req) { return reader.sync.respond(req, most(settings)) }
         try {
             let user = visitor(req, settings)?
             if req.route_id >= SIGN_IN && req.route_id <= SIGNED_OUT { return door(req, user is .Some(_), settings, version)?.with_header("Cache-Control", "no-store") }
             let .Some(user) = user else { return stranger(req) }
-            if http.unmatched_response(req) is .Some(answer) {
-                return if answer.status == 404 { sentence(404, "There is no page at this address.") } else { answer }
-            }
             answer(req, user, settings, version)?
         } catch {
             std.os.Errno { .. } => {
@@ -151,7 +152,7 @@ priv fn visitor(req: http.Request, settings: reader.serve.Settings) -> Option<re
     reader.account.by_session(cookie(req, SESSION), reader.work.now())?
 }
 
-/// The answer without a session, the same for all addresses.
+/// The answer without a session, the same for all pages.
 priv fn stranger(req: http.Request) -> http.Response {
     let reads = req.method() == .Get || req.method() == .Head
     // The script loads the whole page anew then.
@@ -180,15 +181,15 @@ priv fn door(req: http.Request, known: bool, settings: reader.serve.Settings, ve
     if req.route_id == SIGN_IN {
         let back = reader.oidc.local(http.Form.get_cloned(query, "back") ?? "")
         if known { return go(back) }
-        if !reader.slow.Gate.enter() { return linked(503, reader.slow.BUSY, sign_in(back), "Try again") }
-        defer reader.slow.Gate.leave()
+        if !reader.slow.Gate.enter(.SignIn) { return linked(503, reader.slow.BUSY, sign_in(back), "Try again") }
+        defer reader.slow.Gate.leave(.SignIn)
         return match reader.oidc.start(settings, back, reader.work.now()) {
             .Ok(s) => keep(go(s.url), HALF, s.cookie, reader.oidc.PATIENCE)
             .Err(why) => linked(502, why, sign_in(back), "Try again")
         }
     }
-    if !reader.slow.Gate.enter() { return linked(503, reader.slow.BUSY, "/sign-in", "Try again") }
-    defer reader.slow.Gate.leave()
+    if !reader.slow.Gate.enter(.SignIn) { return linked(503, reader.slow.BUSY, "/sign-in", "Try again") }
+    defer reader.slow.Gate.leave(.SignIn)
     match reader.oidc.finish(settings, query, cookie(req, HALF), reader.work.now()) {
         .Signed { who, back } => match reader.account.enter(who, settings, reader.work.now())? {
             .Ok(user) => keep(keep(go(back), SESSION, reader.account.open_session(user, reader.work.now())?, reader.account.WEEK), HALF, "", 0)

@@ -124,7 +124,7 @@ if phase == "open":
     sys.exit(bool(bad))
 
 stranger = Browser()
-for path in ("/", "/all", "/settings", "/feed/1", "/nothing"):
+for path in ("/", "/all", "/settings", "/feed/1"):
     r = stranger.get(path)
     check(f"without a session {path} leads to signing in", r.status == 303 and r.where == "/sign-in?back=" + urllib.parse.quote(path, safe="") and not r.text, r)
 check("the health page and the styles are open", stranger.get("/healthz").status == 200 and stranger.get("/static/reader.css").status == 200)
@@ -206,7 +206,7 @@ for size in (900_000, 1_048_576, 3_000_000):
     opml = feeds + "<!--" + "x" * (size - len(feeds) - 21) + "--></body></opml>"
     form = f'--XX\r\nContent-Disposition: form-data; name="file"; filename="a.opml"\r\nContent-Type: text/xml\r\n\r\n{opml}\r\n--XX--\r\n'
     r = bob.post("/import/opml", form, OWN + [("Content-Type", "multipart/form-data; boundary=XX")])
-    check(f"an upload of {len(opml)} bytes arrives", r.status == 200 if size < 2_000_000 else "larger than 1 MB" in r.text, r)
+    check(f"an upload of {len(opml)} bytes arrives", r.status == (200 if size < 2_000_000 else 413), r)
 
 count = "import sqlite3; db = sqlite3.connect('/data/reader.db', timeout=20); "
 write = lambda code: subprocess.run(["docker", "run", "--rm", "--volumes-from", container, "--user", "10001", "--network", "none", "python:3.14-alpine", "python3", "-I", "-c", count + code + "; db.commit()"], check=True)

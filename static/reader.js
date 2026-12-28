@@ -35,7 +35,11 @@
   if (upload) {
     const file = one('input', upload)
     one('button', upload).addEventListener('click', (e) => { e.preventDefault(); file.value = ''; file.click() })
-    file.addEventListener('change', () => { if (file.files.length) upload.submit() })
+    file.addEventListener('change', () => {
+      if (!file.files.length) return
+      if (file.files[0].size > 1048576) one('button', upload).textContent = 'Larger than 1 MB. Choose another file'
+      else upload.submit()
+    })
   }
 
   // A running import, or a check of Karakeep: only its own part of the page changes.

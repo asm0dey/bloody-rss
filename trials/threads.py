@@ -95,9 +95,12 @@ check('a page opens', ask('GET', '/all', cookie)[0] == 200)
 check('a phone may in', ask('GET', '/reader/api/0/token', phone)[0] == 200)
 
 # 1. Slow and quick requests in the same moment, five times.
-slow, together = [], []
+slow, doors, together = [], [], []
 for turn in range(5):
+    # Two phones find room, three do not. Signing in has three places of its own.
     slow.append(add(turn))
+    if turn > 1:
+        doors.append(pool.submit(ask, 'GET', '/sign-in'))
     together += [pool.submit(ask, 'GET', '/all', cookie) for _ in range(8)]
     time.sleep(0.1)
 together = [f.result() for f in together]
@@ -108,8 +111,10 @@ busy = [ask('GET', '/sign-in'), ask('GET', '/sign-in')] + [add(9).result()]
 check('the next slow ones are told at once', all(r[0] == 503 and r[1] < 0.5 for r in busy), str([(r[0], round(r[1], 3)) for r in busy]))
 pages = [ask('GET', '/all', cookie) for _ in range(50)]
 check('50 pages meanwhile', all(r[0] == 200 for r in pages) and max(r[1] for r in pages) < 0.1, worst([r[1] for r in pages]))
+doors = [f.result() for f in doors]
+check('phones keep nobody from signing in', all(r[0] == 502 for r in doors), str([(r[0], round(r[1], 1)) for r in doors]))
 done = [f.result() for f in slow]
-check('the phones get an answer in the end', all(r[0] == 200 and b'too long' in r[2] for r in done), str([round(r[1], 1) for r in done]))
+check('two phones get an answer in the end, the others at once', [r[0] for r in done] == [200, 200, 503, 503, 503] and all(b'too long' in r[2] for r in done[:2]), str([round(r[1], 1) for r in done]))
 asked = pool.submit(ask, 'GET', '/sign-in')
 
 # 3. Eight writers, and somebody whose provider is stuck.
@@ -146,7 +151,40 @@ got = {f.result()[0] for f in asked}
 stars = db.execute('SELECT count(*) FROM starred').fetchone()[0]
 check('nobody gets past the limit of stars', stars == 450 and got == {303, 409}, f'{stars} stars')
 
-# 5. Stopping while phones wait.
+# 5. Addresses that do not exist, while somebody else writes for two seconds.
+db.execute('UPDATE users SET last_visit = 0')
+db.execute('UPDATE app_passwords SET last_used = 0')
+db.commit()
+db.execute('BEGIN IMMEDIATE')
+odd = [pool.submit(ask, 'GET', '/favicon.ico', cookie), pool.submit(ask, 'GET', '/reader/api/0/user-info', phone)]
+time.sleep(0.2)
+health = ask('GET', '/healthz')
+db.commit()
+odd = [f.result() for f in odd]
+check('unknown addresses hold nobody up', health[1] < 0.1 and [r[0] for r in odd] == [404, 404], f'{health[1] * 1000:.0f} ms, {[r[0] for r in odd]}')
+
+# 6. Strangers send as much as they can and never finish.
+def flood(path, size, times):
+    lines = []
+    for _ in range(times):
+        try:
+            s = socket.create_connection(('127.0.0.1', PORT), 5)
+            lines.append(s)
+            s.sendall(f'POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\n'.encode() + b'x' * (size - 1))
+        except OSError:
+            pass
+    return lines
+held = [f.result() for f in [pool.submit(flood, '/import/opml', 1_190_000, 50) for _ in range(8)]]
+held += [f.result() for f in [pool.submit(flood, '/import/opml', 10_000_000, 10) for _ in range(10)]]
+peak = int(next(l for l in open(f'/proc/{server.pid}/status') if l.startswith('VmHWM')).split()[1]) // 1024
+check('strangers cannot fill the memory', peak < 800, f'{peak} MB at most')
+for lines in held:
+    for s in lines:
+        s.close()
+time.sleep(0.5)
+check('and pages come again afterwards', ask('GET', '/all', cookie)[0] == 200)
+
+# 7. Stopping while phones wait.
 slow = [add(n) for n in range(20, 25)]
 time.sleep(1)
 started = time.monotonic()

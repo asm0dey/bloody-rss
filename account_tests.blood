@@ -222,19 +222,25 @@ test "an account belongs to the provider's id, not to the name or address" {
     }
 }
 
-test "an account of version 0.1 goes to the first person with its name" {
+test "an account of version 0.1 goes to the first person with its name who may have one" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         sql.exec_script("INSERT INTO users(id, name) VALUES(7, 'ann'), (8, 'bo')")?
         let closed = rules(false, [], [])
         assert entered(person("Ann"), closed)?.starts_with("Registration is closed")
-        assert enter(person("ann"), closed, NOW)? is .Ok(u) && u.id == 7
+        // Where people choose their names, a stranger can have this one.
+        assert entered(person("ann"), closed)? == "Registration is closed. Ask the admin to add ann@example.com."
+        assert entered(person("ann", false), rules(false, ["ann@example.com"], []))?.starts_with("Registration is closed")
+        assert count("SELECT count(*) AS n FROM users WHERE sub = ''")? == 2
+        assert enter(person("ann"), rules(false, ["ann@example.com"], []), NOW)? is .Ok(u) && u.id == 7
+        assert entered(person("ann"), closed)? == "ann limited"
         let other = person("ann")
         other.sub = "id-2"
-        assert entered(other, closed)?.contains("is taken")
+        assert entered(other, rules(true, [], []))?.contains("is taken")
+        assert enter(person("bo"), rules(false, [], ["bo@example.com"]), NOW)? is .Ok(u) && u.id == 8 && u.admin
         let nobody = person("eve")
         nobody.sub = ""
         assert entered(nobody, closed)?.starts_with("Registration is closed")
-        assert count("SELECT count(*) AS n FROM users WHERE sub = ''")? == 1
+        assert count("SELECT count(*) AS n FROM users")? == 2
     }
 }
 
