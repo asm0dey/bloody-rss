@@ -56,7 +56,7 @@ If registration is closed and both lists are empty, Reader starts and says in th
    (OpenID Connect Core, 3.1.3.7). So Reader needs no RSA. A token never comes from the browser.
 5. Name, email and groups come from the provider's userinfo address, because Authelia sends them only there. Its `sub` must be that of the ID token.
 
-All calls go through curl as for Karakeep: certificates checked, no redirects, secrets through stdin, limits of time and size, at most four at once. The provider is the administrator's choice,
+All calls go through curl as for Karakeep: certificates checked, no redirects, secrets through stdin, at most 10 seconds each, and limits of size. The provider is the administrator's choice,
 so it may have a private address without being in `READER_PRIVATE_HOSTS`. **(call)**
 
 ## Accounts
@@ -89,6 +89,10 @@ Feeds and stars are what grows without end: other articles are deleted after 90 
 
 Reader needed a second port because the proxy had to let phones past Authelia. Now Reader decides itself, so phone sync moves to the port of the website, and the process `reader sync` goes. **(call)**
 Phone addresses accept only app passwords, never the cookie, and all other pages only the cookie. The proxy needs no rules: one host, one port.
+
+Blood's web server answers one request after the other. A phone that adds a feed waits up to 20 seconds, and a provider can be slow, so nobody else would get a page meanwhile.
+So eight threads serve the same port, each with its own connection to the database. At most five of them may do something slow at once; the next one reads "Reader is busy. Try again in a moment."
+Tried on 2026-12-28 with four threads: a page that waited 5.7 s behind two slow requests came in under 1 ms.
 
 ## What gets riskier
 
