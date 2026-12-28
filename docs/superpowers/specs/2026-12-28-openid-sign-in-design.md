@@ -1,0 +1,88 @@
+# Sign-in through OpenID Connect
+
+Replaces "Sign-in", "Proof of proxy" and the second port in `2026-12-27-reader-design.md`. Lines with **(call)** are proposals the owner has not discussed.
+
+## Why
+
+Today a proxy asks Authelia about every request and tells Reader who it is. That needs careful proxy rules, and a mistake in them lets anybody be anybody.
+People without Authelia cannot use Reader at all. With OpenID Connect the provider keeps passwords, second factors and passkeys, and Reader asks it directly.
+
+**It works when** the owner signs in through their Authelia behind Nginx Proxy Manager without any text under "Advanced", somebody else signs in with Google, and a stranger with a Google account does not get in.
+
+**Not wanted:** passwords, second factors or passkeys in Reader; several providers at once; GitHub (it has no OpenID Connect for signing in); refresh tokens; sign-out at the provider.
+
+## Approaches
+
+- **A. A second way beside the proxy headers.** Nothing changes for today's setup, but there are two ways to keep safe.
+- **B. Instead of the proxy headers.** Chosen by the owner. One way, a simple proxy, and no header is trusted. Everybody needs a provider.
+- **C. oauth2-proxy in front.** No change in Reader, one more container, and the proxy rules stay.
+
+## What a person sees
+
+1. Opening any page without a session leads straight to the provider, and after signing in back to that page.
+2. "Sign out" ends the session in Reader and shows a page with a "Sign in" button, so that nobody is signed in again at once. With `READER_LOGOUT_URL` it leads there instead.
+3. Somebody who may not come in reads: "ann@example.com may not use this Reader." No account is made.
+4. Phones work as today, with app passwords.
+
+## Settings
+
+| Setting | Meaning |
+|---|---|
+| `READER_OIDC_ISSUER` | Address of the provider, `https` only, such as `https://auth.example.com` or `https://accounts.google.com` |
+| `READER_OIDC_CLIENT_ID`, `READER_OIDC_CLIENT_SECRET` | From the provider. The address to return to is `READER_URL` + `/signed-in` |
+| `READER_ALLOWED` | Who may come in: email addresses, `group:readers`, or `*` for everybody the provider lets in. Separated by commas |
+| `READER_ADMINS` | Email addresses or `group:admins`. Empty: nobody is an admin |
+
+All but `READER_ADMINS` are required, so nobody opens Reader to all of Google by forgetting a line. With `*` and the issuer of Google or GitLab.com Reader does not start. **(call)**
+Gone: `READER_PROXY_SECRET`, `READER_ADMIN_GROUP`, `READER_SYNC_LISTEN`. `READER_DEV_USER` stays, only on `127.0.0.1`.
+
+An email address counts only if the provider says `email_verified`. Microsoft never does, so it only works with the issuer of one's own organisation and `*`.
+
+## Signing in
+
+1. Reader reads the provider's description, `/.well-known/openid-configuration`, when it is first needed, and keeps it for an hour. The provider may be down when Reader starts.
+2. It sends the browser to the provider with `openid profile email`, and `groups` if the provider offers it, a random `state` and `nonce`, and PKCE (S256).
+   Those three and the page to return to go into a cookie, encrypted with `READER_SECRET_KEY` and good for ten minutes. So strangers cannot fill the database.
+3. Back at `/signed-in`, Reader first compares `state` with the cookie, and `iss` if it is there. Only then does it swap the code for tokens, once.
+4. It checks `iss`, `aud`, `azp`, `exp` and `nonce` of the ID token. It does not check the signature: the token comes straight from the provider over HTTPS, and the standard allows that
+   (OpenID Connect Core, 3.1.3.7). So Reader needs no RSA. A token never comes from the browser.
+5. Name, email and groups come from the provider's userinfo address, because Authelia sends them only there. Its `sub` must be that of the ID token.
+
+All calls go through curl as for Karakeep: certificates checked, no redirects, secrets through stdin, limits of time and size, at most four at once. The provider is the administrator's choice,
+so it may have a private address without being in `READER_PRIVATE_HOSTS`. **(call)**
+
+## Accounts
+
+- People are recognised by the provider's fixed id (`sub`), a new column in `users`. The name in Reader, also for phones, is `preferred_username`, or else the email address, and stays as it was at the first visit.
+- If the name belongs to somebody else already, signing in is refused with a sentence.
+- An account of version 0.1 has no `sub`. The first person who signs in with exactly its name gets it, so nothing has to be moved. **(call)**
+
+## Sessions
+
+- A random token of 256 bits in the cookie `__Host-reader`: `Secure`, `HttpOnly`, `SameSite=Lax`. The database keeps only its hash.
+- It ends seven days after signing in, however much it is used. Then the browser goes through the provider again, which nobody notices who is still signed in there.
+  So somebody removed at the provider is out after seven days at most, and at once when an admin removes the account. **(call)**
+- Who is an admin is decided when signing in. After a change of the issuer, `READER_ALLOWED` or `READER_ADMINS` all sessions end.
+- App passwords work until an admin removes the account, as today.
+- Changing requests still need the right `Origin`. The page to return to is only ever a path of this site. Without a session a form answers 401 with a link, and does nothing.
+
+## One port
+
+Reader needed a second port because the proxy had to let phones past Authelia. Now Reader decides itself, so phone sync moves to the port of the website, and the process `reader sync` goes. **(call)**
+Phone addresses accept only app passwords, never the cookie, and all other pages only the cookie. The proxy needs no rules: one host, one port.
+
+## What gets riskier
+
+Strangers reach Reader itself: the redirect, `/signed-in`, `/healthz`, the styles and the phone addresses. Before, only the phone addresses. Everything else answers with the redirect before it reads the database for more than the session.
+Blood's cryptography is unaudited. Here it makes random tokens, hashes and the encrypted cookie; HTTPS stays with curl and the proxy.
+
+## Checks
+
+- Tests with a made-up provider: wrong or missing `state`, `nonce`, `iss`, `aud`, `exp`, `sub`; a code used twice; an unverified email; a foreign return page; a name that is taken; headers such as `Remote-User`, which must do nothing.
+- A trial with the real Authelia behind the real Nginx Proxy Manager and behind openresty, in place of `trials/proxy`, and a person in a browser.
+- The owner tries Google, because that needs their account there.
+
+## Release and documents
+
+Version 0.2.0. `docs/running.md` and `docs/going-live.md` get the setup of Authelia's provider, Google, and a plain proxy host. `deploy/npm.conf`, `reader.conf` and `reader-sync.conf` go.
+`deploy/compose.override.yaml` stays.
