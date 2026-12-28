@@ -4,8 +4,10 @@ async (first) => {
   const picture = (page, name) => page.screenshot({ path: `build/proxy/${name}.png` })
   const B = 'https://news.trial.localhost', failed = []
   const check = (name, ok, seen) => { if (!ok) failed.push(name + (seen === undefined ? '' : ': ' + JSON.stringify(seen))) }
+  // Without a window, so that nobody closes it by accident.
+  const browser = await first.context().browser().browserType().launch({ channel: 'chrome', headless: true })
   for (const [width, feed, count] of [[1360, 'boats', 20], [390, 'birds', 5]]) {
-    const context = await first.context().browser().newContext({ ignoreHTTPSErrors: true, viewport: { width, height: 800 } })
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width, height: 800 } })
     const page = await context.newPage()
     page.setDefaultTimeout(8000)
     let bytes = 0, ours = false
@@ -45,13 +47,16 @@ async (first) => {
       check(`${width} limits are only for others`, (await page.textContent('main')).includes('of 2 feeds') === (width === 390))
       await page.getByText('of 2 feeds').scrollIntoViewIfNeeded().catch(() => {})
       await picture(page, `settings-${width}`)
+      await page.goto(B + '/settings/import')
+      await page.locator('.upload input').setInputFiles({ name: 'a.opml', mimeType: 'text/xml', buffer: Buffer.alloc(1100000, 32) })
+      check(`${width} a file that is too large is not sent`, (await page.locator('.upload button').textContent()).startsWith('Larger than 1 MB') && page.url() === B + '/settings/import')
+      await picture(page, `large-${width}`)
       await page.goto(B + '/signed-in')
       await page.waitForURL(B + '/all')
       await page.goto(B + '/settings')
       ours = false
       await page.locator('form[action="/sign-out"] button').first().click()
       await page.waitForURL(B + '/signed-out')
-      await picture(page, `signed-out-${width}`)
       await page.waitForURL(/auth\.trial\.localhost\/(\?|$)/)
       await page.goto(B + '/signed-in')
       await picture(page, `again-${width}`)
@@ -60,5 +65,6 @@ async (first) => {
     } catch (e) { failed.push(`${width} ${page.url()}: ${String(e).slice(0, 300)}`) }
     await context.close()
   }
+  await browser.close()
   return failed
 }
