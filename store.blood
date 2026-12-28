@@ -3,7 +3,16 @@ namespace reader.store
 
 const DAY_SECONDS: i64 = 86_400
 
-pub fn migrations() -> Vec<sql.Migration> { [sql.Migration { version: 1, name: "first", up: FIRST }] }
+pub fn migrations() -> Vec<sql.Migration> { [sql.Migration { version: 1, name: "first", up: FIRST }, sql.Migration { version: 2, name: "openid", up: OPENID }] }
+
+/// `sub` is the provider's fixed id of a person, empty for accounts of version 0.1. `provider` has one row. A released migration never changes.
+const OPENID: str = "
+ALTER TABLE users ADD COLUMN sub TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX users_sub ON users(sub) WHERE sub <> '';
+CREATE TABLE sessions(hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, admin INTEGER NOT NULL, ends INTEGER NOT NULL);
+CREATE TABLE provider(id INTEGER PRIMARY KEY CHECK(id = 1), rules TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', read_at INTEGER NOT NULL DEFAULT 0);
+"
 
 const FIRST: str = "
 CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL DEFAULT '', preferences TEXT NOT NULL DEFAULT '{}', last_visit INTEGER NOT NULL DEFAULT 0);
@@ -295,6 +304,7 @@ pub fn clean_up(now: i64) needs { sql.Db } fails { sql.Error } {
     let read = now - 90 * DAY_SECONDS
     let unread = now - 180 * DAY_SECONDS
     sql.tx_write { mut tx: sql.Tx =>
+        let _ = tx.exec(sql"DELETE FROM sessions WHERE ends <= $now")?
         let _ = tx.exec(sql"DELETE FROM lookups WHERE created <= ${now - DAY_SECONDS}")?
         let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL WHERE orphaned_at IS NOT NULL AND id IN (SELECT feed_id FROM subscriptions)")?
         let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = $now WHERE orphaned_at IS NULL AND id NOT IN (SELECT feed_id FROM subscriptions)")?
@@ -313,6 +323,14 @@ pub fn clean_up(now: i64) needs { sql.Db } fails { sql.Error } {
             let _ = tx.exec(sql"DELETE FROM starred WHERE entry_id IN (SELECT id FROM deleted_entries)")?
             let _ = tx.exec(sql"DELETE FROM entries WHERE id IN (SELECT id FROM deleted_entries)")?
         }
+    }?
+}
+
+/// Ends all sessions if the rules for signing in are not those of the last start.
+pub fn apply_rules(rules: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx: sql.Tx =>
+        let changed = tx.exec(sql"INSERT INTO provider(id, rules) VALUES(1, $rules) ON CONFLICT(id) DO UPDATE SET rules = excluded.rules, description = '', read_at = 0 WHERE rules <> excluded.rules")?
+        if changed > 0 { let _ = tx.exec(sql"DELETE FROM sessions")? }
     }?
 }
 

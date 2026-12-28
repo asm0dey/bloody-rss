@@ -14,6 +14,13 @@ priv fn complete() needs { std.sys.Env.TestControl } {
     std.sys.Env.Test.set("READER_SECRET_KEY", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
     std.sys.Env.Test.set("READER_URL", "https://news.example")
     std.sys.Env.Test.set("READER_PROXY_SECRET", SECRET)
+    provider()
+}
+
+priv fn provider() needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("READER_OIDC_ISSUER", "https://auth.example")
+    std.sys.Env.Test.set("READER_OIDC_CLIENT_ID", "reader")
+    std.sys.Env.Test.set("READER_OIDC_CLIENT_SECRET", "client-secret")
 }
 
 test "settings have defaults" {
@@ -31,6 +38,9 @@ test "settings have defaults" {
         assert s.logout_url == ""
         assert s.static_dir == "static"
         assert s.dev_user == ""
+        assert s.issuer == "https://auth.example" && s.client_id == "reader" && s.client_secret == "client-secret"
+        assert !s.open && s.allowed.is_empty() && s.admins.is_empty()
+        assert s.max_feeds == 0 && s.max_stars == 0
         assert s.work.data == "/data"
     }
 }
@@ -56,6 +66,21 @@ test "every wrong setting is named, without its secret" {
             std.sys.Env.Test.set("READER_LISTEN", bad)
             assert why().contains("READER_LISTEN")
         }
+        std.sys.Env.Test.unset("READER_LISTEN")
+        for bad in ["auth.example", "http://auth.example", "https://", "https://me:pw@auth.example", "https://auth.example?a=b", "https://auth.example#a"] {
+            std.sys.Env.Test.set("READER_OIDC_ISSUER", bad)
+            assert why().contains("READER_OIDC_ISSUER")
+        }
+        std.sys.Env.Test.set("READER_OIDC_ISSUER", "https://auth.example/application/o/reader/")
+        assert why().contains("READER_OIDC_CLIENT_ID")
+        std.sys.Env.Test.set("READER_OIDC_CLIENT_ID", "reader")
+        assert why().contains("READER_OIDC_CLIENT_SECRET")
+        std.sys.Env.Test.set("READER_OIDC_CLIENT_SECRET", "client-secret")
+        for (name, bad) in [("READER_REGISTRATION", "maybe"), ("READER_ALLOWED", "ann"), ("READER_ALLOWED", "group:readers"), ("READER_ADMINS", "ann"), ("READER_ADMINS", "group:"), ("READER_MAX_FEEDS", "-1"), ("READER_MAX_FEEDS", "0"), ("READER_MAX_FEEDS", "many"), ("READER_MAX_STARS", "1.5")] {
+            std.sys.Env.Test.set(name, bad)
+            assert why().contains(name)
+            std.sys.Env.Test.unset(name)
+        }
         std.sys.Env.Test.set("READER_LISTEN", "0.0.0.0:80")
         for bad in ["8081", "localhost:8081", "127.0.0.1:0", "0.0.0.0:80", "127.0.0.1:80"] {
             std.sys.Env.Test.set("READER_SYNC_LISTEN", bad)
@@ -72,6 +97,8 @@ test "every wrong setting is named, without its secret" {
         assert s.url == "https://news.example"
         assert s.address == 0
         assert s.port == 80
+        // Some providers have a path, and it must stay as it is.
+        assert s.issuer == "https://auth.example/application/o/reader/"
     }
 }
 
@@ -79,6 +106,9 @@ test "a fixed user needs no secret but never listens to others" {
     provide { std.sys.Env.Test } {
         complete()
         std.sys.Env.Test.unset("READER_PROXY_SECRET")
+        std.sys.Env.Test.unset("READER_OIDC_ISSUER")
+        std.sys.Env.Test.unset("READER_OIDC_CLIENT_ID")
+        std.sys.Env.Test.unset("READER_OIDC_CLIENT_SECRET")
         std.sys.Env.Test.set("READER_DEV_USER", "dev")
         assert why() == ""
         std.sys.Env.Test.set("READER_LISTEN", "0.0.0.0:8080")
@@ -87,4 +117,45 @@ test "a fixed user needs no secret but never listens to others" {
         std.sys.Env.Test.set("READER_SYNC_LISTEN", "0.0.0.0:8081")
         assert why().contains("READER_DEV_USER")
     }
+}
+
+/// The warnings for these settings.
+priv fn said(set: [(str, str)]) -> str {
+    provide { std.sys.Env.Test } {
+        complete()
+        for (name, value) in set { std.sys.Env.Test.set(name, value) }
+        match settings() {
+            .Ok(s) => std.text.join(warnings(s), "|")
+            .Err(why) => why.clone()
+        }
+    }
+}
+
+test "lists of people are tidy" {
+    provide { std.sys.Env.Test } {
+        complete()
+        std.sys.Env.Test.set("READER_REGISTRATION", "open")
+        std.sys.Env.Test.set("READER_ALLOWED", " Ann@Example.com ,bob@example.com,")
+        std.sys.Env.Test.set("READER_ADMINS", "Ann@example.com, group:Admins")
+        std.sys.Env.Test.set("READER_MAX_FEEDS", "100")
+        std.sys.Env.Test.set("READER_MAX_STARS", "5000")
+        let .Ok(s) = settings() else {
+            assert false
+            return
+        }
+        assert s.open
+        assert s.allowed == ["ann@example.com", "bob@example.com"]
+        // Names of groups are the provider's, so their letters stay.
+        assert s.admins == ["ann@example.com", "group:Admins"]
+        assert s.max_feeds == 100 && s.max_stars == 5_000
+    }
+}
+
+test "settings that surprise are named in the log" {
+    assert said([]).contains("nobody new can come in")
+    assert said([("READER_ALLOWED", "ann@example.com")]) == ""
+    assert said([("READER_ADMINS", "group:admins")]) == ""
+    assert said([("READER_REGISTRATION", "open")]).contains("READER_MAX_FEEDS")
+    assert said([("READER_REGISTRATION", "open"), ("READER_MAX_FEEDS", "9")]).contains("READER_MAX_STARS")
+    assert said([("READER_REGISTRATION", "open"), ("READER_MAX_FEEDS", "9"), ("READER_MAX_STARS", "9")]) == ""
 }

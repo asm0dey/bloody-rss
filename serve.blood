@@ -19,6 +19,17 @@ pub struct Settings {
     dev_user: str
     static_dir: str
     work: reader.work.Settings
+    issuer: str = ""
+    client_id: str = ""
+    client_secret: str = ""
+    /// Whether everybody whom the provider lets in may create an account.
+    open: bool = false
+    /// Email addresses in small letters. Those of `admins` can also be `group:NAME`.
+    allowed: Vec<str> = []
+    admins: Vec<str> = []
+    /// For people who are not admins. 0 is no limit.
+    max_feeds: i64 = 0
+    max_stars: i64 = 0
 }
 
 /// Reads the environment, or says which setting is wrong. The message goes to the log, so it never has the secret.
@@ -49,10 +60,68 @@ pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
     if !logout_url.is_empty() && reader.fetch.parse_target(logout_url) is .None {
         return .Err("READER_LOGOUT_URL must be a web address")
     }
+    let issuer = std.sys.Env.var_non_empty("READER_OIDC_ISSUER") ?? ""
+    let client_id = std.sys.Env.var_non_empty("READER_OIDC_CLIENT_ID") ?? ""
+    let client_secret = std.sys.Env.var_non_empty("READER_OIDC_CLIENT_SECRET") ?? ""
+    if dev_user.is_empty() {
+        if !is_issuer(issuer) { return .Err("READER_OIDC_ISSUER must be the https address of your sign-in provider, such as https://auth.example") }
+        if client_id.is_empty() { return .Err("READER_OIDC_CLIENT_ID is missing. The sign-in provider gives it to you") }
+        if client_secret.is_empty() { return .Err("READER_OIDC_CLIENT_SECRET is missing. The sign-in provider gives it to you") }
+    }
+    let registration = std.sys.Env.var_non_empty("READER_REGISTRATION") ?? "closed"
+    if registration != "open" && registration != "closed" { return .Err("READER_REGISTRATION must be open or closed") }
+    let .Some(allowed) = people(std.sys.Env.var_non_empty("READER_ALLOWED") ?? "", false) else {
+        return .Err("READER_ALLOWED must be email addresses, separated by commas")
+    }
+    let .Some(admins) = people(std.sys.Env.var_non_empty("READER_ADMINS") ?? "", true) else {
+        return .Err("READER_ADMINS must be email addresses or groups such as group:admins, separated by commas")
+    }
+    let .Some(max_feeds) = limit(std.sys.Env.var_non_empty("READER_MAX_FEEDS")) else { return .Err("READER_MAX_FEEDS must be a whole number above 0, or empty for no limit") }
+    let .Some(max_stars) = limit(std.sys.Env.var_non_empty("READER_MAX_STARS")) else { return .Err("READER_MAX_STARS must be a whole number above 0, or empty for no limit") }
     let admin_group = std.sys.Env.var_non_empty("READER_ADMIN_GROUP") ?? "admins"
     let static_dir = std.sys.Env.var_non_empty("READER_STATIC") ?? "static"
-    .Ok(Settings { address, port, sync_address, sync_port, url, secret, admin_group, logout_url, dev_user, static_dir, work })
+    .Ok(Settings { address, port, sync_address, sync_port, url, secret, admin_group, logout_url, dev_user, static_dir, work, issuer, client_id, client_secret, open: registration == "open", allowed, admins, max_feeds, max_stars })
 }
+
+/// What is allowed but may surprise. For the log.
+pub fn warnings(s: Settings) -> Vec<str> {
+    if !s.dev_user.is_empty() { return [] }
+    let all: Vec<str> = []
+    if !s.open && s.allowed.is_empty() && s.admins.is_empty() { all.push("registration is closed, and READER_ALLOWED and READER_ADMINS are empty: nobody new can come in") }
+    if s.open && s.max_feeds == 0 { all.push("registration is open without READER_MAX_FEEDS: anybody can add any number of feeds") }
+    if s.open && s.max_stars == 0 { all.push("registration is open without READER_MAX_STARS: anybody can keep any number of articles") }
+    all
+}
+
+/// Its path stays as it is, because the provider's answers name exactly this address.
+priv fn is_issuer(url: str) -> bool {
+    url.starts_with("https://") && !url.contains("?") && !url.contains("#") && reader.fetch.parse_target(url) is .Some(_)
+}
+
+/// `None` if one of them is neither an email address nor, with `groups`, a group.
+priv fn people(list: str, groups: bool) -> Option<Vec<str>> {
+    let all: Vec<str> = []
+    for part in list.split(",") {
+        let one = part.trim()
+        if one.is_empty() { continue }
+        if groups && one.starts_with("group:") && one.len() > 6 {
+            all.push(one.clone())
+            continue
+        }
+        if !one.contains("@") || one.starts_with("group:") { return .None }
+        all.push(one.lower())
+    }
+    .Some(all)
+}
+
+priv fn limit(text: Option<str>) -> Option<i64> {
+    let .Some(t) = text else { return .Some(0) }
+    let n = (try std.num.parse_i64(t)).ok() ?? 0
+    if n > 0 { .Some(n) } else { .None }
+}
+
+/// Changes when somebody who is signed in could now be somebody else, or no admin any more.
+priv fn rules(s: Settings) -> str { std.enc.hex_32(std.hash.blake3(std.bytes.of_str("${s.issuer}\n${s.client_id}\n${std.text.join(s.admins, "\n")}"))) }
 
 priv fn origin(url: str) -> Option<str> {
     let .Some(target) = reader.fetch.parse_target(url) else { return .None }
@@ -95,6 +164,8 @@ pub fn run(settings: Settings) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.
                     return false
                 }
                 reader.import.abandon(0, "stopped", RESTARTED)?
+                reader.store.apply_rules(rules(settings))?
+                for w in warnings(settings) { std.sys.Stdio.eprintln("reader serve: $w") }
                 let listener = http.listen_on(settings.address, settings.port)?
                 defer { std.sys.Net.close(move listener) ?? () }
                 let signals = std.sys.Signals.open([.Int, .Term])?

@@ -420,7 +420,31 @@ test "a released migration stays as it is" {
     // Databases with it are out there, and Reader does not start with a changed one. Add a new migration and its hash instead.
     let released = "store 1 ac3a66c7827a91547c83cb5535feb05ca4f1a934a1ff531436a53b40739c6f8e search 1 98c949433c031b651e81f6c1135a3441dad31d5d7b01db8f513f2a8df997f74f "
     let all = ""
-    for m in migrations() { all = "${all}store ${m.version} ${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(m.up)))} " }
+    // Version 2 joins with 0.2.0.
+    for m in migrations() { if m.version < 2 { all = "${all}store ${m.version} ${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(m.up)))} " } }
     for m in reader.search.migrations() { all = "${all}search ${m.version} ${std.enc.hex_32(std.hash.blake3(std.bytes.of_str(m.up)))} " }
     assert all == released
+}
+
+test "a database of version 0.1 keeps its people" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(sql.sqlite.MemoryOptions { migrations: [migrations()[0].clone()] }) } {
+        sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo')")?
+        let _ = sql.migrate(migrations())?
+        assert count("SELECT count(*) AS n FROM users WHERE sub = '' AND admin = 0")? == 2
+        assert !is_newer()?
+    }
+}
+
+test "other rules for signing in end all sessions" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        set_up()?
+        apply_rules("one")?
+        sql.exec_script("INSERT INTO sessions(hash, user_id, admin, ends) VALUES('a', 1, 0, 9), ('b', 2, 0, 9); UPDATE provider SET description = 'x', read_at = 5")?
+        apply_rules("one")?
+        assert count("SELECT count(*) AS n FROM sessions")? == 2
+        assert count("SELECT read_at AS n FROM provider")? == 5
+        apply_rules("two")?
+        assert count("SELECT count(*) AS n FROM sessions")? == 0
+        assert count("SELECT read_at AS n FROM provider")? == 0
+    }
 }
