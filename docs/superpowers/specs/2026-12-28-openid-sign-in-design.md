@@ -7,7 +7,7 @@ Replaces "Sign-in", "Proof of proxy" and the second port in `2026-12-27-reader-d
 Today a proxy asks Authelia about every request and tells Reader who it is. That needs careful proxy rules, and a mistake in them lets anybody be anybody.
 People without Authelia cannot use Reader at all. With OpenID Connect the provider keeps passwords, second factors and passkeys, and Reader asks it directly.
 
-**It works when** the owner signs in through their Authelia behind Nginx Proxy Manager without any text under "Advanced", somebody else signs in with Google, and a stranger with a Google account does not get in.
+**It works when** the owner signs in through their Authelia behind Nginx Proxy Manager without any text under "Advanced", somebody else signs in with Google, and with closed registration a stranger with a Google account does not get in.
 
 **Not wanted:** passwords, second factors or passkeys in Reader; several providers at once; GitHub (it has no OpenID Connect for signing in); refresh tokens; sign-out at the provider.
 
@@ -21,7 +21,7 @@ People without Authelia cannot use Reader at all. With OpenID Connect the provid
 
 1. Opening any page without a session leads straight to the provider, and after signing in back to that page.
 2. "Sign out" ends the session in Reader and shows a page with a "Sign in" button, so that nobody is signed in again at once. With `READER_LOGOUT_URL` it leads there instead.
-3. Somebody who may not come in reads: "ann@example.com may not use this Reader." No account is made.
+3. With closed registration, somebody new who is not on the list reads: "Registration is closed. Ask the admin to add ann@example.com." No account is made.
 4. Phones work as today, with app passwords.
 
 ## Settings
@@ -30,13 +30,19 @@ People without Authelia cannot use Reader at all. With OpenID Connect the provid
 |---|---|
 | `READER_OIDC_ISSUER` | Address of the provider, `https` only, such as `https://auth.example.com` or `https://accounts.google.com` |
 | `READER_OIDC_CLIENT_ID`, `READER_OIDC_CLIENT_SECRET` | From the provider. The address to return to is `READER_URL` + `/signed-in` |
-| `READER_ALLOWED` | Who may come in: email addresses, `group:readers`, or `*` for everybody the provider lets in. Separated by commas |
-| `READER_ADMINS` | Email addresses or `group:admins`. Empty: nobody is an admin |
+| `READER_REGISTRATION` | `closed`, the default, or `open` |
+| `READER_ALLOWED` | With closed registration: email addresses that may create an account, separated by commas |
+| `READER_ADMINS` | Email addresses or `group:admins`. They may always create an account. Empty: nobody is an admin |
 
-All but `READER_ADMINS` are required, so nobody opens Reader to all of Google by forgetting a line. With `*` and the issuer of Google or GitLab.com Reader does not start. **(call)**
+The issuer and the two from the provider are required.
 Gone: `READER_PROXY_SECRET`, `READER_ADMIN_GROUP`, `READER_SYNC_LISTEN`. `READER_DEV_USER` stays, only on `127.0.0.1`.
 
-An email address counts only if the provider says `email_verified`. Microsoft never does, so it only works with the issuer of one's own organisation and `*`.
+**Registration** is only about new accounts. Open: whoever can sign in at the provider gets one, with Google anybody in the world, with one's own Authelia its users.
+Closed: only the addresses on the list. Who has an account already keeps it, also after `open` becomes `closed` or an address leaves the list. **(call)** To shut somebody out, an admin removes
+the account under "People"; with closed registration it does not come back unless the address is on the list. The switch is in `.env`, not on a page. **(call)**
+
+An email address counts only if the provider says `email_verified`. Microsoft never does, so it only works with open registration and an admin group, or without an admin.
+If registration is closed and both lists are empty, Reader starts and says in the log that nobody new can come in.
 
 ## Signing in
 
@@ -61,8 +67,8 @@ so it may have a private address without being in `READER_PRIVATE_HOSTS`. **(cal
 
 - A random token of 256 bits in the cookie `__Host-reader`: `Secure`, `HttpOnly`, `SameSite=Lax`. The database keeps only its hash.
 - It ends seven days after signing in, however much it is used. Then the browser goes through the provider again, which nobody notices who is still signed in there.
-  So somebody removed at the provider is out after seven days at most, and at once when an admin removes the account. **(call)**
-- Who is an admin is decided when signing in. After a change of the issuer, `READER_ALLOWED` or `READER_ADMINS` all sessions end.
+  So somebody removed at the provider is out of the website after seven days at most, and at once when an admin removes the account. **(call)**
+- Who is an admin is decided when signing in. After a change of the issuer or `READER_ADMINS` all sessions end.
 - App passwords work until an admin removes the account, as today.
 - Changing requests still need the right `Origin`. The page to return to is only ever a path of this site. Without a session a form answers 401 with a link, and does nothing.
 
@@ -76,9 +82,11 @@ Phone addresses accept only app passwords, never the cookie, and all other pages
 Strangers reach Reader itself: the redirect, `/signed-in`, `/healthz`, the styles and the phone addresses. Before, only the phone addresses. Everything else answers with the redirect before it reads the database for more than the session.
 Blood's cryptography is unaudited. Here it makes random tokens, hashes and the encrypted cookie; HTTPS stays with curl and the proxy.
 
+With open registration every stranger can make the server fetch and keep feeds. Reader has no limit for each person, and this version adds none. **(call)**
+
 ## Checks
 
-- Tests with a made-up provider: wrong or missing `state`, `nonce`, `iss`, `aud`, `exp`, `sub`; a code used twice; an unverified email; a foreign return page; a name that is taken; headers such as `Remote-User`, which must do nothing.
+- Tests with a made-up provider: wrong or missing `state`, `nonce`, `iss`, `aud`, `exp`, `sub`; a code used twice; an unverified email; open and closed registration, with and without an account, on and off the list; a foreign return page; a name that is taken; headers such as `Remote-User`, which must do nothing.
 - A trial with the real Authelia behind the real Nginx Proxy Manager and behind openresty, in place of `trials/proxy`, and a person in a browser.
 - The owner tries Google, because that needs their account there.
 
