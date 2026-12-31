@@ -227,10 +227,22 @@ test "a feed that fails in Miniflux and that Reader has: what was read there sta
         sql.exec_script("INSERT INTO feeds(id, url, checked_at, body_at) VALUES(9, 'https://d.test/f', 1000, 1000); INSERT INTO subscriptions(user_id, feed_id) VALUES(2, 9);
             INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(1, 9, 'k1', '', 'k1', '', 5000, '', '', '', 1, '', 0, 0, 0), (2, 9, 'k2', '', 'k2', '', 6000, '', '', '', 1, '', 0, 0, 0), (3, 9, 'k3', '', 'k3', '', 7000, '', '', '', 1, '', 0, 0, 0)")?
         let batch: Vec<reader.miniflux.Entry> = [read_there("old", 100), read_there("k1", 5000), read_there("k2", 6000)]
-        reader.store.bring(1, 9, batch, false, true, 9000)?
-        follow(1, reader.miniflux.Feed { id: 4, url: "https://d.test/f", title: "Bikes", folder: "", checked_at: 8000, failing: true, crawler: false, obstacle: "", login: .None, private: false }, newest(0, batch, 9000), key())?
+        let read = reader.store.bring(1, 9, batch, false, true, 9000)?
+        follow(1, reader.miniflux.Feed { id: 4, url: "https://d.test/f", title: "Bikes", folder: "", checked_at: 8000, failing: true, crawler: false, obstacle: "", login: .None, private: false }, newest(0, batch, 9000), read, key())?
         // Miniflux never saw the third.
         assert text("SELECT group_concat(e.title, ' ') || ' ' || (SELECT read_before FROM subscriptions WHERE user_id = 1) AS t FROM unread u JOIN entries e ON e.id = u.entry_id WHERE u.user_id = 1")? == "k3 6001"
+    }
+}
+
+test "an article dated after Miniflux's last check that was read there stays read" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        // Reader has the feed for somebody else. The feed's clock is ahead, and Miniflux never saw the second article.
+        sql.exec_script("INSERT INTO feeds(id, url, checked_at, body_at) VALUES(9, 'https://d.test/f', 1000, 1000); INSERT INTO subscriptions(user_id, feed_id) VALUES(2, 9);
+            INSERT INTO entries(id, feed_id, key, link, title, author, published, snippet, image, audio, minutes, hash, first_seen, last_seen, revision) VALUES(1, 9, 'k1', '', 'k1', '', 5000, '', '', '', 1, '', 0, 0, 0), (2, 9, 'k2', '', 'k2', '', 4500, '', '', '', 1, '', 0, 0, 0)")?
+        let batch: Vec<reader.miniflux.Entry> = [read_there("k1", 5000)]
+        let read = reader.store.bring(1, 9, batch, false, true, 9000)?
+        follow(1, reader.miniflux.Feed { id: 4, url: "https://d.test/f", title: "Bikes", folder: "", checked_at: 4000, failing: false, crawler: false, obstacle: "", login: .None, private: false }, newest(0, batch, 9000), read, key())?
+        assert text("SELECT group_concat(e.title, ' ') AS t FROM unread u JOIN entries e ON e.id = u.entry_id WHERE u.user_id = 1")? == "k2"
     }
 }
 

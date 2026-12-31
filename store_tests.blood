@@ -288,18 +288,18 @@ test "imported articles arrive with their marks, once" {
         sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a'), (2, 'b')")?
         let batch: Vec<reader.miniflux.Entry> = [entry("a", "A", NOW - 30, false, true), entry("b", "B", NOW - 20, true, false), entry("c", "C", NOW - 10, true, true), entry("c", "C", NOW - 10, true, true)]
         for _ in 0..2 {
-            bring(1, 1, batch, false, true, NOW)?
+            let _ = bring(1, 1, batch, false, true, NOW)?
             assert marks()? == "As Bu Cus"
             assert count("SELECT count(*) + (SELECT count(*) FROM entry_body) * 10 + (SELECT value FROM revision) * 100 AS n FROM entries")? == 133
             assert count("SELECT count(*) AS n FROM entry_full")? == 0
         }
         assert text("SELECT html AS t FROM entry_body ORDER BY entry_id LIMIT 1")? == "<p>A</p>"
-        bring(1, 2, [entry("x", "X", NOW, true, true)], false, false, NOW)?
+        let _ = bring(1, 2, [entry("x", "X", NOW, true, true)], false, false, NOW)?
         assert marks()? == "As Bu Cus Xs"
         // Miniflux had fetched the pages.
-        bring(1, 1, batch, true, true, NOW)?
+        let _ = bring(1, 1, batch, true, true, NOW)?
         assert text("SELECT group_concat(state || html || minutes, ' ') AS t FROM (SELECT * FROM entry_full ORDER BY entry_id)")? == "done<p>A</p>1 done<p>B</p>1 done<p>C</p>1"
-        bring(1, 1, [], true, true, NOW)?
+        let _ = bring(1, 1, [], true, true, NOW)?
     }
 }
 
@@ -312,7 +312,7 @@ test "an import finds the articles that Reader has, and only adds to the marks" 
         // D has another id there, but the same link and title.
         let moved = entry("other", "D", NOW - 5, false, true)
         moved.item.link = "https://e.org/d"
-        bring(1, 1, [entry("a", "A", NOW - 40, false, false), entry("b", "B", NOW - 30, true, false), entry("c", "C", NOW - 20, true, false), moved, entry("old", "Old", NOW - 50, true, false)], true, true, NOW)?
+        let _ = bring(1, 1, [entry("a", "A", NOW - 40, false, false), entry("b", "B", NOW - 30, true, false), entry("c", "C", NOW - 20, true, false), moved, entry("old", "Old", NOW - 50, true, false)], true, true, NOW)?
         assert marks()? == "Oldu A B Cus Ds"
         assert count("SELECT count(*) AS n FROM entry_full")? == 5
         // What user 2 did not read is still unread.
@@ -331,7 +331,7 @@ test "the feed takes over its imported articles" {
         twin.item.link = "https://e.org/2"
         let first_twin = entry("twin", "Twin 1", NOW - 28, true, false)
         first_twin.item.link = "https://e.org/1"
-        bring(1, 1, [entry("gone", "Gone", NOW - 60, true, false), entry("one", "One", NOW - 50, false, true), two, first_twin, twin], false, true, NOW)?
+        let _ = bring(1, 1, [entry("gone", "Gone", NOW - 60, true, false), entry("one", "One", NOW - 50, false, true), two, first_twin, twin], false, true, NOW)?
         sql.exec_script("INSERT INTO subscriptions(user_id, feed_id, read_before) VALUES(1, 1, ${NOW - 20})")?
         assert marks()? == "Goneu Ones Twou Twin 1u Twin 2s"
         let now_first = item("https://e.org/1", "Twin 1", .Some(NOW - 28))
@@ -358,7 +358,7 @@ test "articles that share one link are not mixed up" {
             e.item.link = "https://e.org/status"
             e
         })
-        bring(1, 1, old, false, true, NOW)?
+        let _ = bring(1, 1, old, false, true, NOW)?
         sql.exec_script("INSERT INTO subscriptions(user_id, feed_id, read_before) VALUES(1, 1, ${NOW - 50})")?
         let items: Vec<reader.feed.Item> = std.Vec.from_fn(3, { i =>
             let n = item("status${i + 8}", "Status", .Some(NOW - 92 + i.to_i64()))
@@ -374,7 +374,7 @@ test "articles that share one link are not mixed up" {
 test "a feed with many imported articles is saved quickly" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a')")?
-        for part in 0..50 { bring(1, 1, std.Vec.from_fn(100, { i => entry("k${part * 100 + i}", "T", NOW - 9000, false, false) }), false, true, NOW)? }
+        for part in 0..50 { let _ = bring(1, 1, std.Vec.from_fn(100, { i => entry("k${part * 100 + i}", "T", NOW - 9000, false, false) }), false, true, NOW)? }
         let items: Vec<reader.feed.Item> = std.Vec.from_fn(500, { i => item("k$i", "T", .Some(NOW - 9000)) })
         let from = std.perf.now_ns()
         save(1, feed(items), "", "", 0, NOW)?
@@ -387,7 +387,7 @@ test "a feed with many imported articles is saved quickly" {
 test "everything that came after Miniflux's last check is unread, also more than twenty articles" {
     provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
         sql.exec_script("INSERT INTO feeds(id, url) VALUES(1, 'a')")?
-        bring(1, 1, [entry("one", "One", NOW - 500, false, false)], false, true, NOW)?
+        let _ = bring(1, 1, [entry("one", "One", NOW - 500, false, false)], false, true, NOW)?
         // The second user follows the feed as a new one.
         sql.exec_script("INSERT INTO subscriptions(user_id, feed_id, read_before) VALUES(1, 1, ${NOW - 400}), (2, 1, 0)")?
         let items: Vec<reader.feed.Item> = [item("one", "One", .Some(NOW - 500))]

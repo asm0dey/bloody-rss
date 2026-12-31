@@ -109,10 +109,10 @@ pub fn run(id: i64, source: reader.miniflux.Source, settings: reader.work.Settin
     let in_a_row: u64 = 0
     for f in feeds {
         match articles(id, user, f, source, settings)? {
-            .Whole { newest } => {
+            .Whole { newest, read } => {
                 in_a_row = 0
                 // Last, so that an import that stops halfway starts this feed again as a new one.
-                if f.obstacle.is_empty() { follow(user, f, newest, settings.key)? }
+                if f.obstacle.is_empty() { follow(user, f, newest, read, settings.key)? }
             }
             .Stopped => return
             .Broken { why } => {
@@ -147,13 +147,15 @@ priv fn newest(before: i64, entries: [reader.miniflux.Entry], now: i64) -> i64 {
     last
 }
 
-enum Ended { Whole { newest: i64 }, Stopped, Broken { why: str } }
+/// `read`: the ids of articles that Reader had and that were read in Miniflux.
+enum Ended { Whole { newest: i64, read: Vec<i64> }, Stopped, Broken { why: str } }
 
 /// All articles of one feed, or the starred ones of a feed that Reader cannot follow.
 priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.miniflux.Source, settings: reader.work.Settings) -> Ended needs { sql.Db, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let skipped = !f.obstacle.is_empty()
     let after: i64 = 0
     let last: i64 = 0
+    let read: Vec<i64> = []
     while true {
         if state(id)? != "running" {
             abandon(id, "stopped", "")?
@@ -164,13 +166,13 @@ priv fn articles(id: i64, user: i64, f: reader.miniflux.Feed, source: reader.min
             .Err(why) => return .Broken { why }
         }
         let feed = if skipped && batch.entries.is_empty() { 0 } else { feed_id(user, f, settings.key)? }
-        if feed > 0 { reader.store.bring(user, feed, batch.entries, f.crawler, !skipped, reader.work.now())? }
+        if feed > 0 { for r in reader.store.bring(user, feed, batch.entries, f.crawler, !skipped, reader.work.now())? { read.push(r) } }
         let _ = sql"UPDATE imports SET done = done + ${(batch.entries.len() + batch.lost).to_i64()}, lost = lost + ${batch.lost.to_i64()} WHERE id = $id".exec()?
         last = newest(last, batch.entries, reader.work.now())
-        if !batch.more { return .Whole { newest: last } }
+        if !batch.more { return .Whole { newest: last, read } }
         after = batch.last
     }
-    .Whole { newest: last }
+    .Whole { newest: last, read }
 }
 
 /// A protected feed is the user's own copy, without a login if Reader cannot follow it. A password that is there already stays: it may be newer than the one in Miniflux.
@@ -189,7 +191,7 @@ priv fn feed_id(user: i64, f: reader.miniflux.Feed, key: reader.secret.Key) -> i
 }
 
 /// Subscribes as in Miniflux. A subscription that is there already stays as it is.
-priv fn follow(user: i64, f: reader.miniflux.Feed, newest: i64, key: reader.secret.Key) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+priv fn follow(user: i64, f: reader.miniflux.Feed, newest: i64, read: Vec<i64>, key: reader.secret.Key) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
     let feed = feed_id(user, f, key)?
     let folder = if f.folder.is_empty() { 0 } else { reader.library.folder_named(user, f.folder)? ?? 0 }
     sql.tx_write { mut tx: sql.Tx =>
@@ -199,9 +201,9 @@ priv fn follow(user: i64, f: reader.miniflux.Feed, newest: i64, key: reader.secr
         let new = tx.exec(sql"INSERT OR IGNORE INTO subscriptions(user_id, feed_id, folder_id, title, read_before, full_articles)
             VALUES($user, $feed, nullif($folder, 0), ${f.title}, $seen, ${if f.crawler { 1i64 } else { 0i64 }})")?
         if new > 0 {
-            // Reader may have fetched some since then, for somebody else.
+            // Reader may have fetched some since then, for somebody else. A date can be later than the check although Miniflux has the article.
             let _ = tx.exec(sql"INSERT OR IGNORE INTO unread(user_id, entry_id, feed_id, published)
-                SELECT $user, id, feed_id, published FROM entries WHERE feed_id = $feed AND published >= $seen AND key NOT LIKE 'miniflux:%' ORDER BY published DESC, id DESC LIMIT ${reader.store.FIRST_UNREAD}")?
+                SELECT $user, id, feed_id, published FROM entries WHERE feed_id = $feed AND published >= $seen AND key NOT LIKE 'miniflux:%' AND id NOT IN (SELECT value FROM json_each(${std.json.encode(read)})) ORDER BY published DESC, id DESC LIMIT ${reader.store.FIRST_UNREAD}")?
             let _ = tx.exec(sql"UPDATE feeds SET orphaned_at = NULL, next_check = 0 WHERE id = $feed AND checked_at = 0")?
         }
     }?

@@ -221,8 +221,9 @@ priv fn single(list: Vec<(str, i64)>) -> Map<str, i64> {
 }
 
 /// Adds imported articles to a feed, or finds the ones that Reader has. Marks are only added: a star stays a star, and what was
-/// read here stays read. `full`: Miniflux had fetched the whole pages. `unread`: this feed will be followed.
-pub fn bring(user: i64, feed: i64, entries: Vec<reader.miniflux.Entry>, full: bool, unread: bool, now: i64) needs { sql.Db } fails { sql.Error } {
+/// read here stays read. `full`: Miniflux had fetched the whole pages. `unread`: this feed will be followed. Returns the ids of the
+/// articles that Reader had and that were read there.
+pub fn bring(user: i64, feed: i64, entries: Vec<reader.miniflux.Entry>, full: bool, unread: bool, now: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx: sql.Tx =>
         let follows = tx.query_one<Number>(sql"SELECT count(*) AS n FROM subscriptions WHERE user_id = $user AND feed_id = $feed")?.n > 0
         let by_key: Map<str, i64> = Map.new()
@@ -278,6 +279,7 @@ pub fn bring(user: i64, feed: i64, entries: Vec<reader.miniflux.Entry>, full: bo
             let _ = tx.exec(sql"INSERT INTO entry_full(entry_id, state, html, minutes, asked) SELECT value ->> '$$.id', 'done', value ->> '$$.html', value ->> '$$.minutes', $now FROM json_each($list) WHERE value ->> '$$.html' <> ''
                 ON CONFLICT(entry_id) DO UPDATE SET state = 'done', html = excluded.html, minutes = excluded.minutes, why = '' WHERE entry_full.html = ''")?
         }
+        read
     }?
 }
 
