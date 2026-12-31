@@ -220,7 +220,7 @@ layer Answers(settings: Settings, version: str): http.WorkerHandler needs { read
 }
 
 /// Runs one import after the other, each in its own process.
-priv fn imports(settings: reader.work.Settings, wishes: std.sync.Channel<reader.import.Wish>, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn imports(settings: reader.work.Settings, wishes: std.sync.Channel<reader.import.Wish>, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     while true {
         let .Ok(wish) = try wishes.recv() else { return }
         once(settings.program, ["import", "${wish.id}"], stop, std.json.encode(wish.source))

@@ -24,7 +24,7 @@ pub fn is_due(data: str, now: i64) -> bool needs { std.sys.Fs } fails { std.sys.
 
 /// Copies the open database to `$data/backups` and answers with the path, or `None` if the copy is not whole.
 /// Then the older copies are still there, and nothing else is left behind.
-pub fn make(data: str, now: i64) -> Option<str> needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+pub fn make(data: str, now: i64) -> Option<str> needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, std.sys.IoError } {
     let folder = "$data/backups"
     std.sys.Fs.make_dir_all(folder)?
     // `reader backup` and the daily one can meet.
@@ -55,7 +55,7 @@ priv fn clear(part: str) needs { std.sys.Fs } {
 }
 
 /// Gives a whole copy its name, or throws it away.
-priv fn accept(part: str, to: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+priv fn accept(part: str, to: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     defer clear(part)
     let done: Option<bool> = try {
         let whole = provide { sql.sqlite.Open(part, sql.sqlite.OpenOptions { trusted: true }) } {

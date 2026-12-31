@@ -68,7 +68,7 @@ test "an empty index is rebuilt, also when many articles share a revision" {
     }
 }
 
-priv fn rebuild() -> u64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn rebuild() -> u64 needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     // The batches cross from the main file to a new index by value.
     let batches: Vec<Vec<Doc>> = []
     let done = Done { revision: 0, entry_id: 0 }
