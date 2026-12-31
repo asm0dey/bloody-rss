@@ -9,11 +9,11 @@ Put your own domain for `example.com` everywhere, and your server for `SERVER`. 
 On your own computer, in this folder:
 
 ```sh
-git tag v0.2.1
-git push origin main v0.2.1
+git tag v0.2.2
+git push origin main v0.2.2
 ```
 
-**You should see:** on GitHub under "Actions" the run "release" turns green, and the release `v0.2.1` appears. It takes about 4 minutes.
+**You should see:** on GitHub under "Actions" the run "release" turns green, and the release `v0.2.2` appears. It takes about 4 minutes.
 
 ## 2. Start Reader on the server
 
