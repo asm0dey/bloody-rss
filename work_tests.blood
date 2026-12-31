@@ -39,7 +39,7 @@ priv fn follow(id: i64, url: str) needs { sql.Db } fails { sql.Error } {
 priv fn here() -> Settings { Settings { data: "", private_hosts: [], program: "reader", key: reader.secret.Key { id: "", bytes: [] } } }
 
 test "each answer ends up on its own feed" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
         for name in ["good", "same", "gone", "trap"] { std.sys.DnsTable.set("$name.test", ["93.184.215.14"]) }
         std.sys.DnsTable.set("inside.test", ["10.0.0.1"])
         let id: i64 = 0
@@ -85,7 +85,7 @@ priv fn overlap() -> u64 needs { sql.Db } fails { sql.Error } {
 }
 
 test "one request at a time for one host" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
         std.sys.DnsTable.set("one.test", ["93.184.215.14"])
         for i in 1..21 { follow(i.to_i64(), if i % 2 == 0 { "http://one.test/$i" } else { "https://ONE.test:8443/$i" })? }
         let rounds: u64 = 0
@@ -97,7 +97,7 @@ test "one request at a time for one host" {
 }
 
 test "eight requests at a time in all" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
         for i in 1..41 {
             std.sys.DnsTable.set("h$i.test", ["93.184.215.14"])
             follow(i.to_i64(), "http://h$i.test/")?
@@ -110,7 +110,7 @@ test "eight requests at a time in all" {
 }
 
 test "a feed that cannot be stored gets an error and waits like any other" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
         for name in ["good", "same"] { std.sys.DnsTable.set("$name.test", ["93.184.215.14"]) }
         follow(1, "http://good.test/")?
         follow(2, "http://same.test/")?
@@ -122,7 +122,7 @@ test "a feed that cannot be stored gets an error and waits like any other" {
 }
 
 test "a database that takes nothing is reported" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), World } {
         std.sys.DnsTable.set("good.test", ["93.184.215.14"])
         follow(1, "http://good.test/")?
         sql.exec_script("CREATE TRIGGER t BEFORE UPDATE ON feeds BEGIN SELECT RAISE(ABORT, 'no'); END")?
@@ -160,7 +160,7 @@ test "settings come from the environment" {
 }
 
 test "the pause ends when a feed becomes due" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.MemoryWith(memory()) } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, std.sys.Random.Live, sql.sqlite.MemoryWith(memory()) } {
         let start = std.sys.Clock.now()
         pause(false)?
         assert std.sys.Clock.now() - start == 15_000_000_000
@@ -228,7 +228,7 @@ layer Articles: reader.child.Runner {
 }
 
 test "full articles come together with the feed" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), Articles } {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.Dns.Memory, std.tasks.PoolTasks, sql.sqlite.MemoryWith(memory()), Articles } {
         for name in ["many", "page", "slow"] { std.sys.DnsTable.set("$name.test", ["93.184.215.14"]) }
         follow(1, "http://many.test/new-4")?
         assert round(here())? == Round { checked: 1, broken: false }
@@ -333,7 +333,7 @@ test "an answer to an old password says nothing about the new one" {
 
 test "a failed backup does not stop the feeds" {
     let data = "build/test-work-backup"
-    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.Dns.Memory, std.tasks.PoolTasks, World, sql.sqlite.MemoryWith(sql.sqlite.MemoryOptions { migrations: reader.search.migrations() }) } {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.Random.Live, std.sys.SystemFs, std.sys.Dns.Memory, std.tasks.PoolTasks, World, sql.sqlite.MemoryWith(sql.sqlite.MemoryOptions { migrations: reader.search.migrations() }) } {
         let _: Option<()> = try std.sys.Fs.remove_tree(data)
         std.sys.Fs.make_dir_all(data)?
         std.sys.write_text("$data/backups", "in the way")?

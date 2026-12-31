@@ -216,7 +216,7 @@ pub fn settings() -> Result<Settings, str> needs { std.sys.Env } {
 }
 
 /// `reader work`: opens both databases and runs rounds until the process is stopped, which is safe at any moment.
-pub fn forever(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+pub fn forever(settings: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
     std.sys.Fs.make_dir_all(settings.data)?
     provide { sql.sqlite.Open("${settings.data}/search.db", sql.sqlite.OpenOptions { trusted: true }) } {
         let _ = sql.migrate(reader.search.migrations())?
@@ -258,7 +258,7 @@ priv fn pause(broken: bool) needs { sql.Db, std.sys.Clock } fails { sql.Error } 
 }
 
 /// Whether something could not be stored. `cleaned` and `saved` are the times of the last clean-up and the last try of a backup.
-priv fn turn(settings: Settings, mut cleaned: i64, mut saved: i64) -> bool needs { sql.Db, std.sys.Fs, reader.search.Index, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
+priv fn turn(settings: Settings, mut cleaned: i64, mut saved: i64) -> bool needs { sql.Db, std.sys.Fs, reader.search.Index, reader.child.Runner, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error } {
     let broken = round(settings)?.broken
     if now() - cleaned >= 86_400 {
         reader.store.clean_up(now())?
