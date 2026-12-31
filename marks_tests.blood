@@ -1,0 +1,219 @@
+/// Random sequences of what the worker, an import and two users do to unread marks and stars. After each step the
+/// database must agree with `Model`, a few lists of yes and no that follow the written rules without any SQL.
+namespace reader.import
+
+const START: i64 = 1_800_000_000
+const A_DAY: i64 = 86_400
+/// Two feeds with three articles each, and two users.
+const FEEDS_TRIED: u64 = 2
+const EACH: u64 = 3
+const ARTICLES: u64 = 6
+const MOST_STARS: i64 = 2
+
+/// Lists for a user and an article have the index `user * ARTICLES + article`, those for a user and a feed `user * FEEDS_TRIED + feed`.
+struct Model {
+    now: i64
+    stored: Vec<bool>
+    /// Whether the article was in its feed at the last check.
+    current: Vec<bool>
+    /// Whether the article was only imported, and its feed has not brought it yet.
+    imported: Vec<bool>
+    unread: Vec<bool>
+    starred: Vec<bool>
+    follows: Vec<bool>
+    since: Vec<i64>
+    steps: str
+}
+
+priv fn no(n: u64) -> Vec<bool> { std.Vec.from_fn(n, { _ => false }) }
+
+priv fn address(feed: u64) -> str { "https://e.org/$feed" }
+
+priv fn published(article: u64) -> i64 { START - 100 + article.to_i64() * 10 }
+
+/// Some feeds change how they name an article: by its id, or by its link when the id is shared.
+priv fn article(n: u64, version: u64, by_link: bool) -> reader.feed.Item {
+    let link = "https://e.org/a/$n"
+    reader.feed.Item { key: if by_link { link.clone() } else { "k$n" }, other_key: if by_link { "k$n" } else { link.clone() }, link, title: "$n", author: "", published: .Some(published(n)), html: "<p>$version</p>", text: "", snippet: "", image: "", audio: "", minutes: 1 }
+}
+
+priv fn row(feed: u64) -> i64 needs { sql.Db } fails { sql.Error } { reader.library.feed_at(1, address(feed))? ?? 0 }
+
+@derive(sql.Row, Copy)
+struct Known { id: i64, article: i64 }
+
+/// The ids of these articles, in this order. One that is not stored gets a number that nobody has.
+priv fn numbers(articles: [u64]) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, CAST(title AS INTEGER) AS article FROM entries".query_as<Known>()?
+    let out: Vec<i64> = []
+    for a in articles {
+        let id: i64 = 999_999
+        for r in rows { if r.article == a.to_i64() { id = r.id } }
+        out.push(id)
+    }
+    out
+}
+
+priv fn some(mut t: std.Tape, from: u64, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in from..from + count { if t.pick(2) == 1 { out.push(n) } }
+    out
+}
+
+/// The worker only checks feeds that somebody follows. After a partial feed no article counts as gone.
+priv fn check_feed(mut m: Model, mut t: std.Tape) needs { sql.Db } fails { sql.Error } {
+    let feed = t.pick(FEEDS_TRIED)
+    let articles = some(mut t, feed * EACH, EACH)
+    let by_link = t.pick(2) == 1
+    let partial = t.pick(4) == 3
+    let version = t.pick(2)
+    if !m.follows[feed] && !m.follows[FEEDS_TRIED + feed] { return }
+    m.steps.push(" fetch($feed: $articles by_link=$by_link partial=$partial)")
+    reader.store.save(row(feed)?, reader.feed.Feed { title: "T", link: "", ttl_minutes: 0, partial, items: articles.map({ n => article(n, version, by_link) }) }, "", "", 0, m.now)?
+    if !partial { for n in feed * EACH..feed * EACH + EACH { m.current[n] = false } }
+    for n in articles {
+        m.current[n] = true
+        m.imported[n] = false
+        if m.stored[n] { continue }
+        m.stored[n] = true
+        for u in 0..2 { if m.follows[u * FEEDS_TRIED + feed] && published(n) >= m.since[u * FEEDS_TRIED + feed] { m.unread[u * ARTICLES + n] = true } }
+    }
+}
+
+priv fn subscribe(mut m: Model, mut t: std.Tape) needs { sql.Db } fails { sql.Error } {
+    let u = t.pick(2)
+    let feed = t.pick(FEEDS_TRIED)
+    m.steps.push(" subscribe(user $u, $feed)")
+    let _ = reader.library.subscribe(u.to_i64() + 1, address(feed), .None, m.now)?
+    if m.follows[u * FEEDS_TRIED + feed] { return }
+    m.follows[u * FEEDS_TRIED + feed] = true
+    m.since[u * FEEDS_TRIED + feed] = 0
+    for n in feed * EACH..feed * EACH + EACH { if m.stored[n] { m.unread[u * ARTICLES + n] = true } }
+}
+
+priv fn unsubscribe(mut m: Model, mut t: std.Tape) needs { sql.Db } fails { sql.Error } {
+    let u = t.pick(2)
+    let feed = t.pick(FEEDS_TRIED)
+    m.steps.push(" unsubscribe(user $u, $feed)")
+    reader.library.unsubscribe(u.to_i64() + 1, row(feed)?)?
+    m.follows[u * FEEDS_TRIED + feed] = false
+    for n in feed * EACH..feed * EACH + EACH { m.unread[u * ARTICLES + n] = false }
+}
+
+priv fn mark(mut m: Model, mut t: std.Tape) needs { sql.Db } fails { sql.Error } {
+    let u = t.pick(2)
+    let articles = some(mut t, 0, ARTICLES)
+    let read = t.pick(3) > 0
+    m.steps.push(" mark(user $u, $articles read=$read)")
+    let _ = reader.library.set_read(u.to_i64() + 1, numbers(articles)?, read)?
+    for n in articles { m.unread[u * ARTICLES + n] = !read && m.stored[n] && m.follows[u * FEEDS_TRIED + n / EACH] }
+}
+
+priv fn star(mut m: Model, mut t: std.Tape) needs { sql.Db } fails { sql.Error } {
+    let u = t.pick(2)
+    let articles = some(mut t, 0, ARTICLES)
+    let on = t.pick(3) > 0
+    m.steps.push(" star(user $u, $articles on=$on)")
+    let _ = reader.library.set_starred(u.to_i64() + 1, numbers(articles)?, on, MOST_STARS)?
+    let have: i64 = 0
+    for n in 0..ARTICLES { if m.starred[u * ARTICLES + n] { have += 1 } }
+    for n in articles {
+        let at = u * ARTICLES + n
+        if !on { m.starred[at] = false } else if !m.starred[at] && m.stored[n] && m.follows[u * FEEDS_TRIED + n / EACH] && have < MOST_STARS {
+            m.starred[at] = true
+            have += 1
+        }
+    }
+}
+
+/// Marks only come in: a star stays, and what was read on either side stays read. Then the user follows the feed.
+priv fn bring_feed(mut m: Model, mut t: std.Tape) needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let u = t.pick(2)
+    let feed = t.pick(FEEDS_TRIED)
+    let articles = some(mut t, feed * EACH, EACH)
+    let was_unread = some(mut t, 0, ARTICLES)
+    let was_starred = some(mut t, 0, ARTICLES)
+    // Miniflux checked the feed before, between or after these articles.
+    let seen = START - 105 + t.pick(8).to_i64() * 10
+    m.steps.push(" import(user $u, $feed: $articles unread=$was_unread starred=$was_starred seen=${seen - START})")
+    let user = u.to_i64() + 1
+    let f = reader.miniflux.Feed { id: 1, url: address(feed), title: "", folder: "", checked_at: seen, failing: false, crawler: false, obstacle: "", login: .None, private: false }
+    let batch: Vec<reader.miniflux.Entry> = []
+    for n in articles {
+        let i = article(n, 0, false)
+        i.key = reader.store.imported_key("k$n")
+        i.other_key = ""
+        batch.push(reader.miniflux.Entry { hash: i.key.replace("miniflux:", ""), unread: was_unread.contains(n), starred: was_starred.contains(n), item: i })
+    }
+    let read = reader.store.bring(user, feed_id(user, f, key())?, batch, false, true, m.now)?
+    follow(user, f, newest(0, batch, m.now), read, key())?
+    let followed = m.follows[u * FEEDS_TRIED + feed]
+    for n in articles {
+        let at = u * ARTICLES + n
+        if !was_unread.contains(n) { m.unread[at] = false } else if !m.stored[n] || !followed { m.unread[at] = true }
+        if was_starred.contains(n) { m.starred[at] = true }
+        if !m.stored[n] { m.imported[n] = true }
+        m.stored[n] = true
+    }
+    if followed { return }
+    m.follows[u * FEEDS_TRIED + feed] = true
+    m.since[u * FEEDS_TRIED + feed] = seen
+    // Those that Reader has and Miniflux did not are new to this user.
+    for n in feed * EACH..feed * EACH + EACH { if m.stored[n] && !m.imported[n] && !articles.contains(n) && published(n) >= seen { m.unread[u * ARTICLES + n] = true } }
+}
+
+/// What may go is left to the tests of the store. This only says what must stay.
+priv fn clean(mut m: Model, mut t: std.Tape) needs { sql.Db, std.test.Asserts } fails { sql.Error } {
+    let days = [1i64, 31, 91, 181][t.pick(4)]
+    m.now += days * A_DAY
+    m.steps.push(" clean(+$days days)")
+    reader.store.clean_up(m.now)?
+    let all: Vec<u64> = std.Vec.from_fn(ARTICLES, { i => i })
+    let ids = numbers(all)?
+    for n in 0..ARTICLES {
+        if !m.stored[n] || ids[n] != 999_999 { continue }
+        let starred = m.starred[n] || m.starred[ARTICLES + n]
+        let followed = m.follows[n / EACH] || m.follows[FEEDS_TRIED + n / EACH]
+        if starred || followed && m.current[n] { std.test.fail_msg("article $n was deleted after${m.steps}") }
+        m.stored[n] = false
+        m.current[n] = false
+        m.imported[n] = false
+        for u in 0..2 { m.unread[u * ARTICLES + n] = false }
+    }
+}
+
+priv fn expected(m: Model) -> str {
+    let out = ""
+    for (name, marks) in [("unread", m.unread.clone()), ("starred", m.starred.clone())] {
+        for i in 0..marks.len() { if marks[i] { out.push("$name ${i / ARTICLES + 1}:${i % ARTICLES} ") } }
+    }
+    for n in 0..ARTICLES { if m.stored[n] { out.push("stored $n ") } }
+    out
+}
+
+/// A mark without an article shows up as `?`, an article that is stored twice comes twice.
+priv fn actual() -> str needs { sql.Db } fails { sql.Error } {
+    text("SELECT coalesce((SELECT group_concat(m, '') FROM (SELECT 'unread ' || u.user_id || ':' || coalesce(e.title, '?') || ' ' AS m FROM unread u LEFT JOIN entries e ON e.id = u.entry_id ORDER BY u.user_id, e.title)), '')
+        || coalesce((SELECT group_concat(m, '') FROM (SELECT 'starred ' || s.user_id || ':' || coalesce(e.title, '?') || ' ' AS m FROM starred s LEFT JOIN entries e ON e.id = s.entry_id ORDER BY s.user_id, e.title)), '')
+        || coalesce((SELECT group_concat(m, '') FROM (SELECT 'stored ' || title || ' ' AS m FROM entries ORDER BY title)), '') AS t")?
+}
+
+test "marks survive whatever happens, in any order" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(memory()) } {
+        sql.exec_script("INSERT INTO users(id, name) VALUES(1, 'ann'), (2, 'bo')")?
+        let m = Model { now: START, stored: no(ARTICLES), current: no(ARTICLES), imported: no(ARTICLES), unread: no(2 * ARTICLES), starred: no(2 * ARTICLES), follows: no(2 * FEEDS_TRIED), since: std.Vec.from_fn(2 * FEEDS_TRIED, { _ => 0i64 }), steps: "" }
+        for _ in 0..t.pick(25) {
+            m.now += 60
+            match t.pick(10) {
+                0 | 1 => subscribe(mut m, mut t)?
+                2 | 3 | 4 => check_feed(mut m, mut t)?
+                5 => unsubscribe(mut m, mut t)?
+                6 => mark(mut m, mut t)?
+                7 => star(mut m, mut t)?
+                8 => bring_feed(mut m, mut t)?
+                _ => clean(mut m, mut t)?
+            }
+            std.test.assert_eq("after${m.steps}", actual()?, expected(m))
+        }
+    }
+}

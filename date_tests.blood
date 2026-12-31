@@ -37,3 +37,19 @@ test "any text is read without a trap" (seed: u64, mut t: std.Tape) {
     // The end of the year 9999, and a day for the zone.
     assert (parse(std.text.from_utf8_lossy(b)) ?? 0) < 253_402_387_200
 }
+
+test "every day of the years 1 to 9999 comes right after the one before" {
+    let next: i64 = -62_135_596_800
+    for year in 1i64..10_000 {
+        for month in 1i64..13 {
+            // Day 32 and the like are refused.
+            for day in 1i64..33 {
+                if at_time(year, month, day, "", "") is .Some(t) {
+                    assert t == next
+                    next += DAY
+                }
+            }
+        }
+    }
+    assert next == 253_402_300_800
+}
