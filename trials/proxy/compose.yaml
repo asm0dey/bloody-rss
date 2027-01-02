@@ -5,7 +5,7 @@ services:
     # Only the trial makes Reader trust the trial's certificate.
     volumes: ["./snippets/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro"]
   proxy:
-    image: openresty/openresty:1.31.9.1-alpine@sha256:604c8c67ac5531f564c4ad282a8c3bb137c5a5ecb6caefb6e4354fae9d96b637
+    image: openresty/openresty:1.31.11.1-alpine@sha256:103955dc7de9bdfdc8605ed4b6605fb1b9a566d3f91049d1f67696c3e1855a05
     networks: { proxy: { aliases: [auth.trial.localhost] } }
     ports: ["127.0.0.1:443:443"]
     volumes:
